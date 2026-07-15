@@ -34,6 +34,7 @@ import org.apache.tsfile.common.conf.TSFileDescriptor;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.read.common.block.TsBlock;
 import org.apache.tsfile.read.common.block.TsBlockBuilder;
+import org.apache.tsfile.read.common.block.column.SegmentedColumnBuilder;
 import org.apache.tsfile.read.common.block.column.TimeColumnBuilder;
 import org.apache.tsfile.utils.RamUsageEstimator;
 
@@ -105,6 +106,10 @@ public class AlignedSeriesScanOperator extends AbstractSeriesScanOperator {
       int columnIndex, TsBlock tsBlock, int size, TsBlockBuilder builder) {
     ColumnBuilder columnBuilder = builder.getColumnBuilder(columnIndex);
     Column column = tsBlock.getColumn(columnIndex);
+    if (columnBuilder instanceof SegmentedColumnBuilder) {
+      ((SegmentedColumnBuilder) columnBuilder).appendSegment(column);
+      return;
+    }
     if (column.mayHaveNull()) {
       for (int i = 0; i < size; i++) {
         if (column.isNull(i)) {
@@ -124,6 +129,9 @@ public class AlignedSeriesScanOperator extends AbstractSeriesScanOperator {
   public void initQueryDataSource(IQueryDataSource dataSource) {
     seriesScanUtil.initQueryDataSource((QueryDataSource) dataSource);
     resultTsBlockBuilder = new TsBlockBuilder(getResultDataTypes());
+    for (int i = 0; i < valueColumnCount; i++) {
+      resultTsBlockBuilder.enableSegmentedColumnBuilder(i);
+    }
     resultTsBlockBuilder.setMaxTsBlockLineNumber(this.maxTsBlockLineNum);
   }
 

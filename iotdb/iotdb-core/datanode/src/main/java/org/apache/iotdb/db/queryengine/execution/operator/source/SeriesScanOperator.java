@@ -25,11 +25,13 @@ import org.apache.iotdb.commons.queryengine.plan.planner.plan.node.PlanNodeId;
 import org.apache.iotdb.db.queryengine.execution.operator.OperatorContext;
 import org.apache.iotdb.db.queryengine.plan.planner.plan.parameter.SeriesScanOptions;
 import org.apache.iotdb.db.queryengine.plan.statement.component.Ordering;
+import org.apache.iotdb.db.storageengine.dataregion.read.IQueryDataSource;
 
 import org.apache.tsfile.block.column.Column;
 import org.apache.tsfile.block.column.ColumnBuilder;
 import org.apache.tsfile.common.conf.TSFileDescriptor;
 import org.apache.tsfile.read.common.block.TsBlock;
+import org.apache.tsfile.read.common.block.column.SegmentedColumnBuilder;
 import org.apache.tsfile.read.common.block.column.TimeColumnBuilder;
 import org.apache.tsfile.utils.RamUsageEstimator;
 
@@ -64,6 +66,15 @@ public class SeriesScanOperator extends AbstractSeriesScanOperator {
     ColumnBuilder columnBuilder = resultTsBlockBuilder.getColumnBuilder(0);
     Column column = tsBlock.getColumn(0);
 
+    if (columnBuilder instanceof SegmentedColumnBuilder) {
+      for (int i = 0; i < size; i++) {
+        timeColumnBuilder.writeLong(timeColumn.getLong(i));
+      }
+      ((SegmentedColumnBuilder) columnBuilder).appendSegment(column);
+      resultTsBlockBuilder.declarePositions(size);
+      return;
+    }
+
     if (column.mayHaveNull()) {
       for (int i = 0; i < size; i++) {
         timeColumnBuilder.writeLong(timeColumn.getLong(i));
@@ -81,6 +92,12 @@ public class SeriesScanOperator extends AbstractSeriesScanOperator {
         resultTsBlockBuilder.declarePosition();
       }
     }
+  }
+
+  @Override
+  public void initQueryDataSource(IQueryDataSource dataSource) {
+    super.initQueryDataSource(dataSource);
+    resultTsBlockBuilder.enableSegmentedColumnBuilder(0);
   }
 
   @Override

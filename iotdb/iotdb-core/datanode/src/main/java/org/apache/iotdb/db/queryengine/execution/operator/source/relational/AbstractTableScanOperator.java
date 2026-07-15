@@ -247,6 +247,9 @@ public abstract class AbstractTableScanOperator extends AbstractSeriesScanOperat
     this.resultTsBlockBuilder = new TsBlockBuilder(getResultDataTypes());
     this.resultTsBlockBuilder.setMaxTsBlockLineNumber(this.maxTsBlockLineNum);
     this.measurementDataBuilder = new TsBlockBuilder(this.measurementColumnTSDataTypes);
+    for (int i = 0; i < measurementColumnTSDataTypes.size(); i++) {
+      this.measurementDataBuilder.enableSegmentedColumnBuilder(i);
+    }
     this.measurementDataBuilder.setMaxTsBlockLineNumber(this.maxTsBlockLineNum);
   }
 

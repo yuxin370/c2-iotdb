@@ -32,6 +32,7 @@ import org.apache.tsfile.common.conf.TSFileDescriptor;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.read.common.block.TsBlock;
 import org.apache.tsfile.read.common.block.TsBlockBuilder;
+import org.apache.tsfile.read.common.block.column.SegmentedColumnBuilder;
 import org.apache.tsfile.read.common.block.column.TimeColumnBuilder;
 import org.apache.tsfile.utils.RamUsageEstimator;
 
@@ -83,6 +84,9 @@ public class LeftOuterTimeJoinOperator implements ProcessOperator {
 
     this.operatorContext = operatorContext;
     this.resultBuilder = new TsBlockBuilder(dataTypes);
+    for (int i = 0; i < dataTypes.size(); i++) {
+      resultBuilder.enableSegmentedColumnBuilder(i);
+    }
     this.outputColumnCount = dataTypes.size();
     this.comparator = comparator;
     this.left = leftChild;
@@ -195,7 +199,9 @@ public class LeftOuterTimeJoinOperator implements ProcessOperator {
     for (int i = 0; i < leftColumnCount; i++) {
       Column leftColumn = leftTsBlock.getColumn(i);
       ColumnBuilder columnBuilder = resultBuilder.getColumnBuilder(getOutputColumnIndex(i, true));
-      if (leftColumn.isNull(leftIndex)) {
+      if (columnBuilder instanceof SegmentedColumnBuilder) {
+        ((SegmentedColumnBuilder) columnBuilder).appendSegment(leftColumn.getRegion(leftIndex, 1));
+      } else if (leftColumn.isNull(leftIndex)) {
         columnBuilder.appendNull();
       } else {
         columnBuilder.write(leftColumn, leftIndex);
@@ -233,7 +239,10 @@ public class LeftOuterTimeJoinOperator implements ProcessOperator {
         Column rightColumn = rightTsBlock.getColumn(i - leftColumnCount);
         ColumnBuilder columnBuilder =
             resultBuilder.getColumnBuilder(getOutputColumnIndex(i, false));
-        if (rightColumn.isNull(rightIndex)) {
+        if (columnBuilder instanceof SegmentedColumnBuilder) {
+          ((SegmentedColumnBuilder) columnBuilder)
+              .appendSegment(rightColumn.getRegion(rightIndex, 1));
+        } else if (rightColumn.isNull(rightIndex)) {
           columnBuilder.appendNull();
         } else {
           columnBuilder.write(rightColumn, rightIndex);
@@ -244,7 +253,13 @@ public class LeftOuterTimeJoinOperator implements ProcessOperator {
     } else {
       // right table doesn't have this time, just append null for right table
       for (int i = leftColumnCount; i < outputColumnCount; i++) {
-        resultBuilder.getColumnBuilder(getOutputColumnIndex(i, false)).appendNull();
+        ColumnBuilder columnBuilder =
+            resultBuilder.getColumnBuilder(getOutputColumnIndex(i, false));
+        if (columnBuilder instanceof SegmentedColumnBuilder) {
+          ((SegmentedColumnBuilder) columnBuilder).appendNullSegment(1);
+        } else {
+          columnBuilder.appendNull();
+        }
       }
     }
     return true;
@@ -277,7 +292,10 @@ public class LeftOuterTimeJoinOperator implements ProcessOperator {
       ColumnBuilder columnBuilder = resultBuilder.getColumnBuilder(getOutputColumnIndex(i, true));
       Column valueColumn = leftTsBlock.getColumn(i);
 
-      if (valueColumn.mayHaveNull()) {
+      if (columnBuilder instanceof SegmentedColumnBuilder) {
+        ((SegmentedColumnBuilder) columnBuilder)
+            .appendSegment(valueColumn.getRegion(leftIndex, rowSize - leftIndex));
+      } else if (valueColumn.mayHaveNull()) {
         for (int rowIndex = leftIndex; rowIndex < rowSize; rowIndex++) {
           if (valueColumn.isNull(rowIndex)) {
             columnBuilder.appendNull();
@@ -298,7 +316,11 @@ public class LeftOuterTimeJoinOperator implements ProcessOperator {
     int nullCount = rowSize - leftIndex;
     for (int i = leftColumnCount; i < outputColumnCount; i++) {
       ColumnBuilder columnBuilder = resultBuilder.getColumnBuilder(getOutputColumnIndex(i, false));
-      columnBuilder.appendNull(nullCount);
+      if (columnBuilder instanceof SegmentedColumnBuilder) {
+        ((SegmentedColumnBuilder) columnBuilder).appendNullSegment(nullCount);
+      } else {
+        columnBuilder.appendNull(nullCount);
+      }
     }
   }
 

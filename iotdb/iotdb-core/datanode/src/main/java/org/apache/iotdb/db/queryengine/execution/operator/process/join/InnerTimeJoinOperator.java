@@ -34,6 +34,7 @@ import org.apache.tsfile.common.conf.TSFileDescriptor;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.read.common.block.TsBlock;
 import org.apache.tsfile.read.common.block.TsBlockBuilder;
+import org.apache.tsfile.read.common.block.column.SegmentedColumnBuilder;
 import org.apache.tsfile.read.common.block.column.TimeColumnBuilder;
 import org.apache.tsfile.utils.RamUsageEstimator;
 
@@ -95,6 +96,9 @@ public class InnerTimeJoinOperator implements ProcessOperator {
             .EXCEPTION_CHILD_SIZE_OF_INNERTIMEJOINOPERATOR_SHOULD_BE_LARGER_THAN_1_37EB7D74);
     this.inputIndex = new int[this.inputOperatorsCount];
     this.resultBuilder = new TsBlockBuilder(dataTypes);
+    for (int i = 0; i < dataTypes.size(); i++) {
+      resultBuilder.enableSegmentedColumnBuilder(i);
+    }
     this.comparator = comparator;
     this.outputColumnMap = outputColumnMap;
   }
@@ -273,7 +277,10 @@ public class InnerTimeJoinOperator implements ProcessOperator {
       ColumnBuilder columnBuilder =
           resultBuilder.getColumnBuilder(outputColumnMap.get(new InputLocation(childIndex, i)));
       Column column = tsBlock.getColumn(i);
-      if (column.mayHaveNull()) {
+      if (columnBuilder instanceof SegmentedColumnBuilder) {
+        ((SegmentedColumnBuilder) columnBuilder)
+            .appendPositions(column, selectedRowIndex, 0, selectedRowIndex.length);
+      } else if (column.mayHaveNull()) {
         for (int rowIndex : selectedRowIndex) {
           if (column.isNull(rowIndex)) {
             columnBuilder.appendNull();

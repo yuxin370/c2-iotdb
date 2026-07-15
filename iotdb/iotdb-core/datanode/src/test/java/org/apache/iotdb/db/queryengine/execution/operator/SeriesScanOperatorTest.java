@@ -44,6 +44,7 @@ import org.apache.tsfile.exception.write.WriteProcessException;
 import org.apache.tsfile.file.metadata.IDeviceID;
 import org.apache.tsfile.read.common.block.TsBlock;
 import org.apache.tsfile.read.common.block.column.IntColumn;
+import org.apache.tsfile.read.common.block.column.SegmentedColumn;
 import org.apache.tsfile.write.schema.IMeasurementSchema;
 import org.apache.tsfile.write.schema.MeasurementSchema;
 import org.junit.After;
@@ -122,7 +123,9 @@ public class SeriesScanOperatorTest {
       while (seriesScanOperator.hasNext()) {
         TsBlock tsBlock = nextNonNullOrEmpty(seriesScanOperator);
         assertEquals(1, tsBlock.getValueColumnCount());
-        assertTrue(tsBlock.getColumn(0) instanceof IntColumn);
+        assertTrue(
+            tsBlock.getColumn(0) instanceof IntColumn
+                || tsBlock.getColumn(0) instanceof SegmentedColumn);
         for (int i = 0; i < tsBlock.getPositionCount(); i++, count++) {
           assertEquals(count, tsBlock.getTimeByIndex(i));
           if ((long) count < 200) {

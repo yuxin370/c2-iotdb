@@ -53,6 +53,7 @@ import org.apache.tsfile.read.common.block.column.DoubleColumn;
 import org.apache.tsfile.read.common.block.column.FloatColumn;
 import org.apache.tsfile.read.common.block.column.IntColumn;
 import org.apache.tsfile.read.common.block.column.LongColumn;
+import org.apache.tsfile.read.common.block.column.SegmentedColumn;
 import org.apache.tsfile.write.schema.IMeasurementSchema;
 import org.apache.tsfile.write.schema.MeasurementSchema;
 import org.junit.AfterClass;
@@ -144,12 +145,24 @@ public class AlignedSeriesScanOperatorTest {
           continue;
         }
         assertEquals(6, tsBlock.getValueColumnCount());
-        assertTrue(tsBlock.getColumn(0) instanceof BooleanColumn);
-        assertTrue(tsBlock.getColumn(1) instanceof IntColumn);
-        assertTrue(tsBlock.getColumn(2) instanceof LongColumn);
-        assertTrue(tsBlock.getColumn(3) instanceof FloatColumn);
-        assertTrue(tsBlock.getColumn(4) instanceof DoubleColumn);
-        assertTrue(tsBlock.getColumn(5) instanceof BinaryColumn);
+        assertTrue(
+            tsBlock.getColumn(0) instanceof BooleanColumn
+                || tsBlock.getColumn(0) instanceof SegmentedColumn);
+        assertTrue(
+            tsBlock.getColumn(1) instanceof IntColumn
+                || tsBlock.getColumn(1) instanceof SegmentedColumn);
+        assertTrue(
+            tsBlock.getColumn(2) instanceof LongColumn
+                || tsBlock.getColumn(2) instanceof SegmentedColumn);
+        assertTrue(
+            tsBlock.getColumn(3) instanceof FloatColumn
+                || tsBlock.getColumn(3) instanceof SegmentedColumn);
+        assertTrue(
+            tsBlock.getColumn(4) instanceof DoubleColumn
+                || tsBlock.getColumn(4) instanceof SegmentedColumn);
+        assertTrue(
+            tsBlock.getColumn(5) instanceof BinaryColumn
+                || tsBlock.getColumn(5) instanceof SegmentedColumn);
 
         for (int i = 0; i < tsBlock.getPositionCount(); i++, count++) {
           assertEquals(count, tsBlock.getTimeByIndex(i));
