@@ -20,6 +20,7 @@
 package org.apache.iotdb.calc.transformation.dag.column.unary;
 
 import org.apache.iotdb.calc.transformation.dag.column.ColumnTransformer;
+import org.apache.iotdb.calc.transformation.dag.column.EncodedColumnTransformerUtils;
 
 import org.apache.tsfile.block.column.Column;
 import org.apache.tsfile.block.column.ColumnBuilder;
@@ -38,18 +39,22 @@ public abstract class UnaryColumnTransformer extends ColumnTransformer {
   public void evaluate() {
     childColumnTransformer.tryEvaluate();
     Column column = childColumnTransformer.getColumn();
-    ColumnBuilder columnBuilder = returnType.createColumnBuilder(column.getPositionCount());
-    doTransform(column, columnBuilder);
-    initializeColumnCache(columnBuilder.build());
+    initializeColumnCache(
+        EncodedColumnTransformerUtils.transformUnary(column, this::transformPlainColumn));
   }
 
   @Override
   public void evaluateWithSelection(boolean[] selection) {
     childColumnTransformer.evaluateWithSelection(selection);
     Column column = childColumnTransformer.getColumn();
-    ColumnBuilder columnBuilder = returnType.createColumnBuilder(column.getPositionCount());
-    doTransform(column, columnBuilder, selection);
-    initializeColumnCache(columnBuilder.build());
+    if (EncodedColumnTransformerUtils.areAllSelected(selection, column.getPositionCount())) {
+      initializeColumnCache(
+          EncodedColumnTransformerUtils.transformUnary(column, this::transformPlainColumn));
+    } else {
+      ColumnBuilder columnBuilder = returnType.createColumnBuilder(column.getPositionCount());
+      doTransform(column, columnBuilder, selection);
+      initializeColumnCache(columnBuilder.build());
+    }
     childColumnTransformer.clearCache();
   }
 
@@ -66,6 +71,12 @@ public abstract class UnaryColumnTransformer extends ColumnTransformer {
 
   protected abstract void doTransform(
       Column column, ColumnBuilder columnBuilder, boolean[] selection);
+
+  private Column transformPlainColumn(Column column) {
+    ColumnBuilder columnBuilder = returnType.createColumnBuilder(column.getPositionCount());
+    doTransform(column, columnBuilder);
+    return columnBuilder.build();
+  }
 
   @Override
   public void clearCache() {

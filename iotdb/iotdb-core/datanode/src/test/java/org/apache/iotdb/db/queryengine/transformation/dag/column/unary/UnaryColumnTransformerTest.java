@@ -34,6 +34,11 @@ import org.apache.tsfile.common.regexp.LikePattern;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.read.common.block.TsBlock;
 import org.apache.tsfile.read.common.block.TsBlockBuilder;
+import org.apache.tsfile.read.common.block.column.DictionaryColumn;
+import org.apache.tsfile.read.common.block.column.IntColumn;
+import org.apache.tsfile.read.common.block.column.RunLengthEncodedColumn;
+import org.apache.tsfile.read.common.block.column.SegmentedColumn;
+import org.apache.tsfile.read.common.block.column.TimeColumn;
 import org.apache.tsfile.read.common.block.column.TimeColumnBuilder;
 import org.apache.tsfile.read.common.type.Type;
 import org.apache.tsfile.read.common.type.TypeFactory;
@@ -85,6 +90,32 @@ public class UnaryColumnTransformerTest {
     for (int i = 0; i < POSITION_COUNT; i++) {
       Assert.assertEquals(-input[i], res.getInt(i));
     }
+  }
+
+  @Test
+  public void testNegationPreservesEncodedSegments() {
+    Column encodedInput =
+        new SegmentedColumn(
+            TSDataType.INT32,
+            new RunLengthEncodedColumn(new IntColumn(1, Optional.empty(), new int[] {3}), 2),
+            DictionaryColumn.create(
+                3, new IntColumn(2, Optional.empty(), new int[] {1, 4}), new int[] {0, 1, 0}));
+    IdentityColumnTransformer encodedOperand = new IdentityColumnTransformer(returnType, 0);
+    encodedOperand.addReferenceCount();
+    encodedOperand.initFromTsBlock(
+        new TsBlock(new TimeColumn(5, new long[] {0, 1, 2, 3, 4}), encodedInput));
+
+    UnaryColumnTransformer transformer =
+        new ArithmeticNegationColumnTransformer(returnType, encodedOperand);
+    transformer.addReferenceCount();
+    transformer.evaluate();
+    Column result = transformer.getColumn();
+
+    Assert.assertTrue(result instanceof SegmentedColumn);
+    SegmentedColumn segmentedResult = (SegmentedColumn) result;
+    Assert.assertTrue(segmentedResult.getSegment(0) instanceof RunLengthEncodedColumn);
+    Assert.assertTrue(segmentedResult.getSegment(1) instanceof DictionaryColumn);
+    Assert.assertArrayEquals(new int[] {-3, -3, -1, -4, -1}, result.getInts());
   }
 
   @Test

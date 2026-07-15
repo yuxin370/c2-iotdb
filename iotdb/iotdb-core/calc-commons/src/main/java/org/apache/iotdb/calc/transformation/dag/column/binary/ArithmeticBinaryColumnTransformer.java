@@ -21,9 +21,12 @@ package org.apache.iotdb.calc.transformation.dag.column.binary;
 
 import org.apache.iotdb.calc.i18n.CalcMessages;
 import org.apache.iotdb.calc.transformation.dag.column.ColumnTransformer;
+import org.apache.iotdb.calc.transformation.dag.column.EncodedColumnTransformerUtils;
 
 import org.apache.tsfile.block.column.Column;
 import org.apache.tsfile.block.column.ColumnBuilder;
+import org.apache.tsfile.read.common.block.column.DeltaEncodedColumn;
+import org.apache.tsfile.read.common.block.column.RunLengthEncodedColumn;
 import org.apache.tsfile.read.common.type.Type;
 
 public abstract class ArithmeticBinaryColumnTransformer extends BinaryColumnTransformer {
@@ -76,4 +79,77 @@ public abstract class ArithmeticBinaryColumnTransformer extends BinaryColumnTran
   }
 
   protected abstract double transform(double d1, double d2);
+
+  @Override
+  protected Column transformEncodedColumns(
+      Column leftColumn, Column rightColumn, int positionCount) {
+    return EncodedColumnTransformerUtils.transformBinary(
+        leftColumn, rightColumn, positionCount, this::transformArithmeticColumns);
+  }
+
+  protected boolean canShiftLeftDelta() {
+    return false;
+  }
+
+  protected boolean canShiftRightDelta() {
+    return false;
+  }
+
+  protected boolean canNegateRightDelta() {
+    return false;
+  }
+
+  private Column transformArithmeticColumns(
+      Column leftColumn, Column rightColumn, int positionCount) {
+    if (canShiftLeftDelta()
+        && leftColumn instanceof DeltaEncodedColumn
+        && rightColumn instanceof RunLengthEncodedColumn) {
+      Column shifted =
+          tryShiftDelta(
+              (DeltaEncodedColumn) leftColumn,
+              rightColumn,
+              leftColumn,
+              rightColumn,
+              positionCount,
+              false);
+      if (shifted != null) {
+        return shifted;
+      }
+    }
+    if ((canShiftRightDelta() || canNegateRightDelta())
+        && rightColumn instanceof DeltaEncodedColumn
+        && leftColumn instanceof RunLengthEncodedColumn) {
+      Column shifted =
+          tryShiftDelta(
+              (DeltaEncodedColumn) rightColumn,
+              leftColumn,
+              leftColumn,
+              rightColumn,
+              positionCount,
+              canNegateRightDelta());
+      if (shifted != null) {
+        return shifted;
+      }
+    }
+    return transformPlainColumns(leftColumn, rightColumn, positionCount);
+  }
+
+  private Column tryShiftDelta(
+      DeltaEncodedColumn deltaColumn,
+      Column constantColumn,
+      Column leftColumn,
+      Column rightColumn,
+      int positionCount,
+      boolean negateDeltas) {
+    if (constantColumn.isNull(0)) {
+      return null;
+    }
+    Column transformedFirst =
+        transformPlainColumns(leftColumn.getRegion(0, 1), rightColumn.getRegion(0, 1), 1);
+    return (negateDeltas
+            ? deltaColumn.withNegatedDeltasAndFirstValue(transformedFirst)
+            : deltaColumn.withShiftedFirstValue(transformedFirst))
+        .map(column -> column.getRegion(0, positionCount))
+        .orElse(null);
+  }
 }

@@ -20,6 +20,7 @@
 package org.apache.iotdb.calc.transformation.dag.column.binary;
 
 import org.apache.iotdb.calc.transformation.dag.column.ColumnTransformer;
+import org.apache.iotdb.calc.transformation.dag.column.EncodedColumnTransformerUtils;
 
 import org.apache.tsfile.block.column.Column;
 import org.apache.tsfile.block.column.ColumnBuilder;
@@ -48,9 +49,7 @@ public abstract class BinaryColumnTransformer extends ColumnTransformer {
     Column leftColumn = leftTransformer.getColumn();
     Column rightColumn = rightTransformer.getColumn();
 
-    ColumnBuilder builder = returnType.createColumnBuilder(positionCount);
-    doTransform(leftColumn, rightColumn, builder, positionCount);
-    initializeColumnCache(builder.build());
+    initializeColumnCache(transformEncodedColumns(leftColumn, rightColumn, positionCount));
   }
 
   @Override
@@ -64,9 +63,13 @@ public abstract class BinaryColumnTransformer extends ColumnTransformer {
     rightTransformer.evaluateWithSelection(selection);
     Column rightColumn = rightTransformer.getColumn();
 
-    ColumnBuilder builder = returnType.createColumnBuilder(positionCount);
-    doTransform(leftColumn, rightColumn, builder, positionCount, selection);
-    initializeColumnCache(builder.build());
+    if (EncodedColumnTransformerUtils.areAllSelected(selection, positionCount)) {
+      initializeColumnCache(transformEncodedColumns(leftColumn, rightColumn, positionCount));
+    } else {
+      ColumnBuilder builder = returnType.createColumnBuilder(positionCount);
+      doTransform(leftColumn, rightColumn, builder, positionCount, selection);
+      initializeColumnCache(builder.build());
+    }
     this.leftTransformer.clearCache();
     this.rightTransformer.clearCache();
   }
@@ -80,6 +83,19 @@ public abstract class BinaryColumnTransformer extends ColumnTransformer {
       ColumnBuilder builder,
       int positionCount,
       boolean[] selection);
+
+  protected Column transformEncodedColumns(
+      Column leftColumn, Column rightColumn, int positionCount) {
+    return EncodedColumnTransformerUtils.transformBinary(
+        leftColumn, rightColumn, positionCount, this::transformPlainColumns);
+  }
+
+  protected final Column transformPlainColumns(
+      Column leftColumn, Column rightColumn, int positionCount) {
+    ColumnBuilder builder = returnType.createColumnBuilder(positionCount);
+    doTransform(leftColumn, rightColumn, builder, positionCount);
+    return builder.build();
+  }
 
   public ColumnTransformer getLeftTransformer() {
     return leftTransformer;

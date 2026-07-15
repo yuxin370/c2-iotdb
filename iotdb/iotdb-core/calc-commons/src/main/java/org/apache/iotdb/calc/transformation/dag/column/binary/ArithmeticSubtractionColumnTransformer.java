@@ -33,4 +33,14 @@ public class ArithmeticSubtractionColumnTransformer extends ArithmeticBinaryColu
   protected double transform(double d1, double d2) {
     return d1 - d2;
   }
+
+  @Override
+  protected boolean canShiftLeftDelta() {
+    return true;
+  }
+
+  @Override
+  protected boolean canNegateRightDelta() {
+    return true;
+  }
 }
