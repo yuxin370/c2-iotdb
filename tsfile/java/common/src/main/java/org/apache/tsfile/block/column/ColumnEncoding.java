@@ -37,7 +37,11 @@ public enum ColumnEncoding {
   /** All data types. */
   RLE((byte) 4),
   /** All data types. */
-  DICTIONARY((byte) 5);
+  DICTIONARY((byte) 5),
+  /** A logical column composed of independently encoded segments. */
+  SEGMENTED((byte) 6),
+  /** A TS_2DIFF pack with bit-packed residuals. */
+  DELTA((byte) 7);
 
   private final byte value;
 
@@ -67,6 +71,10 @@ public enum ColumnEncoding {
         return RLE;
       case 5:
         return DICTIONARY;
+      case 6:
+        return SEGMENTED;
+      case 7:
+        return DELTA;
       default:
         throw new IllegalArgumentException(
             Messages.format("error.common.invalid_column_encoding_value", value));

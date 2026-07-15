@@ -32,6 +32,7 @@ import org.apache.tsfile.read.common.block.column.DoubleColumnBuilder;
 import org.apache.tsfile.read.common.block.column.FloatColumnBuilder;
 import org.apache.tsfile.read.common.block.column.IntColumnBuilder;
 import org.apache.tsfile.read.common.block.column.LongColumnBuilder;
+import org.apache.tsfile.read.common.block.column.SegmentedColumnBuilder;
 import org.apache.tsfile.read.common.block.column.TimeColumn;
 import org.apache.tsfile.read.common.block.column.TimeColumnBuilder;
 import org.apache.tsfile.utils.Binary;
@@ -54,6 +55,7 @@ public class TsBlockBuilder {
   private List<TSDataType> types;
   private TsBlockBuilderStatus tsBlockBuilderStatus;
   private int declaredPositions;
+  private int initialExpectedEntries;
   private int maxTsBlockLineNumber =
       TSFileDescriptor.getInstance().getConfig().getMaxTsBlockLineNumber();
 
@@ -82,6 +84,7 @@ public class TsBlockBuilder {
 
   public static TsBlockBuilder createWithOnlyTimeColumn() {
     TsBlockBuilder res = new TsBlockBuilder();
+    res.initialExpectedEntries = DEFAULT_INITIAL_EXPECTED_ENTRIES;
     res.tsBlockBuilderStatus = new TsBlockBuilderStatus(DEFAULT_INITIAL_EXPECTED_ENTRIES);
     res.timeColumnBuilder =
         new TimeColumnBuilder(
@@ -96,6 +99,7 @@ public class TsBlockBuilder {
 
   private TsBlockBuilder(int initialExpectedEntries, int maxTsBlockBytes, List<TSDataType> types) {
     this.types = requireNonNull(types, "types is null");
+    this.initialExpectedEntries = initialExpectedEntries;
 
     tsBlockBuilderStatus = new TsBlockBuilderStatus(maxTsBlockBytes);
     timeColumnBuilder =
@@ -161,6 +165,8 @@ public class TsBlockBuilder {
       TimeColumnBuilder templateTimeColumnBuilder,
       ColumnBuilder[] templateValueColumnBuilders) {
     this.types = requireNonNull(types, "types is null");
+    this.initialExpectedEntries =
+        Math.max(DEFAULT_INITIAL_EXPECTED_ENTRIES, templateTimeColumnBuilder.getPositionCount());
 
     tsBlockBuilderStatus = new TsBlockBuilderStatus(maxTsBlockBytes);
     valueColumnBuilders = new ColumnBuilder[types.size()];
@@ -183,6 +189,7 @@ public class TsBlockBuilder {
     this.types = requireNonNull(types, "types is null");
     valueColumnBuilders = new ColumnBuilder[types.size()];
     int initialExpectedEntries = timeColumnBuilder.getPositionCount();
+    this.initialExpectedEntries = initialExpectedEntries;
     for (int i = 0; i < valueColumnBuilders.length; i++) {
       switch (types.get(i)) {
         case BOOLEAN:
@@ -273,6 +280,26 @@ public class TsBlockBuilder {
 
   public ColumnBuilder[] getValueColumnBuilders() {
     return valueColumnBuilders;
+  }
+
+  /**
+   * Replaces an unused value builder with one that can append encoded column segments. Ordinary
+   * scalar writes remain supported and still build a regular column when no encoded segment is
+   * appended.
+   */
+  public void enableSegmentedColumnBuilder(int channel) {
+    ColumnBuilder currentBuilder = valueColumnBuilders[channel];
+    if (currentBuilder instanceof SegmentedColumnBuilder) {
+      return;
+    }
+    checkArgument(
+        currentBuilder.getPositionCount() == 0,
+        "Segmented column builder must be enabled before writing values");
+    valueColumnBuilders[channel] =
+        new SegmentedColumnBuilder(
+            tsBlockBuilderStatus.createColumnBuilderStatus(),
+            initialExpectedEntries,
+            types.get(channel));
   }
 
   public TSDataType getType(int channel) {

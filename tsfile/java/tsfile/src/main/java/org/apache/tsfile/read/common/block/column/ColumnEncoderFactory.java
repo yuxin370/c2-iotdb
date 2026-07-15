@@ -40,6 +40,8 @@ public class ColumnEncoderFactory {
     encodingToEncoder.put(ColumnEncoding.BINARY_ARRAY, new BinaryArrayColumnEncoder());
     encodingToEncoder.put(ColumnEncoding.RLE, new RunLengthColumnEncoder());
     encodingToEncoder.put(ColumnEncoding.DICTIONARY, new DictionaryColumnEncoder());
+    encodingToEncoder.put(ColumnEncoding.SEGMENTED, new SegmentedColumnEncoder());
+    encodingToEncoder.put(ColumnEncoding.DELTA, new DeltaEncodedColumnEncoder());
   }
 
   public static ColumnEncoder get(ColumnEncoding columnEncoding) {

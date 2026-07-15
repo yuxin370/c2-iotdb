@@ -20,7 +20,9 @@
 package org.apache.tsfile.read.common.block;
 
 import org.apache.tsfile.block.column.Column;
+import org.apache.tsfile.block.column.ColumnBuilder;
 import org.apache.tsfile.read.common.TimeRange;
+import org.apache.tsfile.read.common.block.column.SegmentedColumnBuilder;
 import org.apache.tsfile.read.filter.basic.Filter;
 import org.apache.tsfile.read.reader.series.PaginationController;
 
@@ -109,6 +111,20 @@ public class TsBlockUtil {
 
     // construct value columns
     for (int i = 0; i < builder.getValueColumnBuilders().length; i++) {
+      ColumnBuilder columnBuilder = builder.getColumnBuilder(i);
+      if (columnBuilder instanceof SegmentedColumnBuilder) {
+        int[] selectedPositions = new int[builder.getPositionCount()];
+        int selectedCount = 0;
+        for (int rowIndex = 0; rowIndex < readEndIndex; rowIndex++) {
+          if (keepCurrentRow[rowIndex]) {
+            selectedPositions[selectedCount++] = rowIndex;
+          }
+        }
+        ((SegmentedColumnBuilder) columnBuilder)
+            .appendPositions(
+                unFilteredBlock.getValueColumns()[i], selectedPositions, 0, selectedCount);
+        continue;
+      }
       for (int rowIndex = 0; rowIndex < readEndIndex; rowIndex++) {
         if (keepCurrentRow[rowIndex]) {
           if (unFilteredBlock.getValueColumns()[i].isNull(rowIndex)) {
