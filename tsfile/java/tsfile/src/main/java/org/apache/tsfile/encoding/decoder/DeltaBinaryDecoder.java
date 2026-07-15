@@ -19,13 +19,22 @@
 
 package org.apache.tsfile.encoding.decoder;
 
+import org.apache.tsfile.block.column.Column;
 import org.apache.tsfile.encoding.encoder.DeltaBinaryEncoder;
+import org.apache.tsfile.enums.TSDataType;
+import org.apache.tsfile.exception.encoding.TsFileDecodingException;
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
+import org.apache.tsfile.i18n.Messages;
+import org.apache.tsfile.read.common.block.column.DeltaEncodedColumn;
+import org.apache.tsfile.read.common.block.column.IntColumn;
+import org.apache.tsfile.read.common.block.column.LongColumn;
 import org.apache.tsfile.utils.BytesUtils;
 import org.apache.tsfile.utils.ReadWriteIOUtils;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.Arrays;
+import java.util.Optional;
 
 /**
  * This class is a decoder for decoding the byte array that encoded by {@code
@@ -78,6 +87,11 @@ public abstract class DeltaBinaryDecoder extends Decoder {
     return (nextReadIndex < readIntTotalCount) || buffer.remaining() > 0;
   }
 
+  @Override
+  public boolean supportsDirectColumnDecode() {
+    return true;
+  }
+
   public static class IntDeltaDecoder extends DeltaBinaryDecoder {
 
     private int firstValue;
@@ -107,6 +121,31 @@ public abstract class DeltaBinaryDecoder extends Decoder {
     @Override
     public int readInt(ByteBuffer buffer) {
       return readT(buffer);
+    }
+
+    @Override
+    public Column readColumn(ByteBuffer buffer, TSDataType dataType) {
+      if (dataType != TSDataType.INT32 && dataType != TSDataType.DATE) {
+        throw new TsFileDecodingException(
+            Messages.format("error.encoding.column_decode_unsupported_type", dataType));
+      }
+      if (nextReadIndex < readIntTotalCount) {
+        int[] remaining = Arrays.copyOfRange(data, nextReadIndex, readIntTotalCount);
+        nextReadIndex = readIntTotalCount;
+        return new IntColumn(remaining.length, Optional.empty(), remaining, dataType);
+      }
+
+      packNum = ReadWriteIOUtils.readInt(buffer);
+      packWidth = ReadWriteIOUtils.readInt(buffer);
+      count++;
+      readHeader(buffer);
+      encodingLength = ceil(packNum * packWidth);
+      deltaBuf = new byte[encodingLength];
+      buffer.get(deltaBuf);
+      readIntTotalCount = 0;
+      nextReadIndex = 0;
+      return DeltaEncodedColumn.createInt(
+          dataType, firstValue, minDeltaBase, packWidth, packNum, deltaBuf);
     }
 
     /**
@@ -159,7 +198,11 @@ public abstract class DeltaBinaryDecoder extends Decoder {
 
     @Override
     public void reset() {
-      // do nothing
+      count = 0;
+      readIntTotalCount = 0;
+      nextReadIndex = 0;
+      data = null;
+      deltaBuf = null;
     }
   }
 
@@ -227,6 +270,31 @@ public abstract class DeltaBinaryDecoder extends Decoder {
     }
 
     @Override
+    public Column readColumn(ByteBuffer buffer, TSDataType dataType) {
+      if (dataType != TSDataType.INT64 && dataType != TSDataType.TIMESTAMP) {
+        throw new TsFileDecodingException(
+            Messages.format("error.encoding.column_decode_unsupported_type", dataType));
+      }
+      if (nextReadIndex < readIntTotalCount) {
+        long[] remaining = Arrays.copyOfRange(data, nextReadIndex, readIntTotalCount);
+        nextReadIndex = readIntTotalCount;
+        return new LongColumn(remaining.length, Optional.empty(), remaining);
+      }
+
+      packNum = ReadWriteIOUtils.readInt(buffer);
+      packWidth = ReadWriteIOUtils.readInt(buffer);
+      count++;
+      readHeader(buffer);
+      encodingLength = ceil(packNum * packWidth);
+      deltaBuf = new byte[encodingLength];
+      buffer.get(deltaBuf);
+      readIntTotalCount = 0;
+      nextReadIndex = 0;
+      return DeltaEncodedColumn.createLong(
+          dataType, firstValue, minDeltaBase, packWidth, packNum, deltaBuf);
+    }
+
+    @Override
     protected void readHeader(ByteBuffer buffer) {
       minDeltaBase = ReadWriteIOUtils.readLong(buffer);
       firstValue = ReadWriteIOUtils.readLong(buffer);
@@ -245,7 +313,11 @@ public abstract class DeltaBinaryDecoder extends Decoder {
 
     @Override
     public void reset() {
-      // do nothing
+      count = 0;
+      readIntTotalCount = 0;
+      nextReadIndex = 0;
+      data = null;
+      deltaBuf = null;
     }
   }
 }

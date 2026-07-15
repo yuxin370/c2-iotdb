@@ -18,8 +18,11 @@
  */
 package org.apache.tsfile.encoding.decoder.delta;
 
+import org.apache.tsfile.block.column.Column;
+import org.apache.tsfile.block.column.ColumnEncoding;
 import org.apache.tsfile.encoding.decoder.DeltaBinaryDecoder;
 import org.apache.tsfile.encoding.encoder.DeltaBinaryEncoder;
+import org.apache.tsfile.enums.TSDataType;
 
 import org.junit.Before;
 import org.junit.Test;
@@ -30,6 +33,7 @@ import java.nio.ByteBuffer;
 import java.util.Random;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
 
 public class DeltaBinaryEncoderIntegerTest {
 
@@ -86,6 +90,28 @@ public class DeltaBinaryEncoderIntegerTest {
       data[i] = (i & 1) == 0 ? Integer.MAX_VALUE : Integer.MIN_VALUE;
     }
     shouldReadAndWrite(data, ROW_NUM);
+  }
+
+  @Test
+  public void testDirectColumnDecode() throws IOException {
+    int[] data = new int[ROW_NUM];
+    for (int i = 0; i < data.length; i++) {
+      data[i] = i % 2 == 0 ? i * i : -i * i;
+    }
+    out = new ByteArrayOutputStream();
+    writeData(data, data.length);
+
+    buffer = ByteBuffer.wrap(out.toByteArray());
+    int index = 0;
+    while (reader.hasNext(buffer)) {
+      Column column = reader.readColumn(buffer, TSDataType.INT32);
+      assertEquals(ColumnEncoding.DELTA, column.getEncoding());
+      for (int i = 0; i < column.getPositionCount(); i++) {
+        assertEquals(data[index++], column.getInt(i));
+      }
+    }
+    assertEquals(data.length, index);
+    assertTrue(out.size() < data.length * Integer.BYTES);
   }
 
   private void writeData(int[] data, int length) {

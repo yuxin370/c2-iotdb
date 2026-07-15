@@ -19,16 +19,20 @@
 
 package org.apache.tsfile.read.reader.page;
 
+import org.apache.tsfile.block.column.Column;
 import org.apache.tsfile.block.column.ColumnBuilder;
 import org.apache.tsfile.encoding.decoder.Decoder;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.file.header.PageHeader;
 import org.apache.tsfile.file.metadata.statistics.Statistics;
+import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.read.common.BatchData;
 import org.apache.tsfile.read.common.BatchDataFactory;
 import org.apache.tsfile.read.common.TimeRange;
 import org.apache.tsfile.read.common.block.TsBlock;
 import org.apache.tsfile.read.common.block.TsBlockBuilder;
+import org.apache.tsfile.read.common.block.column.SegmentedColumnBuilder;
+import org.apache.tsfile.read.common.block.column.TimeColumn;
 import org.apache.tsfile.read.common.block.column.TimeColumnBuilder;
 import org.apache.tsfile.read.filter.basic.Filter;
 import org.apache.tsfile.read.filter.factory.FilterFactory;
@@ -227,10 +231,23 @@ public class PageReader implements IPageReader {
     }
     builder = new TsBlockBuilder(initialExpectedEntries, Collections.singletonList(dataType));
 
+    if (valueDecoder.supportsDirectColumnDecode()) {
+      builder.enableSegmentedColumnBuilder(0);
+    }
+
     TimeColumnBuilder timeBuilder = builder.getTimeColumnBuilder();
     ColumnBuilder valueBuilder = builder.getColumnBuilder(0);
     long allFilteredRows = 0;
     boolean allSatisfy = recordFilter == null || recordFilter.allSatisfy(this);
+    if (valueDecoder.supportsDirectColumnDecode()) {
+      allFilteredRows =
+          writeDirectColumnSegments(
+              builder, timeBuilder, (SegmentedColumnBuilder) valueBuilder, allSatisfy);
+      if (filterRowsRecorder != null && allFilteredRows > 0) {
+        filterRowsRecorder.accept(allFilteredRows);
+      }
+      return builder.build();
+    }
     switch (dataType) {
       case BOOLEAN:
         while (timeDecoder.hasNext(timeBuffer)) {
@@ -394,6 +411,66 @@ public class PageReader implements IPageReader {
       filterRowsRecorder.accept(allFilteredRows);
     }
     return builder.build();
+  }
+
+  private long writeDirectColumnSegments(
+      TsBlockBuilder builder,
+      TimeColumnBuilder timeBuilder,
+      SegmentedColumnBuilder valueBuilder,
+      boolean allSatisfy)
+      throws IOException {
+    long filteredRows = 0;
+    while (timeDecoder.hasNext(timeBuffer)) {
+      Column segment = valueDecoder.readColumn(valueBuffer, dataType);
+      long[] timestamps = new long[segment.getPositionCount()];
+      boolean[] candidates = new boolean[segment.getPositionCount()];
+      for (int position = 0; position < segment.getPositionCount(); position++) {
+        if (!timeDecoder.hasNext(timeBuffer)) {
+          throw new IOException(
+              Messages.format(
+                  "error.read.page_value_count_exceeds_time_count",
+                  segment.getPositionCount() - position));
+        }
+        timestamps[position] = timeDecoder.readLong(timeBuffer);
+        candidates[position] = !isDeleted(timestamps[position]);
+      }
+      boolean[] satisfies =
+          allSatisfy
+              ? candidates
+              : recordFilter.satisfyTsBlock(
+                  candidates, new TsBlock(new TimeColumn(timestamps.length, timestamps), segment));
+      int[] selectedPositions = new int[segment.getPositionCount()];
+      int selectedCount = 0;
+      for (int position = 0; position < segment.getPositionCount(); position++) {
+        if (!candidates[position]) {
+          continue;
+        }
+        if (!satisfies[position]) {
+          filteredRows++;
+          continue;
+        }
+        if (paginationController.hasCurOffset()) {
+          paginationController.consumeOffset();
+          continue;
+        }
+        if (!paginationController.hasCurLimit()) {
+          appendSelectedSegment(valueBuilder, segment, selectedPositions, selectedCount);
+          return filteredRows;
+        }
+
+        timeBuilder.writeLong(timestamps[position]);
+        selectedPositions[selectedCount++] = position;
+        builder.declarePosition();
+        paginationController.consumeLimit();
+      }
+      appendSelectedSegment(valueBuilder, segment, selectedPositions, selectedCount);
+    }
+    return filteredRows;
+  }
+
+  private void appendSelectedSegment(
+      SegmentedColumnBuilder builder, Column segment, int[] selectedPositions, int selectedCount) {
+    builder.appendPositions(segment, selectedPositions, 0, selectedCount);
   }
 
   @Override

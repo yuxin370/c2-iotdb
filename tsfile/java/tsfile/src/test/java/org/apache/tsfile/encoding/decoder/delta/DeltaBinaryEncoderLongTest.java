@@ -18,8 +18,11 @@
  */
 package org.apache.tsfile.encoding.decoder.delta;
 
+import org.apache.tsfile.block.column.Column;
+import org.apache.tsfile.block.column.ColumnEncoding;
 import org.apache.tsfile.encoding.decoder.DeltaBinaryDecoder;
 import org.apache.tsfile.encoding.encoder.DeltaBinaryEncoder;
+import org.apache.tsfile.enums.TSDataType;
 
 import org.junit.Before;
 import org.junit.Test;
@@ -101,6 +104,27 @@ public class DeltaBinaryEncoderLongTest {
       data[i] = (i & 1) == 0 ? Long.MAX_VALUE : Long.MIN_VALUE;
     }
     shouldReadAndWrite(data, ROW_NUM);
+  }
+
+  @Test
+  public void testDirectColumnDecode() throws IOException {
+    long[] data = new long[ROW_NUM];
+    for (int i = 0; i < data.length; i++) {
+      data[i] = i % 2 == 0 ? i * i * BASIC_FACTOR : -i * i * BASIC_FACTOR;
+    }
+    out = new ByteArrayOutputStream();
+    writeData(data, data.length);
+
+    buffer = ByteBuffer.wrap(out.toByteArray());
+    int index = 0;
+    while (reader.hasNext(buffer)) {
+      Column column = reader.readColumn(buffer, TSDataType.INT64);
+      assertEquals(ColumnEncoding.DELTA, column.getEncoding());
+      for (int i = 0; i < column.getPositionCount(); i++) {
+        assertEquals(data[index++], column.getLong(i));
+      }
+    }
+    assertEquals(data.length, index);
   }
 
   @Test

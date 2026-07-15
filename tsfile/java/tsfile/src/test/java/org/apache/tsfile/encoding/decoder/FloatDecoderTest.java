@@ -18,6 +18,8 @@
  */
 package org.apache.tsfile.encoding.decoder;
 
+import org.apache.tsfile.block.column.Column;
+import org.apache.tsfile.block.column.ColumnEncoding;
 import org.apache.tsfile.encoding.encoder.Encoder;
 import org.apache.tsfile.encoding.encoder.FloatEncoder;
 import org.apache.tsfile.enums.TSDataType;
@@ -35,6 +37,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
 
 public class FloatDecoderTest {
 
@@ -95,6 +98,67 @@ public class FloatDecoderTest {
   public void testRLEDouble() throws Exception {
     for (int i = 1; i <= 10; i++) {
       testDoubleLength(TSEncoding.RLE, doubleList, doubleMaxPointNumber, false, i);
+    }
+  }
+
+  @Test
+  public void testDirectColumnDecodePreservesFloatRuns() throws Exception {
+    List<Float> values = new ArrayList<>();
+    for (int i = 0; i < 20; i++) {
+      values.add(1.25F);
+    }
+    for (int i = 0; i < 16; i++) {
+      values.add(i / 10.0F);
+    }
+
+    Encoder encoder = new FloatEncoder(TSEncoding.RLE, TSDataType.FLOAT, 2);
+    ByteArrayOutputStream output = new ByteArrayOutputStream();
+    for (float value : values) {
+      encoder.encode(value, output);
+    }
+    encoder.flush(output);
+
+    ByteBuffer buffer = ByteBuffer.wrap(output.toByteArray());
+    Decoder decoder = new FloatDecoder(TSEncoding.RLE, TSDataType.FLOAT);
+    List<Float> decodedValues = new ArrayList<>();
+    boolean foundRle = false;
+    while (decoder.hasNext(buffer)) {
+      Column column = decoder.readColumn(buffer, TSDataType.FLOAT);
+      foundRle |= column.getEncoding() == ColumnEncoding.RLE;
+      for (int i = 0; i < column.getPositionCount(); i++) {
+        decodedValues.add(column.getFloat(i));
+      }
+    }
+
+    assertTrue(foundRle);
+    assertEquals(values.size(), decodedValues.size());
+    for (int i = 0; i < values.size(); i++) {
+      assertEquals(values.get(i), decodedValues.get(i), delta);
+    }
+  }
+
+  @Test
+  public void testDirectColumnDecodePreservesFloatDelta() throws Exception {
+    List<Float> values = new ArrayList<>();
+    for (int i = 0; i < 32; i++) {
+      values.add(1.25F + i * 0.03F);
+    }
+
+    Encoder encoder = new FloatEncoder(TSEncoding.TS_2DIFF, TSDataType.FLOAT, 2);
+    ByteArrayOutputStream output = new ByteArrayOutputStream();
+    for (float value : values) {
+      encoder.encode(value, output);
+    }
+    encoder.flush(output);
+
+    ByteBuffer buffer = ByteBuffer.wrap(output.toByteArray());
+    Decoder decoder = new FloatDecoder(TSEncoding.TS_2DIFF, TSDataType.FLOAT);
+    Column column = decoder.readColumn(buffer, TSDataType.FLOAT);
+
+    assertEquals(ColumnEncoding.DELTA, column.getEncoding());
+    assertEquals(values.size(), column.getPositionCount());
+    for (int i = 0; i < values.size(); i++) {
+      assertEquals(values.get(i), column.getFloat(i), 0.0001F);
     }
   }
 

@@ -20,6 +20,7 @@ import org.apache.tsfile.file.metadata.IMetadata;
 import org.apache.tsfile.file.metadata.statistics.Statistics;
 import org.apache.tsfile.read.common.block.TsBlock;
 import org.apache.tsfile.read.filter.basic.CompareNullFilter;
+import org.apache.tsfile.read.filter.basic.EncodedColumnFilterUtils;
 import org.apache.tsfile.read.filter.basic.Filter;
 import org.apache.tsfile.read.filter.basic.OperatorType;
 import org.apache.tsfile.utils.Binary;
@@ -76,6 +77,9 @@ public class ValueIsNotNullOperator extends CompareNullFilter {
   @Override
   public boolean[] satisfyTsBlock(boolean[] selection, TsBlock tsBlock) {
     Column valueColumn = tsBlock.getValueColumns()[measurementIndex];
+    if (EncodedColumnFilterUtils.isReusableEncoding(valueColumn)) {
+      return EncodedColumnFilterUtils.satisfyNulls(valueColumn, selection, false);
+    }
     boolean[] satisfyInfo = new boolean[selection.length];
     System.arraycopy(selection, 0, satisfyInfo, 0, selection.length);
     for (int i = 0; i < selection.length; i++) {

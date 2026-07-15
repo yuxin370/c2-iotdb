@@ -19,6 +19,7 @@
 
 package org.apache.tsfile.read.reader.page;
 
+import org.apache.tsfile.block.column.Column;
 import org.apache.tsfile.block.column.ColumnBuilder;
 import org.apache.tsfile.encoding.decoder.Decoder;
 import org.apache.tsfile.enums.TSDataType;
@@ -28,6 +29,7 @@ import org.apache.tsfile.read.common.BatchData;
 import org.apache.tsfile.read.common.BatchDataFactory;
 import org.apache.tsfile.read.common.TimeRange;
 import org.apache.tsfile.read.common.block.column.BinaryColumnBuilder;
+import org.apache.tsfile.read.common.block.column.SegmentedColumnBuilder;
 import org.apache.tsfile.read.filter.basic.Filter;
 import org.apache.tsfile.utils.Binary;
 import org.apache.tsfile.utils.ReadWriteIOUtils;
@@ -309,6 +311,11 @@ public class ValuePageReader {
       }
       return;
     }
+    if (canWriteDirectColumnSegments(columnBuilder)) {
+      writeDirectColumnSegments(
+          0, readEndIndex, (SegmentedColumnBuilder) columnBuilder, keepCurrentRow, isDeleted);
+      return;
+    }
     for (int i = 0; i < readEndIndex; i++) {
       if (((bitmap[i / 8] & 0xFF) & (MASK >>> (i % 8))) == 0) {
         if (keepCurrentRow[i]) {
@@ -412,6 +419,11 @@ public class ValuePageReader {
       }
       return;
     }
+    if (canWriteDirectColumnSegments(columnBuilder)) {
+      writeDirectColumnSegments(
+          0, readEndIndex, (SegmentedColumnBuilder) columnBuilder, keepCurrentRow, null);
+      return;
+    }
     for (int i = 0; i < readEndIndex; i++) {
       if (((bitmap[i / 8] & 0xFF) & (MASK >>> (i % 8))) == 0) {
         if (keepCurrentRow[i]) {
@@ -481,6 +493,11 @@ public class ValuePageReader {
     uncompressDataIfNecessary();
     if (valueBuffer == null) {
       columnBuilder.appendNull(readEndIndex - readStartIndex);
+      return;
+    }
+    if (canWriteDirectColumnSegments(columnBuilder)) {
+      writeDirectColumnSegments(
+          readStartIndex, readEndIndex, (SegmentedColumnBuilder) columnBuilder, null, null);
       return;
     }
 
@@ -609,6 +626,76 @@ public class ValuePageReader {
       default:
         throw new UnSupportedDataTypeException(String.valueOf(dataType));
     }
+  }
+
+  boolean supportsDirectColumnDecode() {
+    return valueDecoder.supportsDirectColumnDecode();
+  }
+
+  private boolean canWriteDirectColumnSegments(ColumnBuilder columnBuilder) {
+    return supportsDirectColumnDecode() && columnBuilder instanceof SegmentedColumnBuilder;
+  }
+
+  private void writeDirectColumnSegments(
+      int readStartIndex,
+      int readEndIndex,
+      SegmentedColumnBuilder columnBuilder,
+      boolean[] keepCurrentRow,
+      boolean[] isDeleted)
+      throws IOException {
+    Column currentSegment = null;
+    int segmentPosition = 0;
+    int[] selectedPositions = null;
+    int selectedCount = 0;
+
+    for (int rowIndex = 0; rowIndex < readEndIndex; rowIndex++) {
+      boolean keep = rowIndex >= readStartIndex && shouldKeep(rowIndex, keepCurrentRow);
+      if (!hasValue(rowIndex)) {
+        if (keep) {
+          appendSelectedSegment(columnBuilder, currentSegment, selectedPositions, selectedCount);
+          selectedCount = 0;
+          columnBuilder.appendNullSegment(1);
+        }
+        continue;
+      }
+
+      if (currentSegment == null || segmentPosition == currentSegment.getPositionCount()) {
+        appendSelectedSegment(columnBuilder, currentSegment, selectedPositions, selectedCount);
+        currentSegment = valueDecoder.readColumn(valueBuffer, dataType);
+        segmentPosition = 0;
+        selectedPositions = new int[currentSegment.getPositionCount()];
+        selectedCount = 0;
+      }
+
+      int sourcePosition = segmentPosition++;
+      if (!keep) {
+        continue;
+      }
+      if (isDeleted != null && isDeleted[rowIndex]) {
+        appendSelectedSegment(columnBuilder, currentSegment, selectedPositions, selectedCount);
+        selectedCount = 0;
+        columnBuilder.appendNullSegment(1);
+      } else {
+        selectedPositions[selectedCount++] = sourcePosition;
+      }
+    }
+    appendSelectedSegment(columnBuilder, currentSegment, selectedPositions, selectedCount);
+  }
+
+  private boolean shouldKeep(int rowIndex, boolean[] keepCurrentRow) {
+    return keepCurrentRow == null || keepCurrentRow[rowIndex];
+  }
+
+  private boolean hasValue(int rowIndex) {
+    return ((bitmap[rowIndex / 8] & 0xFF) & (MASK >>> (rowIndex % 8))) != 0;
+  }
+
+  private void appendSelectedSegment(
+      SegmentedColumnBuilder builder, Column segment, int[] selectedPositions, int selectedCount) {
+    if (segment == null || selectedCount == 0) {
+      return;
+    }
+    builder.appendPositions(segment, selectedPositions, 0, selectedCount);
   }
 
   public Statistics<? extends Serializable> getStatistics() {

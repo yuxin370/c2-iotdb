@@ -19,10 +19,14 @@
 
 package org.apache.tsfile.encoding.decoder;
 
+import org.apache.tsfile.block.column.Column;
 import org.apache.tsfile.common.conf.TSFileConfig;
 import org.apache.tsfile.encoding.bitpacking.LongPacker;
+import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.exception.encoding.TsFileDecodingException;
 import org.apache.tsfile.i18n.Messages;
+import org.apache.tsfile.read.common.block.column.LongColumn;
+import org.apache.tsfile.read.common.block.column.RunLengthEncodedColumn;
 import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
 
 import org.slf4j.Logger;
@@ -30,6 +34,8 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.Arrays;
+import java.util.Optional;
 
 /** Decoder for long value using rle or bit-packing. */
 public class LongRleDecoder extends RleDecoder {
@@ -84,6 +90,49 @@ public class LongRleDecoder extends RleDecoder {
             Messages.format("error.encoding.rle_decoder_invalid_mode_long", mode));
     }
 
+    if (!hasNextPackage()) {
+      isLengthAndBitWidthReaded = false;
+    }
+    return result;
+  }
+
+  @Override
+  public boolean supportsDirectColumnDecode() {
+    return true;
+  }
+
+  @Override
+  public Column readColumn(ByteBuffer buffer, TSDataType dataType) throws IOException {
+    if (!isLengthAndBitWidthReaded) {
+      readLengthAndBitWidth(buffer);
+    }
+    if (currentCount == 0) {
+      readNext();
+    }
+
+    int valueCount = currentCount;
+    Column result;
+    switch (mode) {
+      case RLE:
+        result =
+            new RunLengthEncodedColumn(
+                new LongColumn(1, Optional.empty(), new long[] {currentValue}), valueCount);
+        break;
+      case BIT_PACKED:
+        int start = bitPackingNum - currentCount;
+        long[] values = Arrays.copyOfRange(currentBuffer, start, bitPackingNum);
+        result = new LongColumn(values.length, Optional.empty(), values);
+        break;
+      default:
+        throw new TsFileDecodingException(
+            Messages.format("error.encoding.rle_decoder_invalid_mode_long", mode));
+    }
+
+    if (dataType != TSDataType.INT64 && dataType != TSDataType.TIMESTAMP) {
+      throw new TsFileDecodingException(
+          Messages.format("error.encoding.column_decode_unsupported_type", dataType));
+    }
+    currentCount = 0;
     if (!hasNextPackage()) {
       isLengthAndBitWidthReaded = false;
     }

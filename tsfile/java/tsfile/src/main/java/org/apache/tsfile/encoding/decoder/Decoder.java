@@ -19,6 +19,7 @@
 
 package org.apache.tsfile.encoding.decoder;
 
+import org.apache.tsfile.block.column.Column;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.exception.encoding.TsFileDecodingException;
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
@@ -228,6 +229,23 @@ public abstract class Decoder {
   public BigDecimal readBigDecimal(ByteBuffer buffer) {
     throw new TsFileDecodingException(
         Messages.format("error.encoding.decoder_method_not_supported", "readBigDecimal"));
+  }
+
+  /**
+   * Whether this decoder can produce a column segment without decoding every logical value through
+   * the scalar API.
+   */
+  public boolean supportsDirectColumnDecode() {
+    return false;
+  }
+
+  /**
+   * Decodes the next self-contained segment. The returned column's position count is the logical
+   * value count represented by that segment.
+   */
+  public Column readColumn(ByteBuffer buffer, TSDataType dataType) throws IOException {
+    throw new TsFileDecodingException(
+        Messages.format("error.encoding.decoder_method_not_supported", "readColumn"));
   }
 
   public abstract boolean hasNext(ByteBuffer buffer) throws IOException;

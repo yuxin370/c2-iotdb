@@ -19,8 +19,13 @@
 
 package org.apache.tsfile.encoding.decoder;
 
+import org.apache.tsfile.block.column.Column;
+import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
 import org.apache.tsfile.i18n.Messages;
+import org.apache.tsfile.read.common.block.column.BinaryColumn;
+import org.apache.tsfile.read.common.block.column.DictionaryColumn;
+import org.apache.tsfile.read.common.block.column.RunLengthEncodedColumn;
 import org.apache.tsfile.utils.Binary;
 import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
 
@@ -31,11 +36,13 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 public class DictionaryDecoder extends Decoder {
   private static final Logger logger = LoggerFactory.getLogger(DictionaryDecoder.class);
 
   private List<Binary> entryIndex;
+  private Column dictionaryColumn;
   private IntRleDecoder valueDecoder;
 
   public DictionaryDecoder() {
@@ -68,6 +75,30 @@ public class DictionaryDecoder extends Decoder {
     return entryIndex.get(code);
   }
 
+  @Override
+  public boolean supportsDirectColumnDecode() {
+    return true;
+  }
+
+  @Override
+  public Column readColumn(ByteBuffer buffer, TSDataType dataType) throws IOException {
+    if (entryIndex == null) {
+      initMap(buffer);
+    }
+    Column codes = valueDecoder.readColumn(buffer, TSDataType.INT32);
+    if (codes instanceof RunLengthEncodedColumn) {
+      int code = codes.getInt(0);
+      return new RunLengthEncodedColumn(
+          dictionaryColumn.getRegion(code, 1), codes.getPositionCount());
+    }
+
+    int[] ids = new int[codes.getPositionCount()];
+    for (int i = 0; i < ids.length; i++) {
+      ids[i] = codes.getInt(i);
+    }
+    return DictionaryColumn.create(ids.length, dictionaryColumn, ids);
+  }
+
   private void initMap(ByteBuffer buffer) {
     int length = ReadWriteForEncodingUtils.readVarInt(buffer);
     entryIndex = new ArrayList<>(length);
@@ -77,11 +108,14 @@ public class DictionaryDecoder extends Decoder {
       buffer.get(buf, 0, binaryLength);
       entryIndex.add(new Binary(buf));
     }
+    dictionaryColumn =
+        new BinaryColumn(entryIndex.size(), Optional.empty(), entryIndex.toArray(new Binary[0]));
   }
 
   @Override
   public void reset() {
     entryIndex = null;
+    dictionaryColumn = null;
     valueDecoder.reset();
   }
 }

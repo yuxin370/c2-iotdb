@@ -441,6 +441,12 @@ public abstract class AbstractAlignedPageReader implements IPageReader {
     } else {
       builder = new TsBlockBuilder((int) timePageReader.getStatistics().getCount(), dataTypes);
     }
+    for (int i = 0; i < valuePageReaderList.size(); i++) {
+      ValuePageReader valuePageReader = valuePageReaderList.get(i);
+      if (valuePageReader != null && valuePageReader.supportsDirectColumnDecode()) {
+        builder.enableSegmentedColumnBuilder(i);
+      }
+    }
   }
 
   public TimePageReader getTimePageReader() {

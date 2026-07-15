@@ -19,11 +19,16 @@
 
 package org.apache.tsfile.encoding.decoder;
 
+import org.apache.tsfile.block.column.Column;
 import org.apache.tsfile.encoding.encoder.FloatEncoder;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.exception.encoding.TsFileDecodingException;
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
 import org.apache.tsfile.i18n.Messages;
+import org.apache.tsfile.read.common.block.column.DeltaEncodedColumn;
+import org.apache.tsfile.read.common.block.column.DoubleColumn;
+import org.apache.tsfile.read.common.block.column.FloatColumn;
+import org.apache.tsfile.read.common.block.column.RunLengthEncodedColumn;
 import org.apache.tsfile.utils.Binary;
 import org.apache.tsfile.utils.BitMap;
 import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
@@ -33,6 +38,7 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.Optional;
 
 /**
  * Decoder for float or double value using rle or two diff. For more info about encoding pattern,
@@ -121,11 +127,111 @@ public class FloatDecoder extends Decoder {
     return result;
   }
 
+  @Override
+  public boolean supportsDirectColumnDecode() {
+    return decoder.supportsDirectColumnDecode();
+  }
+
+  @Override
+  public Column readColumn(ByteBuffer buffer, TSDataType dataType) throws IOException {
+    readMaxPointValue(buffer);
+    TSDataType encodedType;
+    switch (dataType) {
+      case FLOAT:
+        encodedType = TSDataType.INT32;
+        break;
+      case DOUBLE:
+        encodedType = TSDataType.INT64;
+        break;
+      default:
+        throw new TsFileDecodingException(
+            Messages.format("error.encoding.column_decode_unsupported_type", dataType));
+    }
+
+    Column encoded = decoder.readColumn(buffer, encodedType);
+    int segmentStart = position;
+    position += encoded.getPositionCount();
+    if (encoded instanceof RunLengthEncodedColumn
+        && usesUniformConversion(segmentStart, encoded.getPositionCount())) {
+      Column value = convertSingleValue(encoded, dataType, segmentStart);
+      return new RunLengthEncodedColumn(value, encoded.getPositionCount());
+    }
+    if (encoded instanceof DeltaEncodedColumn
+        && usesUniformConversion(segmentStart, encoded.getPositionCount())) {
+      boolean rawFloatingPointBits =
+          valueItselfOverflowInfo != null && valueItselfOverflowInfo.isMarked(segmentStart);
+      return ((DeltaEncodedColumn) encoded)
+          .toFloatingPoint(dataType, getMaxPointValue(segmentStart), rawFloatingPointBits);
+    }
+    return convertValues(encoded, dataType, segmentStart);
+  }
+
+  private boolean usesUniformConversion(int start, int count) {
+    if (count < 2) {
+      return true;
+    }
+    boolean firstUnderflow = isUnderflowInfo != null && isUnderflowInfo.isMarked(start);
+    boolean firstOverflow =
+        valueItselfOverflowInfo != null && valueItselfOverflowInfo.isMarked(start);
+    for (int i = 1; i < count; i++) {
+      if ((isUnderflowInfo != null && isUnderflowInfo.isMarked(start + i)) != firstUnderflow
+          || (valueItselfOverflowInfo != null && valueItselfOverflowInfo.isMarked(start + i))
+              != firstOverflow) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private Column convertSingleValue(Column encoded, TSDataType dataType, int absolutePosition) {
+    if (dataType == TSDataType.FLOAT) {
+      return new FloatColumn(
+          1, Optional.empty(), new float[] {decodeFloat(encoded.getInt(0), absolutePosition)});
+    }
+    return new DoubleColumn(
+        1, Optional.empty(), new double[] {decodeDouble(encoded.getLong(0), absolutePosition)});
+  }
+
+  private Column convertValues(Column encoded, TSDataType dataType, int segmentStart) {
+    int count = encoded.getPositionCount();
+    if (dataType == TSDataType.FLOAT) {
+      float[] values = new float[count];
+      for (int i = 0; i < count; i++) {
+        values[i] = decodeFloat(encoded.getInt(i), segmentStart + i);
+      }
+      return new FloatColumn(count, Optional.empty(), values);
+    }
+
+    double[] values = new double[count];
+    for (int i = 0; i < count; i++) {
+      values[i] = decodeDouble(encoded.getLong(i), segmentStart + i);
+    }
+    return new DoubleColumn(count, Optional.empty(), values);
+  }
+
+  private float decodeFloat(int value, int absolutePosition) {
+    if (valueItselfOverflowInfo != null && valueItselfOverflowInfo.isMarked(absolutePosition)) {
+      return Float.intBitsToFloat(value);
+    }
+    return (float) (value / getMaxPointValue(absolutePosition));
+  }
+
+  private double decodeDouble(long value, int absolutePosition) {
+    if (valueItselfOverflowInfo != null && valueItselfOverflowInfo.isMarked(absolutePosition)) {
+      return Double.longBitsToDouble(value);
+    }
+    return value / getMaxPointValue(absolutePosition);
+  }
+
   private double getMaxPointValue() {
+    return getMaxPointValue(position);
+  }
+
+  private double getMaxPointValue(int absolutePosition) {
     if (isUnderflowInfo == null) {
       return maxPointValue;
     } else {
-      return isUnderflowInfo.isMarked(position) ? maxPointValue : 1;
+      return isUnderflowInfo.isMarked(absolutePosition) ? maxPointValue : 1;
     }
   }
 
@@ -200,6 +306,9 @@ public class FloatDecoder extends Decoder {
   public void reset() {
     this.decoder.reset();
     this.isMaxPointNumberRead = false;
+    this.isUnderflowInfo = null;
+    this.valueItselfOverflowInfo = null;
+    this.maxPointValue = 0;
     this.position = 0;
   }
 }

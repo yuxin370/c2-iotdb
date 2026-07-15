@@ -18,8 +18,11 @@
  */
 package org.apache.tsfile.encoding.decoder;
 
+import org.apache.tsfile.block.column.Column;
+import org.apache.tsfile.block.column.ColumnEncoding;
 import org.apache.tsfile.encoding.encoder.LongRleEncoder;
 import org.apache.tsfile.encoding.encoder.RleEncoder;
+import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
 
 import org.junit.After;
@@ -34,6 +37,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
 
 public class LongRleDecoderTest {
 
@@ -166,6 +170,45 @@ public class LongRleDecoderTest {
     for (int i = 1; i < 505; i++) {
       testBitPackedReadHeader(i);
     }
+  }
+
+  @Test
+  public void testDirectColumnDecodePreservesRleRuns() throws IOException {
+    List<Long> values = new ArrayList<>();
+    for (int i = 0; i < 20; i++) {
+      values.add(42L);
+    }
+    for (long i = 0; i < 16; i++) {
+      values.add(i);
+    }
+    for (int i = 0; i < 20; i++) {
+      values.add(-7L);
+    }
+
+    ByteArrayOutputStream output = new ByteArrayOutputStream();
+    RleEncoder<Long> encoder = new LongRleEncoder();
+    for (long value : values) {
+      encoder.encode(value, output);
+    }
+    encoder.flush(output);
+
+    ByteBuffer buffer = ByteBuffer.wrap(output.toByteArray());
+    Decoder decoder = new LongRleDecoder();
+    List<Long> decodedValues = new ArrayList<>();
+    boolean foundRle = false;
+    boolean foundBitPacked = false;
+    while (decoder.hasNext(buffer)) {
+      Column column = decoder.readColumn(buffer, TSDataType.INT64);
+      foundRle |= column.getEncoding() == ColumnEncoding.RLE;
+      foundBitPacked |= column.getEncoding() == ColumnEncoding.INT64_ARRAY;
+      for (int i = 0; i < column.getPositionCount(); i++) {
+        decodedValues.add(column.getLong(i));
+      }
+    }
+
+    assertTrue(foundRle);
+    assertTrue(foundBitPacked);
+    assertEquals(values, decodedValues);
   }
 
   private void testBitPackedReadHeader(int num) throws IOException {

@@ -18,8 +18,11 @@
  */
 package org.apache.tsfile.encoding.decoder;
 
+import org.apache.tsfile.block.column.Column;
+import org.apache.tsfile.block.column.ColumnEncoding;
 import org.apache.tsfile.encoding.encoder.IntRleEncoder;
 import org.apache.tsfile.encoding.encoder.RleEncoder;
+import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
 
 import org.junit.After;
@@ -34,6 +37,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 
 public class IntRleDecoderTest {
 
@@ -163,6 +168,65 @@ public class IntRleDecoderTest {
     for (int i = 1; i < 505; i++) {
       testBitPackedReadHeader(i);
     }
+  }
+
+  @Test
+  public void testDirectColumnDecodePreservesRleRuns() throws IOException {
+    List<Integer> values = new ArrayList<>();
+    for (int i = 0; i < 20; i++) {
+      values.add(42);
+    }
+    for (int i = 0; i < 16; i++) {
+      values.add(i);
+    }
+    for (int i = 0; i < 20; i++) {
+      values.add(-7);
+    }
+
+    ByteArrayOutputStream output = new ByteArrayOutputStream();
+    RleEncoder<Integer> encoder = new IntRleEncoder();
+    for (int value : values) {
+      encoder.encode(value, output);
+    }
+    encoder.flush(output);
+
+    ByteBuffer buffer = ByteBuffer.wrap(output.toByteArray());
+    Decoder decoder = new IntRleDecoder();
+    List<Integer> decodedValues = new ArrayList<>();
+    boolean foundRle = false;
+    boolean foundBitPacked = false;
+    while (decoder.hasNext(buffer)) {
+      Column column = decoder.readColumn(buffer, TSDataType.INT32);
+      foundRle |= column.getEncoding() == ColumnEncoding.RLE;
+      foundBitPacked |= column.getEncoding() == ColumnEncoding.INT32_ARRAY;
+      for (int i = 0; i < column.getPositionCount(); i++) {
+        decodedValues.add(column.getInt(i));
+      }
+    }
+
+    assertTrue(foundRle);
+    assertTrue(foundBitPacked);
+    assertEquals(values, decodedValues);
+  }
+
+  @Test
+  public void testDirectColumnDecodeAfterScalarRead() throws IOException {
+    ByteArrayOutputStream output = new ByteArrayOutputStream();
+    RleEncoder<Integer> encoder = new IntRleEncoder();
+    for (int i = 0; i < 16; i++) {
+      encoder.encode(i, output);
+    }
+    encoder.flush(output);
+
+    ByteBuffer buffer = ByteBuffer.wrap(output.toByteArray());
+    Decoder decoder = new IntRleDecoder();
+    assertEquals(0, decoder.readInt(buffer));
+    Column remaining = decoder.readColumn(buffer, TSDataType.INT32);
+    assertEquals(15, remaining.getPositionCount());
+    for (int i = 0; i < remaining.getPositionCount(); i++) {
+      assertEquals(i + 1, remaining.getInt(i));
+    }
+    assertFalse(decoder.hasNext(buffer));
   }
 
   public void testLength(List<Integer> list, boolean isDebug, int repeatCount) throws IOException {

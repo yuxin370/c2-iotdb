@@ -26,6 +26,7 @@ import org.apache.tsfile.encoding.encoder.IntRleEncoder;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.file.header.PageHeader;
 import org.apache.tsfile.read.common.block.TsBlock;
+import org.apache.tsfile.read.common.block.column.DeltaEncodedColumn;
 import org.apache.tsfile.read.filter.factory.TimeFilterApi;
 import org.apache.tsfile.read.filter.factory.ValueFilterApi;
 import org.apache.tsfile.read.reader.page.PageReader;
@@ -73,6 +74,25 @@ public class PageReaderPushDownTest {
         testPageData,
         TSDataType.INT32,
         new IntRleDecoder(),
+        new DeltaBinaryDecoder.LongDeltaDecoder());
+  }
+
+  private IPageReader generateDeltaPageReader() throws IOException {
+    PageWriter pageWriter = new PageWriter();
+    pageWriter.setTimeEncoder(new DeltaBinaryEncoder.LongDeltaEncoder());
+    pageWriter.setValueEncoder(new DeltaBinaryEncoder.IntDeltaEncoder());
+    pageWriter.initStatistics(TSDataType.INT32);
+
+    for (int i = 0; i < 100; i++) {
+      pageWriter.write(i, 100 + 3 * i);
+    }
+
+    PageHeader pageHeader = new PageHeader(0, 0, pageWriter.getStatistics());
+    return new PageReader(
+        pageHeader,
+        ByteBuffer.wrap(pageWriter.getUncompressedBytes().array()),
+        TSDataType.INT32,
+        new DeltaBinaryDecoder.IntDeltaDecoder(),
         new DeltaBinaryDecoder.LongDeltaDecoder());
   }
 
@@ -143,5 +163,32 @@ public class PageReaderPushDownTest {
     Assert.assertEquals(10, tsBlock.getPositionCount());
     Assert.assertEquals(60, tsBlock.getTimeByIndex(0));
     Assert.assertEquals(69, tsBlock.getTimeByIndex(9));
+  }
+
+  @Test
+  public void testDeltaColumnPreservedWithLimitOffset() throws IOException {
+    IPageReader pageReader = generateDeltaPageReader();
+    pageReader.setLimitOffset(new PaginationController(20, 10));
+
+    TsBlock tsBlock = pageReader.getAllSatisfiedData();
+
+    Assert.assertEquals(20, tsBlock.getPositionCount());
+    Assert.assertTrue(tsBlock.getColumn(0) instanceof DeltaEncodedColumn);
+    Assert.assertEquals(130, tsBlock.getColumn(0).getInt(0));
+    Assert.assertEquals(187, tsBlock.getColumn(0).getInt(19));
+  }
+
+  @Test
+  public void testDeltaColumnPreservedWithContiguousFilter() throws IOException {
+    IPageReader pageReader = generateDeltaPageReader();
+    pageReader.addRecordFilter(TimeFilterApi.gtEq(40));
+    pageReader.addRecordFilter(ValueFilterApi.lt(DEFAULT_MEASUREMENT_INDEX, 280, TSDataType.INT32));
+
+    TsBlock tsBlock = pageReader.getAllSatisfiedData();
+
+    Assert.assertEquals(20, tsBlock.getPositionCount());
+    Assert.assertTrue(tsBlock.getColumn(0) instanceof DeltaEncodedColumn);
+    Assert.assertEquals(220, tsBlock.getColumn(0).getInt(0));
+    Assert.assertEquals(277, tsBlock.getColumn(0).getInt(19));
   }
 }

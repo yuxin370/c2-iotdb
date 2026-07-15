@@ -19,10 +19,15 @@
 
 package org.apache.tsfile.encoding.decoder;
 
+import org.apache.tsfile.block.column.Column;
 import org.apache.tsfile.common.conf.TSFileConfig;
 import org.apache.tsfile.encoding.bitpacking.IntPacker;
+import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.exception.encoding.TsFileDecodingException;
 import org.apache.tsfile.i18n.Messages;
+import org.apache.tsfile.read.common.block.column.BooleanColumn;
+import org.apache.tsfile.read.common.block.column.IntColumn;
+import org.apache.tsfile.read.common.block.column.RunLengthEncodedColumn;
 import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
 
 import org.slf4j.Logger;
@@ -30,6 +35,8 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.Arrays;
+import java.util.Optional;
 
 /** Decoder for int value using rle or bit-packing. */
 public class IntRleDecoder extends RleDecoder {
@@ -93,6 +100,72 @@ public class IntRleDecoder extends RleDecoder {
       isLengthAndBitWidthReaded = false;
     }
     return result;
+  }
+
+  @Override
+  public boolean supportsDirectColumnDecode() {
+    return true;
+  }
+
+  @Override
+  public Column readColumn(ByteBuffer buffer, TSDataType dataType) throws IOException {
+    if (!isLengthAndBitWidthReaded) {
+      readLengthAndBitWidth(buffer);
+    }
+    if (currentCount == 0) {
+      readNext();
+    }
+
+    int valueCount = currentCount;
+    Column result;
+    switch (mode) {
+      case RLE:
+        result = new RunLengthEncodedColumn(singleValueColumn(currentValue, dataType), valueCount);
+        break;
+      case BIT_PACKED:
+        int start = bitPackingNum - currentCount;
+        result = arrayColumn(Arrays.copyOfRange(currentBuffer, start, bitPackingNum), dataType);
+        break;
+      default:
+        throw new TsFileDecodingException(
+            Messages.format("error.encoding.rle_decoder_invalid_mode_int", mode));
+    }
+
+    currentCount = 0;
+    if (!hasNextPackage()) {
+      isLengthAndBitWidthReaded = false;
+    }
+    return result;
+  }
+
+  private Column singleValueColumn(int value, TSDataType dataType) {
+    switch (dataType) {
+      case BOOLEAN:
+        return new BooleanColumn(1, Optional.empty(), new boolean[] {value != 0});
+      case INT32:
+      case DATE:
+        return new IntColumn(1, Optional.empty(), new int[] {value}, dataType);
+      default:
+        throw new TsFileDecodingException(
+            Messages.format("error.encoding.column_decode_unsupported_type", dataType));
+    }
+  }
+
+  private Column arrayColumn(int[] values, TSDataType dataType) {
+    switch (dataType) {
+      case BOOLEAN:
+        boolean[] booleans = new boolean[values.length];
+        for (int i = 0; i < values.length; i++) {
+          booleans[i] = values[i] != 0;
+        }
+        return new BooleanColumn(booleans.length, Optional.empty(), booleans);
+      case INT32:
+      case DATE:
+        return new IntColumn(values.length, Optional.empty(), values, dataType);
+      default:
+        throw new TsFileDecodingException(
+            Messages.format("error.encoding.column_decode_unsupported_type", dataType));
+    }
   }
 
   @Override
