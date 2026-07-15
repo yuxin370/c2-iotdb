@@ -20,6 +20,7 @@
 package org.apache.iotdb.db.queryengine.execution.aggregation;
 
 import org.apache.iotdb.calc.execution.aggregation.Accumulator;
+import org.apache.iotdb.calc.execution.aggregation.CompressedColumnAggregationUtils;
 import org.apache.iotdb.db.i18n.DataNodeQueryMessages;
 
 import org.apache.tsfile.block.column.Column;
@@ -47,34 +48,9 @@ public class MaxValueAccumulator implements Accumulator {
   // Column should be like: | Time | Value |
   @Override
   public void addInput(Column[] columns, BitMap bitMap) {
-    switch (seriesDataType) {
-      case INT32:
-      case DATE:
-        addIntInput(columns, bitMap);
-        return;
-      case INT64:
-      case TIMESTAMP:
-        addLongInput(columns, bitMap);
-        return;
-      case FLOAT:
-        addFloatInput(columns, bitMap);
-        return;
-      case DOUBLE:
-        addDoubleInput(columns, bitMap);
-        return;
-      case STRING:
-        addBinaryInput(columns, bitMap);
-        return;
-      case TEXT:
-      case BLOB:
-      case OBJECT:
-      case BOOLEAN:
-      default:
-        throw new UnSupportedDataTypeException(
-            String.format(
-                DataNodeQueryMessages.QUERY_EXCEPTION_UNSUPPORTED_DATA_TYPE_IN_MAXVALUE_S_521AC345,
-                seriesDataType));
-    }
+    validateInputType();
+    CompressedColumnAggregationUtils.forEachSelectedValue(
+        columns[1], columns[0].getPositionCount(), bitMap, this::updateValue);
   }
 
   // partialResult should be like: | partialMaxValue1 |
@@ -270,6 +246,59 @@ public class MaxValueAccumulator implements Accumulator {
     this.maxResult.reset();
   }
 
+  private void updateValue(Column column, int position, long repetitions) {
+    switch (seriesDataType) {
+      case INT32:
+      case DATE:
+        updateIntResult(column.getInt(position));
+        return;
+      case INT64:
+      case TIMESTAMP:
+        updateLongResult(column.getLong(position));
+        return;
+      case FLOAT:
+        updateFloatResult(column.getFloat(position));
+        return;
+      case DOUBLE:
+        updateDoubleResult(column.getDouble(position));
+        return;
+      case STRING:
+        updateBinaryResult(column.getBinary(position));
+        return;
+      case TEXT:
+      case BLOB:
+      case OBJECT:
+      case BOOLEAN:
+      default:
+        throw new UnSupportedDataTypeException(
+            String.format(
+                DataNodeQueryMessages.QUERY_EXCEPTION_UNSUPPORTED_DATA_TYPE_IN_MAXVALUE_S_521AC345,
+                seriesDataType));
+    }
+  }
+
+  private void validateInputType() {
+    switch (seriesDataType) {
+      case INT32:
+      case DATE:
+      case INT64:
+      case TIMESTAMP:
+      case FLOAT:
+      case DOUBLE:
+      case STRING:
+        return;
+      case TEXT:
+      case BLOB:
+      case OBJECT:
+      case BOOLEAN:
+      default:
+        throw new UnSupportedDataTypeException(
+            String.format(
+                DataNodeQueryMessages.QUERY_EXCEPTION_UNSUPPORTED_DATA_TYPE_IN_MAXVALUE_S_521AC345,
+                seriesDataType));
+    }
+  }
+
   @Override
   public boolean hasFinalResult() {
     return false;
@@ -285,34 +314,10 @@ public class MaxValueAccumulator implements Accumulator {
     return maxResult.getDataType();
   }
 
-  private void addIntInput(Column[] column, BitMap bitMap) {
-    int count = column[0].getPositionCount();
-    for (int i = 0; i < count; i++) {
-      if (bitMap != null && !bitMap.isMarked(i)) {
-        continue;
-      }
-      if (!column[1].isNull(i)) {
-        updateIntResult(column[1].getInt(i));
-      }
-    }
-  }
-
   private void updateIntResult(int maxVal) {
     if (!initResult || maxVal > maxResult.getInt()) {
       initResult = true;
       maxResult.setInt(maxVal);
-    }
-  }
-
-  private void addLongInput(Column[] column, BitMap bitMap) {
-    int count = column[0].getPositionCount();
-    for (int i = 0; i < count; i++) {
-      if (bitMap != null && !bitMap.isMarked(i)) {
-        continue;
-      }
-      if (!column[1].isNull(i)) {
-        updateLongResult(column[1].getLong(i));
-      }
     }
   }
 
@@ -323,18 +328,6 @@ public class MaxValueAccumulator implements Accumulator {
     }
   }
 
-  private void addFloatInput(Column[] column, BitMap bitMap) {
-    int count = column[0].getPositionCount();
-    for (int i = 0; i < count; i++) {
-      if (bitMap != null && !bitMap.isMarked(i)) {
-        continue;
-      }
-      if (!column[1].isNull(i)) {
-        updateFloatResult(column[1].getFloat(i));
-      }
-    }
-  }
-
   private void updateFloatResult(float maxVal) {
     if (!initResult || maxVal > maxResult.getFloat()) {
       initResult = true;
@@ -342,34 +335,10 @@ public class MaxValueAccumulator implements Accumulator {
     }
   }
 
-  private void addDoubleInput(Column[] column, BitMap bitMap) {
-    int count = column[0].getPositionCount();
-    for (int i = 0; i < count; i++) {
-      if (bitMap != null && !bitMap.isMarked(i)) {
-        continue;
-      }
-      if (!column[1].isNull(i)) {
-        updateDoubleResult(column[1].getDouble(i));
-      }
-    }
-  }
-
   private void updateDoubleResult(double maxVal) {
     if (!initResult || maxVal > maxResult.getDouble()) {
       initResult = true;
       maxResult.setDouble(maxVal);
-    }
-  }
-
-  private void addBinaryInput(Column[] column, BitMap bitMap) {
-    int count = column[0].getPositionCount();
-    for (int i = 0; i < count; i++) {
-      if (bitMap != null && !bitMap.isMarked(i)) {
-        continue;
-      }
-      if (!column[1].isNull(i)) {
-        updateBinaryResult(column[1].getBinary(i));
-      }
     }
   }
 

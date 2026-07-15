@@ -20,6 +20,8 @@
 package org.apache.iotdb.db.queryengine.execution.aggregation;
 
 import org.apache.iotdb.calc.execution.aggregation.Accumulator;
+import org.apache.iotdb.calc.execution.aggregation.CompressedColumnAggregationUtils;
+import org.apache.iotdb.calc.execution.aggregation.CompressedColumnAggregationUtils.NumericSummary;
 import org.apache.iotdb.db.i18n.DataNodeQueryMessages;
 
 import org.apache.tsfile.block.column.Column;
@@ -47,16 +49,10 @@ public class AvgAccumulator implements Accumulator {
   public void addInput(Column[] columns, BitMap bitMap) {
     switch (seriesDataType) {
       case INT32:
-        addIntInput(columns, bitMap);
-        return;
       case INT64:
-        addLongInput(columns, bitMap);
-        return;
       case FLOAT:
-        addFloatInput(columns, bitMap);
-        return;
       case DOUBLE:
-        addDoubleInput(columns, bitMap);
+        addNumericInput(columns, bitMap);
         return;
       case TEXT:
       case BLOB:
@@ -185,59 +181,14 @@ public class AvgAccumulator implements Accumulator {
     return 2;
   }
 
-  private void addIntInput(Column[] column, BitMap bitMap) {
-    int count = column[0].getPositionCount();
-    for (int i = 0; i < count; i++) {
-      if (bitMap != null && !bitMap.isMarked(i)) {
-        continue;
-      }
-      if (!column[1].isNull(i)) {
-        initResult = true;
-        countValue++;
-        sumValue += column[1].getInt(i);
-      }
-    }
-  }
-
-  private void addLongInput(Column[] column, BitMap bitMap) {
-    int count = column[0].getPositionCount();
-    for (int i = 0; i < count; i++) {
-      if (bitMap != null && !bitMap.isMarked(i)) {
-        continue;
-      }
-      if (!column[1].isNull(i)) {
-        initResult = true;
-        countValue++;
-        sumValue += column[1].getLong(i);
-      }
-    }
-  }
-
-  private void addFloatInput(Column[] column, BitMap bitMap) {
-    int count = column[0].getPositionCount();
-    for (int i = 0; i < count; i++) {
-      if (bitMap != null && !bitMap.isMarked(i)) {
-        continue;
-      }
-      if (!column[1].isNull(i)) {
-        initResult = true;
-        countValue++;
-        sumValue += column[1].getFloat(i);
-      }
-    }
-  }
-
-  private void addDoubleInput(Column[] column, BitMap bitMap) {
-    int count = column[0].getPositionCount();
-    for (int i = 0; i < count; i++) {
-      if (bitMap != null && !bitMap.isMarked(i)) {
-        continue;
-      }
-      if (!column[1].isNull(i)) {
-        initResult = true;
-        countValue++;
-        sumValue += column[1].getDouble(i);
-      }
+  private void addNumericInput(Column[] columns, BitMap bitMap) {
+    NumericSummary summary =
+        CompressedColumnAggregationUtils.summarize(
+            columns[1], seriesDataType, columns[0].getPositionCount(), bitMap);
+    if (summary.getCount() > 0) {
+      initResult = true;
+      countValue += summary.getCount();
+      sumValue += summary.getSum();
     }
   }
 }

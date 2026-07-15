@@ -21,18 +21,24 @@ package org.apache.iotdb.calc.execution.operator.source.relational.aggregation;
 
 import org.apache.iotdb.calc.execution.operator.source.relational.aggregation.grouped.GroupedExtremeAccumulator;
 
+import org.apache.tsfile.block.column.Column;
 import org.apache.tsfile.block.column.ColumnBuilder;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.read.common.block.TsBlock;
 import org.apache.tsfile.read.common.block.TsBlockBuilder;
 import org.apache.tsfile.read.common.block.column.DoubleColumnBuilder;
 import org.apache.tsfile.read.common.block.column.FloatColumnBuilder;
+import org.apache.tsfile.read.common.block.column.IntColumn;
 import org.apache.tsfile.read.common.block.column.IntColumnBuilder;
 import org.apache.tsfile.read.common.block.column.LongColumnBuilder;
+import org.apache.tsfile.read.common.block.column.NullColumn;
+import org.apache.tsfile.read.common.block.column.RunLengthEncodedColumn;
+import org.apache.tsfile.read.common.block.column.SegmentedColumn;
 import org.junit.Assert;
 import org.junit.Test;
 
 import java.util.Collections;
+import java.util.Optional;
 
 public class ExtremeAccumulatorTest {
 
@@ -102,6 +108,36 @@ public class ExtremeAccumulatorTest {
     ColumnBuilder doubleResult = new DoubleColumnBuilder(null, 1);
     doubleAccumulator.evaluateFinal(0, doubleResult);
     Assert.assertEquals(-10.25, doubleResult.build().getDouble(0), 0.001);
+  }
+
+  @Test
+  public void countMaxAndMinConsumeEncodedColumns() {
+    Column encoded =
+        new SegmentedColumn(
+            TSDataType.INT32,
+            new RunLengthEncodedColumn(
+                new IntColumn(1, Optional.empty(), new int[] {7}, TSDataType.INT32), 4),
+            NullColumn.create(TSDataType.INT32, 3),
+            new IntColumn(2, Optional.empty(), new int[] {2, 9}, TSDataType.INT32));
+    AggregationMask mask = AggregationMask.createSelectAll(encoded.getPositionCount());
+
+    CountAccumulator count = new CountAccumulator();
+    count.addInput(new Column[] {encoded}, mask);
+    ColumnBuilder countResult = new LongColumnBuilder(null, 1);
+    count.evaluateFinal(countResult);
+    Assert.assertEquals(6, countResult.build().getLong(0));
+
+    MaxAccumulator max = new MaxAccumulator(TSDataType.INT32);
+    max.addInput(new Column[] {encoded}, mask);
+    ColumnBuilder maxResult = new IntColumnBuilder(null, 1);
+    max.evaluateFinal(maxResult);
+    Assert.assertEquals(9, maxResult.build().getInt(0));
+
+    MinAccumulator min = new MinAccumulator(TSDataType.INT32);
+    min.addInput(new Column[] {encoded}, mask);
+    ColumnBuilder minResult = new IntColumnBuilder(null, 1);
+    min.evaluateFinal(minResult);
+    Assert.assertEquals(2, minResult.build().getInt(0));
   }
 
   private TsBlock buildIntBlock(int... values) {

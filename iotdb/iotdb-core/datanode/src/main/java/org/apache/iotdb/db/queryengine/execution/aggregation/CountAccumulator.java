@@ -20,6 +20,7 @@
 package org.apache.iotdb.db.queryengine.execution.aggregation;
 
 import org.apache.iotdb.calc.execution.aggregation.Accumulator;
+import org.apache.iotdb.calc.execution.aggregation.CompressedColumnAggregationUtils;
 import org.apache.iotdb.db.i18n.DataNodeQueryMessages;
 
 import org.apache.tsfile.block.column.Column;
@@ -42,19 +43,7 @@ public class CountAccumulator implements Accumulator {
   @Override
   public void addInput(Column[] columns, BitMap bitMap) {
     int count = columns[0].getPositionCount();
-
-    if (!columns[1].mayHaveNull() && ((bitMap == null) || bitMap.isAllMarked())) {
-      countValue += count;
-    } else {
-      for (int i = 0; i < count; i++) {
-        if (bitMap != null && !bitMap.isMarked(i)) {
-          continue;
-        }
-        if (!columns[1].isNull(i)) {
-          countValue++;
-        }
-      }
-    }
+    countValue += CompressedColumnAggregationUtils.countNonNull(columns[1], count, bitMap);
   }
 
   // partialResult should be like: | partialCountValue1 |

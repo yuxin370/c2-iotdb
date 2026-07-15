@@ -19,6 +19,7 @@
 
 package org.apache.iotdb.calc.execution.operator.source.relational.aggregation;
 
+import org.apache.iotdb.calc.execution.aggregation.CompressedColumnAggregationUtils;
 import org.apache.iotdb.calc.i18n.CalcMessages;
 
 import org.apache.tsfile.block.column.Column;
@@ -62,35 +63,17 @@ public class MaxAccumulator implements TableAccumulator {
     checkArgument(
         arguments.length == 1,
         CalcMessages.EXCEPTION_ARGUMENT_OF_MAX_SHOULD_BE_ONE_COLUMN_FC251F55);
+    validateInputType();
 
-    switch (seriesDataType) {
-      case INT32:
-      case DATE:
-        addIntInput(arguments[0], mask);
-        return;
-      case INT64:
-      case TIMESTAMP:
-        addLongInput(arguments[0], mask);
-        return;
-      case FLOAT:
-        addFloatInput(arguments[0], mask);
-        return;
-      case DOUBLE:
-        addDoubleInput(arguments[0], mask);
-        return;
-      case TEXT:
-      case STRING:
-      case BLOB:
-        addBinaryInput(arguments[0], mask);
-        return;
-      case BOOLEAN:
-        addBooleanInput(arguments[0], mask);
-        return;
-      default:
-        throw new UnSupportedDataTypeException(
-            String.format(
-                CalcMessages.EXCEPTION_UNSUPPORTED_DATA_TYPE_MAX_AGGREGATION_ARG_CCB09C60,
-                seriesDataType));
+    if (mask.isSelectAll()) {
+      CompressedColumnAggregationUtils.forEachSelectedValue(arguments[0], this::updateValue);
+    } else {
+      CompressedColumnAggregationUtils.forEachSelectedValue(
+          arguments[0],
+          arguments[0].getPositionCount(),
+          mask.getSelectedPositions(),
+          mask.getSelectedPositionCount(),
+          this::updateValue);
     }
   }
 
@@ -264,24 +247,56 @@ public class MaxAccumulator implements TableAccumulator {
     this.maxResult.reset();
   }
 
-  private void addIntInput(Column valueColumn, AggregationMask mask) {
-    int positionCount = mask.getSelectedPositionCount();
+  private void updateValue(Column column, int position, long repetitions) {
+    switch (seriesDataType) {
+      case INT32:
+      case DATE:
+        updateIntMaxValue(column.getInt(position));
+        return;
+      case INT64:
+      case TIMESTAMP:
+        updateLongMaxValue(column.getLong(position));
+        return;
+      case FLOAT:
+        updateFloatMaxValue(column.getFloat(position));
+        return;
+      case DOUBLE:
+        updateDoubleMaxValue(column.getDouble(position));
+        return;
+      case TEXT:
+      case STRING:
+      case BLOB:
+        updateBinaryMaxValue(column.getBinary(position));
+        return;
+      case BOOLEAN:
+        updateBooleanMaxValue(column.getBoolean(position));
+        return;
+      default:
+        throw new UnSupportedDataTypeException(
+            String.format(
+                CalcMessages.EXCEPTION_UNSUPPORTED_DATA_TYPE_MAX_AGGREGATION_ARG_CCB09C60,
+                seriesDataType));
+    }
+  }
 
-    if (mask.isSelectAll()) {
-      for (int i = 0; i < valueColumn.getPositionCount(); i++) {
-        if (!valueColumn.isNull(i)) {
-          updateIntMaxValue(valueColumn.getInt(i));
-        }
-      }
-    } else {
-      int[] selectedPositions = mask.getSelectedPositions();
-      int position;
-      for (int i = 0; i < positionCount; i++) {
-        position = selectedPositions[i];
-        if (!valueColumn.isNull(position)) {
-          updateIntMaxValue(valueColumn.getInt(position));
-        }
-      }
+  private void validateInputType() {
+    switch (seriesDataType) {
+      case INT32:
+      case DATE:
+      case INT64:
+      case TIMESTAMP:
+      case FLOAT:
+      case DOUBLE:
+      case TEXT:
+      case STRING:
+      case BLOB:
+      case BOOLEAN:
+        return;
+      default:
+        throw new UnSupportedDataTypeException(
+            String.format(
+                CalcMessages.EXCEPTION_UNSUPPORTED_DATA_TYPE_MAX_AGGREGATION_ARG_CCB09C60,
+                seriesDataType));
     }
   }
 
@@ -292,52 +307,10 @@ public class MaxAccumulator implements TableAccumulator {
     }
   }
 
-  private void addLongInput(Column valueColumn, AggregationMask mask) {
-    int positionCount = mask.getSelectedPositionCount();
-
-    if (mask.isSelectAll()) {
-      for (int i = 0; i < valueColumn.getPositionCount(); i++) {
-        if (!valueColumn.isNull(i)) {
-          updateLongMaxValue(valueColumn.getLong(i));
-        }
-      }
-    } else {
-      int[] selectedPositions = mask.getSelectedPositions();
-      int position;
-      for (int i = 0; i < positionCount; i++) {
-        position = selectedPositions[i];
-        if (!valueColumn.isNull(position)) {
-          updateLongMaxValue(valueColumn.getLong(position));
-        }
-      }
-    }
-  }
-
   protected void updateLongMaxValue(long value) {
     if (!initResult || value > maxResult.getLong()) {
       initResult = true;
       maxResult.setLong(value);
-    }
-  }
-
-  private void addFloatInput(Column valueColumn, AggregationMask mask) {
-    int positionCount = mask.getSelectedPositionCount();
-
-    if (mask.isSelectAll()) {
-      for (int i = 0; i < valueColumn.getPositionCount(); i++) {
-        if (!valueColumn.isNull(i)) {
-          updateFloatMaxValue(valueColumn.getFloat(i));
-        }
-      }
-    } else {
-      int[] selectedPositions = mask.getSelectedPositions();
-      int position;
-      for (int i = 0; i < positionCount; i++) {
-        position = selectedPositions[i];
-        if (!valueColumn.isNull(position)) {
-          updateFloatMaxValue(valueColumn.getFloat(position));
-        }
-      }
     }
   }
 
@@ -348,27 +321,6 @@ public class MaxAccumulator implements TableAccumulator {
     }
   }
 
-  private void addDoubleInput(Column valueColumn, AggregationMask mask) {
-    int positionCount = mask.getSelectedPositionCount();
-
-    if (mask.isSelectAll()) {
-      for (int i = 0; i < valueColumn.getPositionCount(); i++) {
-        if (!valueColumn.isNull(i)) {
-          updateDoubleMaxValue(valueColumn.getDouble(i));
-        }
-      }
-    } else {
-      int[] selectedPositions = mask.getSelectedPositions();
-      int position;
-      for (int i = 0; i < positionCount; i++) {
-        position = selectedPositions[i];
-        if (!valueColumn.isNull(position)) {
-          updateDoubleMaxValue(valueColumn.getDouble(position));
-        }
-      }
-    }
-  }
-
   protected void updateDoubleMaxValue(double value) {
     if (!initResult || value > maxResult.getDouble()) {
       initResult = true;
@@ -376,52 +328,10 @@ public class MaxAccumulator implements TableAccumulator {
     }
   }
 
-  private void addBinaryInput(Column valueColumn, AggregationMask mask) {
-    int positionCount = mask.getSelectedPositionCount();
-
-    if (mask.isSelectAll()) {
-      for (int i = 0; i < valueColumn.getPositionCount(); i++) {
-        if (!valueColumn.isNull(i)) {
-          updateBinaryMaxValue(valueColumn.getBinary(i));
-        }
-      }
-    } else {
-      int[] selectedPositions = mask.getSelectedPositions();
-      int position;
-      for (int i = 0; i < positionCount; i++) {
-        position = selectedPositions[i];
-        if (!valueColumn.isNull(position)) {
-          updateBinaryMaxValue(valueColumn.getBinary(position));
-        }
-      }
-    }
-  }
-
   protected void updateBinaryMaxValue(Binary value) {
     if (!initResult || value.compareTo(maxResult.getBinary()) > 0) {
       initResult = true;
       maxResult.setBinary(value);
-    }
-  }
-
-  private void addBooleanInput(Column valueColumn, AggregationMask mask) {
-    int positionCount = mask.getSelectedPositionCount();
-
-    if (mask.isSelectAll()) {
-      for (int i = 0; i < valueColumn.getPositionCount(); i++) {
-        if (!valueColumn.isNull(i)) {
-          updateBooleanMaxValue(valueColumn.getBoolean(i));
-        }
-      }
-    } else {
-      int[] selectedPositions = mask.getSelectedPositions();
-      int position;
-      for (int i = 0; i < positionCount; i++) {
-        position = selectedPositions[i];
-        if (!valueColumn.isNull(position)) {
-          updateBooleanMaxValue(valueColumn.getBoolean(position));
-        }
-      }
     }
   }
 

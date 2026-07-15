@@ -20,6 +20,8 @@
 package org.apache.iotdb.db.queryengine.execution.aggregation;
 
 import org.apache.iotdb.calc.execution.aggregation.Accumulator;
+import org.apache.iotdb.calc.execution.aggregation.CompressedColumnAggregationUtils;
+import org.apache.iotdb.calc.execution.aggregation.CompressedColumnAggregationUtils.NumericSummary;
 import org.apache.iotdb.db.i18n.DataNodeQueryMessages;
 
 import org.apache.tsfile.block.column.Column;
@@ -47,16 +49,10 @@ public class ExtremeAccumulator implements Accumulator {
   public void addInput(Column[] columns, BitMap bitMap) {
     switch (seriesDataType) {
       case INT32:
-        addIntInput(columns, bitMap);
-        return;
       case INT64:
-        addLongInput(columns, bitMap);
-        return;
       case FLOAT:
-        addFloatInput(columns, bitMap);
-        return;
       case DOUBLE:
-        addDoubleInput(columns, bitMap);
+        addNumericInput(columns, bitMap);
         return;
       case TEXT:
       case STRING:
@@ -274,15 +270,31 @@ public class ExtremeAccumulator implements Accumulator {
     return extremeResult.getDataType();
   }
 
-  private void addIntInput(Column[] column, BitMap bitMap) {
-    int count = column[0].getPositionCount();
-    for (int i = 0; i < count; i++) {
-      if (bitMap != null && !bitMap.isMarked(i)) {
-        continue;
-      }
-      if (!column[1].isNull(i)) {
-        updateIntResult(column[1].getInt(i));
-      }
+  private void addNumericInput(Column[] columns, BitMap bitMap) {
+    NumericSummary summary =
+        CompressedColumnAggregationUtils.summarize(
+            columns[1], seriesDataType, columns[0].getPositionCount(), bitMap);
+    if (summary.getCount() == 0) {
+      return;
+    }
+    switch (seriesDataType) {
+      case INT32:
+        updateIntResult(summary.getExtremeInt());
+        return;
+      case INT64:
+        updateLongResult(summary.getExtremeLong());
+        return;
+      case FLOAT:
+        updateFloatResult(summary.getExtremeFloat());
+        return;
+      case DOUBLE:
+        updateDoubleResult(summary.getExtremeDouble());
+        return;
+      default:
+        throw new UnSupportedDataTypeException(
+            String.format(
+                DataNodeQueryMessages.QUERY_EXCEPTION_UNSUPPORTED_DATA_TYPE_IN_EXTREME_S_84B651D3,
+                seriesDataType));
     }
   }
 
@@ -295,36 +307,12 @@ public class ExtremeAccumulator implements Accumulator {
     }
   }
 
-  private void addLongInput(Column[] column, BitMap bitMap) {
-    int count = column[0].getPositionCount();
-    for (int i = 0; i < count; i++) {
-      if (bitMap != null && !bitMap.isMarked(i)) {
-        continue;
-      }
-      if (!column[1].isNull(i)) {
-        updateLongResult(column[1].getLong(i));
-      }
-    }
-  }
-
   private void updateLongResult(long extVal) {
     long candidateResult = extremeResult.getLong();
 
     if (!initResult || compareExtreme(extVal, candidateResult) > 0) {
       initResult = true;
       extremeResult.setLong(extVal);
-    }
-  }
-
-  private void addFloatInput(Column[] column, BitMap bitMap) {
-    int count = column[0].getPositionCount();
-    for (int i = 0; i < count; i++) {
-      if (bitMap != null && !bitMap.isMarked(i)) {
-        continue;
-      }
-      if (!column[1].isNull(i)) {
-        updateFloatResult(column[1].getFloat(i));
-      }
     }
   }
 
@@ -338,18 +326,6 @@ public class ExtremeAccumulator implements Accumulator {
         || (absExtVal == absCandidateResult) && extVal > candidateResult) {
       initResult = true;
       extremeResult.setFloat(extVal);
-    }
-  }
-
-  private void addDoubleInput(Column[] column, BitMap bitMap) {
-    int count = column[0].getPositionCount();
-    for (int i = 0; i < count; i++) {
-      if (bitMap != null && !bitMap.isMarked(i)) {
-        continue;
-      }
-      if (!column[1].isNull(i)) {
-        updateDoubleResult(column[1].getDouble(i));
-      }
     }
   }
 

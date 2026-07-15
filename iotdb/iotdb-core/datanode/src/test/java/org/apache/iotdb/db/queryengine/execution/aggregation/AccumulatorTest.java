@@ -30,11 +30,18 @@ import org.apache.tsfile.file.metadata.statistics.TimeStatistics;
 import org.apache.tsfile.read.common.block.TsBlock;
 import org.apache.tsfile.read.common.block.TsBlockBuilder;
 import org.apache.tsfile.read.common.block.column.BinaryColumnBuilder;
+import org.apache.tsfile.read.common.block.column.DictionaryColumn;
 import org.apache.tsfile.read.common.block.column.DoubleColumnBuilder;
+import org.apache.tsfile.read.common.block.column.IntColumn;
 import org.apache.tsfile.read.common.block.column.IntColumnBuilder;
 import org.apache.tsfile.read.common.block.column.LongColumnBuilder;
+import org.apache.tsfile.read.common.block.column.NullColumn;
+import org.apache.tsfile.read.common.block.column.RunLengthEncodedColumn;
+import org.apache.tsfile.read.common.block.column.SegmentedColumn;
+import org.apache.tsfile.read.common.block.column.TimeColumn;
 import org.apache.tsfile.read.common.block.column.TimeColumnBuilder;
 import org.apache.tsfile.utils.Binary;
+import org.apache.tsfile.utils.BitMap;
 import org.apache.tsfile.utils.BytesUtils;
 import org.junit.Assert;
 import org.junit.Before;
@@ -44,6 +51,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Optional;
 
 public class AccumulatorTest {
 
@@ -186,6 +194,103 @@ public class AccumulatorTest {
     finalResult = new LongColumnBuilder(null, 1);
     countAccumulator.outputFinal(finalResult);
     Assert.assertEquals(1, finalResult.build().getLong(0));
+  }
+
+  @Test
+  public void countMaxAndMinAccumulatorsConsumeEncodedColumns() {
+    Column encoded =
+        new SegmentedColumn(
+            TSDataType.INT32,
+            new RunLengthEncodedColumn(
+                new IntColumn(1, Optional.empty(), new int[] {7}, TSDataType.INT32), 4),
+            NullColumn.create(TSDataType.INT32, 3),
+            DictionaryColumn.create(
+                4,
+                new IntColumn(2, Optional.empty(), new int[] {2, 9}, TSDataType.INT32),
+                new int[] {0, 1, 0, 1}));
+    Column time = new TimeColumn(encoded.getPositionCount(), new long[encoded.getPositionCount()]);
+
+    Accumulator count =
+        AccumulatorFactory.createBuiltinAccumulator(
+            TAggregationType.COUNT,
+            Collections.singletonList(TSDataType.INT32),
+            Collections.emptyList(),
+            Collections.emptyMap(),
+            true);
+    count.addInput(new Column[] {time, encoded}, null);
+    ColumnBuilder countResult = new LongColumnBuilder(null, 1);
+    count.outputFinal(countResult);
+    Assert.assertEquals(8, countResult.build().getLong(0));
+
+    Accumulator max =
+        AccumulatorFactory.createBuiltinAccumulator(
+            TAggregationType.MAX_VALUE,
+            Collections.singletonList(TSDataType.INT32),
+            Collections.emptyList(),
+            Collections.emptyMap(),
+            true);
+    max.addInput(new Column[] {time, encoded}, null);
+    ColumnBuilder maxResult = new IntColumnBuilder(null, 1);
+    max.outputFinal(maxResult);
+    Assert.assertEquals(9, maxResult.build().getInt(0));
+
+    Accumulator min =
+        AccumulatorFactory.createBuiltinAccumulator(
+            TAggregationType.MIN_VALUE,
+            Collections.singletonList(TSDataType.INT32),
+            Collections.emptyList(),
+            Collections.emptyMap(),
+            true);
+    min.addInput(new Column[] {time, encoded}, null);
+    ColumnBuilder minResult = new IntColumnBuilder(null, 1);
+    min.outputFinal(minResult);
+    Assert.assertEquals(2, minResult.build().getInt(0));
+  }
+
+  @Test
+  public void avgSumAndVarianceConsumeEncodedWindowSelection() {
+    Column encoded =
+        new SegmentedColumn(
+            TSDataType.INT32,
+            new RunLengthEncodedColumn(
+                new IntColumn(1, Optional.empty(), new int[] {7}, TSDataType.INT32), 4),
+            NullColumn.create(TSDataType.INT32, 3),
+            DictionaryColumn.create(
+                4,
+                new IntColumn(2, Optional.empty(), new int[] {2, 9}, TSDataType.INT32),
+                new int[] {0, 1, 0, 1}));
+    Column time = new TimeColumn(encoded.getPositionCount(), new long[encoded.getPositionCount()]);
+    BitMap window = new BitMap(encoded.getPositionCount());
+    for (int position : new int[] {1, 2, 7, 8, 10}) {
+      window.mark(position);
+    }
+
+    Accumulator avg = createNumericAccumulator(TAggregationType.AVG);
+    avg.addInput(new Column[] {time, encoded}, window);
+    ColumnBuilder avgResult = new DoubleColumnBuilder(null, 1);
+    avg.outputFinal(avgResult);
+    Assert.assertEquals(6.8, avgResult.build().getDouble(0), 0.0001);
+
+    Accumulator sum = createNumericAccumulator(TAggregationType.SUM);
+    sum.addInput(new Column[] {time, encoded}, window);
+    ColumnBuilder sumResult = new DoubleColumnBuilder(null, 1);
+    sum.outputFinal(sumResult);
+    Assert.assertEquals(34, sumResult.build().getDouble(0), 0.0001);
+
+    Accumulator variance = createNumericAccumulator(TAggregationType.VAR_POP);
+    variance.addInput(new Column[] {time, encoded}, window);
+    ColumnBuilder varianceResult = new DoubleColumnBuilder(null, 1);
+    variance.outputFinal(varianceResult);
+    Assert.assertEquals(6.56, varianceResult.build().getDouble(0), 0.0001);
+  }
+
+  private Accumulator createNumericAccumulator(TAggregationType aggregationType) {
+    return AccumulatorFactory.createBuiltinAccumulator(
+        aggregationType,
+        Collections.singletonList(TSDataType.INT32),
+        Collections.emptyList(),
+        Collections.emptyMap(),
+        true);
   }
 
   @Test

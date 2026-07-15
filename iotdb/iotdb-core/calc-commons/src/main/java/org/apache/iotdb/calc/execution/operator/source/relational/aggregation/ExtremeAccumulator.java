@@ -19,6 +19,9 @@
 
 package org.apache.iotdb.calc.execution.operator.source.relational.aggregation;
 
+import org.apache.iotdb.calc.execution.aggregation.CompressedColumnAggregationUtils;
+import org.apache.iotdb.calc.execution.aggregation.CompressedColumnAggregationUtils.NumericSummary;
+
 import org.apache.tsfile.block.column.Column;
 import org.apache.tsfile.block.column.ColumnBuilder;
 import org.apache.tsfile.enums.TSDataType;
@@ -54,16 +57,10 @@ public class ExtremeAccumulator implements TableAccumulator {
   public void addInput(Column[] arguments, AggregationMask mask) {
     switch (seriesDataType) {
       case INT32:
-        addIntInput(arguments[0], mask);
-        return;
       case INT64:
-        addLongInput(arguments[0], mask);
-        return;
       case FLOAT:
-        addFloatInput(arguments[0], mask);
-        return;
       case DOUBLE:
-        addDoubleInput(arguments[0], mask);
+        addNumericInput(arguments[0], mask);
         return;
       case TEXT:
       case STRING:
@@ -225,24 +222,35 @@ public class ExtremeAccumulator implements TableAccumulator {
     return false;
   }
 
-  private void addIntInput(Column column, AggregationMask mask) {
-    int positionCount = mask.getSelectedPositionCount();
-
-    if (mask.isSelectAll()) {
-      for (int i = 0; i < column.getPositionCount(); i++) {
-        if (!column.isNull(i)) {
-          updateIntResult(column.getInt(i));
-        }
-      }
-    } else {
-      int[] selectedPositions = mask.getSelectedPositions();
-      int position;
-      for (int i = 0; i < positionCount; i++) {
-        position = selectedPositions[i];
-        if (!column.isNull(position)) {
-          updateIntResult(column.getInt(position));
-        }
-      }
+  private void addNumericInput(Column column, AggregationMask mask) {
+    NumericSummary summary =
+        mask.isSelectAll()
+            ? CompressedColumnAggregationUtils.summarize(column, seriesDataType)
+            : CompressedColumnAggregationUtils.summarize(
+                column,
+                seriesDataType,
+                column.getPositionCount(),
+                mask.getSelectedPositions(),
+                mask.getSelectedPositionCount());
+    if (summary.getCount() == 0) {
+      return;
+    }
+    switch (seriesDataType) {
+      case INT32:
+        updateIntResult(summary.getExtremeInt());
+        return;
+      case INT64:
+        updateLongResult(summary.getExtremeLong());
+        return;
+      case FLOAT:
+        updateFloatResult(summary.getExtremeFloat());
+        return;
+      case DOUBLE:
+        updateDoubleResult(summary.getExtremeDouble());
+        return;
+      default:
+        throw new UnSupportedDataTypeException(
+            String.format(UNSUPPORTED_DATA_TYPE, seriesDataType));
     }
   }
 
@@ -255,54 +263,12 @@ public class ExtremeAccumulator implements TableAccumulator {
     }
   }
 
-  private void addLongInput(Column column, AggregationMask mask) {
-    int positionCount = mask.getSelectedPositionCount();
-
-    if (mask.isSelectAll()) {
-      for (int i = 0; i < column.getPositionCount(); i++) {
-        if (!column.isNull(i)) {
-          updateLongResult(column.getLong(i));
-        }
-      }
-    } else {
-      int[] selectedPositions = mask.getSelectedPositions();
-      int position;
-      for (int i = 0; i < positionCount; i++) {
-        position = selectedPositions[i];
-        if (!column.isNull(position)) {
-          updateLongResult(column.getLong(position));
-        }
-      }
-    }
-  }
-
   private void updateLongResult(long val) {
     long candidateResult = extremeResult.getLong();
 
     if (!initResult || compareExtreme(val, candidateResult) > 0) {
       initResult = true;
       extremeResult.setLong(val);
-    }
-  }
-
-  private void addFloatInput(Column column, AggregationMask mask) {
-    int positionCount = mask.getSelectedPositionCount();
-
-    if (mask.isSelectAll()) {
-      for (int i = 0; i < column.getPositionCount(); i++) {
-        if (!column.isNull(i)) {
-          updateFloatResult(column.getFloat(i));
-        }
-      }
-    } else {
-      int[] selectedPositions = mask.getSelectedPositions();
-      int position;
-      for (int i = 0; i < positionCount; i++) {
-        position = selectedPositions[i];
-        if (!column.isNull(position)) {
-          updateFloatResult(column.getFloat(position));
-        }
-      }
     }
   }
 
@@ -316,27 +282,6 @@ public class ExtremeAccumulator implements TableAccumulator {
         || (absExtVal == absCandidateResult) && val > candidateResult) {
       initResult = true;
       extremeResult.setFloat(val);
-    }
-  }
-
-  private void addDoubleInput(Column column, AggregationMask mask) {
-    int positionCount = mask.getSelectedPositionCount();
-
-    if (mask.isSelectAll()) {
-      for (int i = 0; i < column.getPositionCount(); i++) {
-        if (!column.isNull(i)) {
-          updateDoubleResult(column.getDouble(i));
-        }
-      }
-    } else {
-      int[] selectedPositions = mask.getSelectedPositions();
-      int position;
-      for (int i = 0; i < positionCount; i++) {
-        position = selectedPositions[i];
-        if (!column.isNull(position)) {
-          updateDoubleResult(column.getDouble(position));
-        }
-      }
     }
   }
 

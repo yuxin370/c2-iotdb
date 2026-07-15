@@ -18,6 +18,7 @@
  */
 package org.apache.iotdb.calc.execution.operator.source.relational.aggregation;
 
+import org.apache.iotdb.calc.execution.aggregation.CompressedColumnAggregationUtils;
 import org.apache.iotdb.calc.i18n.CalcMessages;
 
 import org.apache.tsfile.block.column.Column;
@@ -50,22 +51,14 @@ public class CountAccumulator implements TableAccumulator {
     int positionCount = mask.getSelectedPositionCount();
 
     if (mask.isSelectAll()) {
-      if (!arguments[0].mayHaveNull()) {
-        countState += positionCount;
-      } else {
-        for (int i = 0; i < positionCount; i++) {
-          if (!arguments[0].isNull(i)) {
-            countState++;
-          }
-        }
-      }
+      countState += CompressedColumnAggregationUtils.countNonNull(arguments[0]);
     } else {
-      int[] selectedPositions = mask.getSelectedPositions();
-      for (int i = 0; i < positionCount; i++) {
-        if (!arguments[0].isNull(selectedPositions[i])) {
-          countState++;
-        }
-      }
+      countState +=
+          CompressedColumnAggregationUtils.countNonNull(
+              arguments[0],
+              arguments[0].getPositionCount(),
+              mask.getSelectedPositions(),
+              positionCount);
     }
   }
 
@@ -74,16 +67,7 @@ public class CountAccumulator implements TableAccumulator {
     checkArgument(
         arguments.length == 1,
         CalcMessages.EXCEPTION_ARGUMENT_OF_COUNT_SHOULD_BE_ONE_COLUMN_906D6B19);
-    int count = arguments[0].getPositionCount();
-    if (!arguments[0].mayHaveNull()) {
-      countState -= count;
-    } else {
-      for (int i = 0; i < count; i++) {
-        if (!arguments[0].isNull(i)) {
-          countState--;
-        }
-      }
-    }
+    countState -= CompressedColumnAggregationUtils.countNonNull(arguments[0]);
   }
 
   @Override

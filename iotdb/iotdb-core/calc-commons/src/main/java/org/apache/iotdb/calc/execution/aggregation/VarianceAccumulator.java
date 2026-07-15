@@ -19,6 +19,7 @@
 
 package org.apache.iotdb.calc.execution.aggregation;
 
+import org.apache.iotdb.calc.execution.aggregation.CompressedColumnAggregationUtils.NumericSummary;
 import org.apache.iotdb.calc.i18n.CalcMessages;
 
 import org.apache.tsfile.block.column.Column;
@@ -59,16 +60,10 @@ public class VarianceAccumulator implements Accumulator {
   public void addInput(Column[] columns, BitMap bitMap) {
     switch (seriesDataType) {
       case INT32:
-        addIntInput(columns, bitMap);
-        return;
       case INT64:
-        addLongInput(columns, bitMap);
-        return;
       case FLOAT:
-        addFloatInput(columns, bitMap);
-        return;
       case DOUBLE:
-        addDoubleInput(columns, bitMap);
+        addNumericInput(columns, bitMap);
         return;
       case TEXT:
       case BLOB:
@@ -224,67 +219,16 @@ public class VarianceAccumulator implements Accumulator {
     return TSDataType.DOUBLE;
   }
 
-  private void addIntInput(Column[] columns, BitMap bitmap) {
-    int size = columns[0].getPositionCount();
-    for (int i = 0; i < size; i++) {
-      if (bitmap != null && !bitmap.isMarked(i)) {
-        continue;
-      }
-      if (!columns[1].isNull(i)) {
-        int value = columns[1].getInt(i);
-        count++;
-        double delta = value - mean;
-        mean += delta / count;
-        m2 += delta * (value - mean);
-      }
-    }
-  }
-
-  private void addLongInput(Column[] columns, BitMap bitmap) {
-    int size = columns[0].getPositionCount();
-    for (int i = 0; i < size; i++) {
-      if (bitmap != null && !bitmap.isMarked(i)) {
-        continue;
-      }
-      if (!columns[1].isNull(i)) {
-        long value = columns[1].getLong(i);
-        count++;
-        double delta = value - mean;
-        mean += delta / count;
-        m2 += delta * (value - mean);
-      }
-    }
-  }
-
-  private void addFloatInput(Column[] columns, BitMap bitmap) {
-    int size = columns[0].getPositionCount();
-    for (int i = 0; i < size; i++) {
-      if (bitmap != null && !bitmap.isMarked(i)) {
-        continue;
-      }
-      if (!columns[1].isNull(i)) {
-        float value = columns[1].getFloat(i);
-        count++;
-        double delta = value - mean;
-        mean += delta / count;
-        m2 += delta * (value - mean);
-      }
-    }
-  }
-
-  private void addDoubleInput(Column[] columns, BitMap bitmap) {
-    int size = columns[0].getPositionCount();
-    for (int i = 0; i < size; i++) {
-      if (bitmap != null && !bitmap.isMarked(i)) {
-        continue;
-      }
-      if (!columns[1].isNull(i)) {
-        double value = columns[1].getDouble(i);
-        count++;
-        double delta = value - mean;
-        mean += delta / count;
-        m2 += delta * (value - mean);
-      }
+  private void addNumericInput(Column[] columns, BitMap bitMap) {
+    NumericSummary summary =
+        CompressedColumnAggregationUtils.summarize(
+            columns[1], seriesDataType, columns[0].getPositionCount(), bitMap);
+    if (summary.getCount() > 0) {
+      long newCount = count + summary.getCount();
+      double delta = summary.getMean() - mean;
+      m2 += summary.getM2() + delta * delta * summary.getCount() * count / newCount;
+      mean = (summary.getCount() * summary.getMean() + count * mean) / newCount;
+      count = newCount;
     }
   }
 }

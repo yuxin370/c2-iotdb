@@ -18,6 +18,8 @@
  */
 package org.apache.iotdb.calc.execution.operator.source.relational.aggregation;
 
+import org.apache.iotdb.calc.execution.aggregation.CompressedColumnAggregationUtils;
+import org.apache.iotdb.calc.execution.aggregation.CompressedColumnAggregationUtils.NumericSummary;
 import org.apache.iotdb.calc.i18n.CalcMessages;
 
 import org.apache.tsfile.block.column.Column;
@@ -58,16 +60,10 @@ public class SumAccumulator implements TableAccumulator {
         CalcMessages.EXCEPTION_ARGUMENT_OF_SUM_SHOULD_BE_ONE_COLUMN_D6E636D1);
     switch (argumentDataType) {
       case INT32:
-        addIntInput(arguments[0], mask);
-        return;
       case INT64:
-        addLongInput(arguments[0], mask);
-        return;
       case FLOAT:
-        addFloatInput(arguments[0], mask);
-        return;
       case DOUBLE:
-        addDoubleInput(arguments[0], mask);
+        addNumericInput(arguments[0], mask);
         return;
       case TEXT:
       case BLOB:
@@ -91,16 +87,10 @@ public class SumAccumulator implements TableAccumulator {
         CalcMessages.EXCEPTION_ARGUMENT_OF_SUM_SHOULD_BE_ONE_COLUMN_D6E636D1);
     switch (argumentDataType) {
       case INT32:
-        removeIntInput(arguments[0]);
-        return;
       case INT64:
-        removeLongInput(arguments[0]);
-        return;
       case FLOAT:
-        removeFloatInput(arguments[0]);
-        return;
       case DOUBLE:
-        removeDoubleInput(arguments[0]);
+        removeNumericInput(arguments[0]);
         return;
       case TEXT:
       case BLOB:
@@ -177,135 +167,26 @@ public class SumAccumulator implements TableAccumulator {
     return true;
   }
 
-  private void addIntInput(Column column, AggregationMask mask) {
-    int positionCount = mask.getSelectedPositionCount();
-
-    if (mask.isSelectAll()) {
-      int count = column.getPositionCount();
-      for (int i = 0; i < count; i++) {
-        if (!column.isNull(i)) {
-          initResult = true;
-          sumValue += column.getInt(i);
-        }
-      }
-    } else {
-      int[] selectedPositions = mask.getSelectedPositions();
-      int position;
-      for (int i = 0; i < positionCount; i++) {
-        position = selectedPositions[i];
-        if (!column.isNull(position)) {
-          initResult = true;
-          sumValue += column.getInt(position);
-        }
-      }
+  private void addNumericInput(Column column, AggregationMask mask) {
+    NumericSummary summary = summarize(column, mask);
+    if (summary.getCount() > 0) {
+      initResult = true;
+      sumValue += summary.getSum();
     }
   }
 
-  private void addLongInput(Column column, AggregationMask mask) {
-    int positionCount = mask.getSelectedPositionCount();
-
-    if (mask.isSelectAll()) {
-      int count = column.getPositionCount();
-      for (int i = 0; i < count; i++) {
-        if (!column.isNull(i)) {
-          initResult = true;
-          sumValue += column.getLong(i);
-        }
-      }
-    } else {
-      int[] selectedPositions = mask.getSelectedPositions();
-      int position;
-      for (int i = 0; i < positionCount; i++) {
-        position = selectedPositions[i];
-        if (!column.isNull(position)) {
-          initResult = true;
-          sumValue += column.getLong(position);
-        }
-      }
-    }
+  private void removeNumericInput(Column column) {
+    sumValue -= CompressedColumnAggregationUtils.summarize(column, argumentDataType).getSum();
   }
 
-  private void addFloatInput(Column column, AggregationMask mask) {
-    int positionCount = mask.getSelectedPositionCount();
-
-    if (mask.isSelectAll()) {
-      int count = column.getPositionCount();
-      for (int i = 0; i < count; i++) {
-        if (!column.isNull(i)) {
-          initResult = true;
-          sumValue += column.getFloat(i);
-        }
-      }
-    } else {
-      int[] selectedPositions = mask.getSelectedPositions();
-      int position;
-      for (int i = 0; i < positionCount; i++) {
-        position = selectedPositions[i];
-        if (!column.isNull(position)) {
-          initResult = true;
-          sumValue += column.getFloat(position);
-        }
-      }
-    }
-  }
-
-  private void addDoubleInput(Column column, AggregationMask mask) {
-    int positionCount = mask.getSelectedPositionCount();
-
-    if (mask.isSelectAll()) {
-      int count = column.getPositionCount();
-      for (int i = 0; i < count; i++) {
-        if (!column.isNull(i)) {
-          initResult = true;
-          sumValue += column.getDouble(i);
-        }
-      }
-    } else {
-      int[] selectedPositions = mask.getSelectedPositions();
-      int position;
-      for (int i = 0; i < positionCount; i++) {
-        position = selectedPositions[i];
-        if (!column.isNull(position)) {
-          initResult = true;
-          sumValue += column.getDouble(position);
-        }
-      }
-    }
-  }
-
-  private void removeIntInput(Column column) {
-    int count = column.getPositionCount();
-    for (int i = 0; i < count; i++) {
-      if (!column.isNull(i)) {
-        sumValue -= column.getInt(i);
-      }
-    }
-  }
-
-  private void removeLongInput(Column column) {
-    int count = column.getPositionCount();
-    for (int i = 0; i < count; i++) {
-      if (!column.isNull(i)) {
-        sumValue -= column.getLong(i);
-      }
-    }
-  }
-
-  private void removeFloatInput(Column column) {
-    int count = column.getPositionCount();
-    for (int i = 0; i < count; i++) {
-      if (!column.isNull(i)) {
-        sumValue -= column.getFloat(i);
-      }
-    }
-  }
-
-  private void removeDoubleInput(Column column) {
-    int count = column.getPositionCount();
-    for (int i = 0; i < count; i++) {
-      if (!column.isNull(i)) {
-        sumValue -= column.getDouble(i);
-      }
-    }
+  private NumericSummary summarize(Column column, AggregationMask mask) {
+    return mask.isSelectAll()
+        ? CompressedColumnAggregationUtils.summarize(column, argumentDataType)
+        : CompressedColumnAggregationUtils.summarize(
+            column,
+            argumentDataType,
+            column.getPositionCount(),
+            mask.getSelectedPositions(),
+            mask.getSelectedPositionCount());
   }
 }
