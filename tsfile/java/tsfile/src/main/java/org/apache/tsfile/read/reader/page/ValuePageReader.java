@@ -643,43 +643,84 @@ public class ValuePageReader {
       boolean[] keepCurrentRow,
       boolean[] isDeleted)
       throws IOException {
+    if (keepCurrentRow == null
+        && isDeleted == null
+        && pageHeader.getStatistics().getCount() == size) {
+      writeDirectColumnPackages(readStartIndex, readEndIndex, columnBuilder);
+      return;
+    }
+
     Column currentSegment = null;
     int segmentPosition = 0;
-    int[] selectedPositions = null;
-    int selectedCount = 0;
+    int pendingStart = -1;
+    int pendingLength = 0;
 
     for (int rowIndex = 0; rowIndex < readEndIndex; rowIndex++) {
       boolean keep = rowIndex >= readStartIndex && shouldKeep(rowIndex, keepCurrentRow);
       if (!hasValue(rowIndex)) {
         if (keep) {
-          appendSelectedSegment(columnBuilder, currentSegment, selectedPositions, selectedCount);
-          selectedCount = 0;
-          columnBuilder.appendNullSegment(1);
+          if (pendingLength > 0) {
+            columnBuilder.appendRange(currentSegment, pendingStart, pendingLength);
+            pendingStart = -1;
+            pendingLength = 0;
+          }
+          columnBuilder.appendNulls(1);
         }
         continue;
       }
 
       if (currentSegment == null || segmentPosition == currentSegment.getPositionCount()) {
-        appendSelectedSegment(columnBuilder, currentSegment, selectedPositions, selectedCount);
+        if (pendingLength > 0) {
+          columnBuilder.appendRange(currentSegment, pendingStart, pendingLength);
+          pendingStart = -1;
+          pendingLength = 0;
+        }
         currentSegment = valueDecoder.readColumn(valueBuffer, dataType);
         segmentPosition = 0;
-        selectedPositions = new int[currentSegment.getPositionCount()];
-        selectedCount = 0;
       }
 
       int sourcePosition = segmentPosition++;
       if (!keep) {
+        if (pendingLength > 0) {
+          columnBuilder.appendRange(currentSegment, pendingStart, pendingLength);
+          pendingStart = -1;
+          pendingLength = 0;
+        }
         continue;
       }
       if (isDeleted != null && isDeleted[rowIndex]) {
-        appendSelectedSegment(columnBuilder, currentSegment, selectedPositions, selectedCount);
-        selectedCount = 0;
-        columnBuilder.appendNullSegment(1);
+        if (pendingLength > 0) {
+          columnBuilder.appendRange(currentSegment, pendingStart, pendingLength);
+          pendingStart = -1;
+          pendingLength = 0;
+        }
+        columnBuilder.appendNulls(1);
       } else {
-        selectedPositions[selectedCount++] = sourcePosition;
+        if (pendingLength == 0) {
+          pendingStart = sourcePosition;
+        }
+        pendingLength++;
       }
     }
-    appendSelectedSegment(columnBuilder, currentSegment, selectedPositions, selectedCount);
+    if (pendingLength > 0) {
+      columnBuilder.appendRange(currentSegment, pendingStart, pendingLength);
+    }
+  }
+
+  private void writeDirectColumnPackages(
+      int readStartIndex, int readEndIndex, SegmentedColumnBuilder columnBuilder)
+      throws IOException {
+    int decodedPosition = 0;
+    while (decodedPosition < readEndIndex) {
+      Column segment = valueDecoder.readColumn(valueBuffer, dataType);
+      int segmentEnd = decodedPosition + segment.getPositionCount();
+      int rangeStart = Math.max(readStartIndex, decodedPosition);
+      int rangeEnd = Math.min(readEndIndex, segmentEnd);
+      if (rangeStart < rangeEnd) {
+        columnBuilder.appendRange(segment, rangeStart - decodedPosition, rangeEnd - rangeStart);
+      }
+      decodedPosition = segmentEnd;
+    }
   }
 
   private boolean shouldKeep(int rowIndex, boolean[] keepCurrentRow) {
@@ -688,14 +729,6 @@ public class ValuePageReader {
 
   private boolean hasValue(int rowIndex) {
     return ((bitmap[rowIndex / 8] & 0xFF) & (MASK >>> (rowIndex % 8))) != 0;
-  }
-
-  private void appendSelectedSegment(
-      SegmentedColumnBuilder builder, Column segment, int[] selectedPositions, int selectedCount) {
-    if (segment == null || selectedCount == 0) {
-      return;
-    }
-    builder.appendPositions(segment, selectedPositions, 0, selectedCount);
   }
 
   public Statistics<? extends Serializable> getStatistics() {

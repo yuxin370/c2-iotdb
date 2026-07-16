@@ -37,6 +37,7 @@ import static java.util.Objects.requireNonNull;
 import static org.apache.tsfile.read.common.block.column.ColumnUtil.calculateBlockResetSize;
 import static org.apache.tsfile.read.common.block.column.ColumnUtil.checkArrayRange;
 import static org.apache.tsfile.read.common.block.column.ColumnUtil.checkValidPosition;
+import static org.apache.tsfile.read.common.block.column.ColumnUtil.checkValidRegion;
 
 /** A column builder that can append encoded segments without materializing their values. */
 public final class SegmentedColumnBuilder implements ColumnBuilder {
@@ -88,6 +89,18 @@ public final class SegmentedColumnBuilder implements ColumnBuilder {
     return this;
   }
 
+  /** Appends a continuous source range while preserving the source encoding. */
+  public SegmentedColumnBuilder appendRange(Column source, int offset, int length) {
+    checkValidRegion(source.getPositionCount(), offset, length);
+    if (length == 0) {
+      return this;
+    }
+    return appendSegment(
+        offset == 0 && length == source.getPositionCount()
+            ? source
+            : source.getRegion(offset, length));
+  }
+
   /** Appends a logical run represented by one physical value. */
   public SegmentedColumnBuilder appendRepeatedValue(Column value, int count) {
     if (count < 0) {
@@ -100,7 +113,7 @@ public final class SegmentedColumnBuilder implements ColumnBuilder {
   }
 
   /** Appends a null run without allocating one null flag per logical position. */
-  public SegmentedColumnBuilder appendNullSegment(int count) {
+  public SegmentedColumnBuilder appendNulls(int count) {
     if (count < 0) {
       throw new IllegalArgumentException(Messages.get("error.read.col_position_count_negative"));
     }
@@ -108,6 +121,14 @@ public final class SegmentedColumnBuilder implements ColumnBuilder {
       return this;
     }
     return appendSegment(NullColumn.create(dataType, count));
+  }
+
+  /**
+   * @deprecated Use {@link #appendNulls(int)}.
+   */
+  @Deprecated
+  public SegmentedColumnBuilder appendNullSegment(int count) {
+    return appendNulls(count);
   }
 
   /**

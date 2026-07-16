@@ -153,6 +153,29 @@ public final class DictionaryColumn implements Column {
     return idsOffset;
   }
 
+  /** Creates a projection with a transformed dictionary while reusing this column's logical ids. */
+  public Column createProjection(Column projectedDictionary) {
+    if (projectedDictionary.getPositionCount() != dictionary.getPositionCount()) {
+      throw new IllegalArgumentException(
+          Messages.format(
+              "error.read.dict_col_projection_size_mismatch",
+              projectedDictionary.getPositionCount(),
+              dictionary.getPositionCount()));
+    }
+    if (positionCount == 0) {
+      return projectedDictionary.getRegionCopy(0, 0);
+    }
+    if (positionCount == 1) {
+      return projectedDictionary.getRegion(ids[idsOffset], 1);
+    }
+    if (projectedDictionary instanceof RunLengthEncodedColumn) {
+      return new RunLengthEncodedColumn(
+          ((RunLengthEncodedColumn) projectedDictionary).getValue(), positionCount);
+    }
+    return new DictionaryColumn(
+        idsOffset, positionCount, projectedDictionary, ids, false, false, dictionarySourceId);
+  }
+
   @Override
   public int getPositionCount() {
     return positionCount;

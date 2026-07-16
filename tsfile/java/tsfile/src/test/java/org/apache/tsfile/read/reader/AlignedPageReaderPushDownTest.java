@@ -19,6 +19,7 @@
 
 package org.apache.tsfile.read.reader;
 
+import org.apache.tsfile.block.column.Column;
 import org.apache.tsfile.compress.ICompressor;
 import org.apache.tsfile.compress.IUnCompressor;
 import org.apache.tsfile.encoding.decoder.Decoder;
@@ -31,6 +32,8 @@ import org.apache.tsfile.file.header.PageHeader;
 import org.apache.tsfile.file.metadata.enums.CompressionType;
 import org.apache.tsfile.read.common.TimeRange;
 import org.apache.tsfile.read.common.block.TsBlock;
+import org.apache.tsfile.read.common.block.column.RunLengthEncodedColumn;
+import org.apache.tsfile.read.common.block.column.SegmentedColumn;
 import org.apache.tsfile.read.filter.basic.Filter;
 import org.apache.tsfile.read.filter.factory.TimeFilterApi;
 import org.apache.tsfile.read.filter.factory.ValueFilterApi;
@@ -545,5 +548,98 @@ public class AlignedPageReaderPushDownTest {
     Assert.assertEquals(10, tsBlock4.getPositionCount());
     Assert.assertEquals(60, tsBlock4.getTimeByIndex(0));
     Assert.assertEquals(69, tsBlock4.getTimeByIndex(9));
+  }
+
+  @Test
+  public void testAlignedRleBitPackedAndNullPatternsRemainSegmented() throws IOException {
+    int positionCount = 96;
+    int[][] values = new int[2][positionCount];
+    boolean[][] isNull = new boolean[2][positionCount];
+    for (int i = 0; i < positionCount; i++) {
+      values[0][i] = i < 64 ? 7 : i - 64;
+      values[1][i] = i < 24 ? 3 : 9;
+      isNull[1][i] = i >= 24 && i < 32;
+    }
+
+    AlignedPageReader reader = createPatternedAlignedReader(values, isNull);
+    TsBlock block = reader.getAllSatisfiedData();
+
+    Assert.assertEquals(positionCount, block.getPositionCount());
+    Column mixedColumn = block.getColumn(0);
+    Assert.assertTrue(mixedColumn instanceof SegmentedColumn);
+    Assert.assertTrue(
+        ((SegmentedColumn) mixedColumn).getSegment(0) instanceof RunLengthEncodedColumn);
+    Assert.assertEquals(64, ((SegmentedColumn) mixedColumn).getSegment(0).getPositionCount());
+    Assert.assertEquals(7, mixedColumn.getInt(63));
+    Assert.assertEquals(0, mixedColumn.getInt(64));
+    Assert.assertEquals(31, mixedColumn.getInt(95));
+
+    Column nullableColumn = block.getColumn(1);
+    Assert.assertTrue(nullableColumn instanceof SegmentedColumn);
+    Assert.assertEquals(3, nullableColumn.getInt(23));
+    for (int i = 24; i < 32; i++) {
+      Assert.assertTrue(nullableColumn.isNull(i));
+    }
+    Assert.assertEquals(9, nullableColumn.getInt(32));
+    Assert.assertTrue(hasRunWithLength(nullableColumn, 24));
+  }
+
+  private static AlignedPageReader createPatternedAlignedReader(int[][] values, boolean[][] isNull)
+      throws IOException {
+    int positionCount = values[0].length;
+    TimePageWriter timeWriter =
+        new TimePageWriter(
+            new DeltaBinaryEncoder.LongDeltaEncoder(),
+            ICompressor.getCompressor(CompressionType.LZ4));
+    for (int i = 0; i < positionCount; i++) {
+      timeWriter.write(i);
+    }
+
+    List<PageHeader> valueHeaders = new java.util.ArrayList<>();
+    List<ByteBuffer> valueBuffers = new java.util.ArrayList<>();
+    List<TSDataType> dataTypes = new java.util.ArrayList<>();
+    List<Decoder> decoders = new java.util.ArrayList<>();
+    for (int columnIndex = 0; columnIndex < values.length; columnIndex++) {
+      ValuePageWriter valueWriter =
+          new ValuePageWriter(
+              new IntRleEncoder(),
+              ICompressor.getCompressor(CompressionType.LZ4),
+              TSDataType.INT32);
+      for (int i = 0; i < positionCount; i++) {
+        valueWriter.write(i, values[columnIndex][i], isNull[columnIndex][i]);
+      }
+      valueHeaders.add(new PageHeader(0, 0, valueWriter.getStatistics()));
+      valueBuffers.add(ByteBuffer.wrap(valueWriter.getUncompressedBytes().array()));
+      dataTypes.add(TSDataType.INT32);
+      decoders.add(new IntRleDecoder());
+    }
+
+    AlignedPageReader reader =
+        new AlignedPageReader(
+            new PageHeader(0, 0, timeWriter.getStatistics()),
+            ByteBuffer.wrap(timeWriter.getUncompressedBytes().array()),
+            new DeltaBinaryDecoder.LongDeltaDecoder(),
+            valueHeaders,
+            valueBuffers,
+            dataTypes,
+            decoders,
+            null);
+    reader.initTsBlockBuilder(dataTypes);
+    return reader;
+  }
+
+  private static boolean hasRunWithLength(Column column, int minimumLength) {
+    if (column instanceof RunLengthEncodedColumn) {
+      return column.getPositionCount() >= minimumLength;
+    }
+    if (column instanceof SegmentedColumn) {
+      SegmentedColumn segmentedColumn = (SegmentedColumn) column;
+      for (int i = 0; i < segmentedColumn.getSegmentCount(); i++) {
+        if (hasRunWithLength(segmentedColumn.getSegment(i), minimumLength)) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 }

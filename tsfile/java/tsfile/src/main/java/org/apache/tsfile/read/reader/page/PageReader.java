@@ -32,7 +32,6 @@ import org.apache.tsfile.read.common.TimeRange;
 import org.apache.tsfile.read.common.block.TsBlock;
 import org.apache.tsfile.read.common.block.TsBlockBuilder;
 import org.apache.tsfile.read.common.block.column.SegmentedColumnBuilder;
-import org.apache.tsfile.read.common.block.column.TimeColumn;
 import org.apache.tsfile.read.common.block.column.TimeColumnBuilder;
 import org.apache.tsfile.read.filter.basic.Filter;
 import org.apache.tsfile.read.filter.factory.FilterFactory;
@@ -422,8 +421,8 @@ public class PageReader implements IPageReader {
     long filteredRows = 0;
     while (timeDecoder.hasNext(timeBuffer)) {
       Column segment = valueDecoder.readColumn(valueBuffer, dataType);
-      long[] timestamps = new long[segment.getPositionCount()];
-      boolean[] candidates = new boolean[segment.getPositionCount()];
+      int pendingStart = -1;
+      int pendingLength = 0;
       for (int position = 0; position < segment.getPositionCount(); position++) {
         if (!timeDecoder.hasNext(timeBuffer)) {
           throw new IOException(
@@ -431,46 +430,65 @@ public class PageReader implements IPageReader {
                   "error.read.page_value_count_exceeds_time_count",
                   segment.getPositionCount() - position));
         }
-        timestamps[position] = timeDecoder.readLong(timeBuffer);
-        candidates[position] = !isDeleted(timestamps[position]);
-      }
-      boolean[] satisfies =
-          allSatisfy
-              ? candidates
-              : recordFilter.satisfyTsBlock(
-                  candidates, new TsBlock(new TimeColumn(timestamps.length, timestamps), segment));
-      int[] selectedPositions = new int[segment.getPositionCount()];
-      int selectedCount = 0;
-      for (int position = 0; position < segment.getPositionCount(); position++) {
-        if (!candidates[position]) {
-          continue;
-        }
-        if (!satisfies[position]) {
+        long timestamp = timeDecoder.readLong(timeBuffer);
+        boolean selected = !isDeleted(timestamp);
+        if (selected && !allSatisfy && !satisfies(timestamp, segment, position)) {
           filteredRows++;
-          continue;
+          selected = false;
         }
-        if (paginationController.hasCurOffset()) {
+        if (selected && paginationController.hasCurOffset()) {
           paginationController.consumeOffset();
-          continue;
+          selected = false;
         }
-        if (!paginationController.hasCurLimit()) {
-          appendSelectedSegment(valueBuilder, segment, selectedPositions, selectedCount);
+        if (selected && !paginationController.hasCurLimit()) {
+          if (pendingLength > 0) {
+            valueBuilder.appendRange(segment, pendingStart, pendingLength);
+          }
           return filteredRows;
         }
-
-        timeBuilder.writeLong(timestamps[position]);
-        selectedPositions[selectedCount++] = position;
-        builder.declarePosition();
-        paginationController.consumeLimit();
+        if (selected) {
+          timeBuilder.writeLong(timestamp);
+          builder.declarePosition();
+          paginationController.consumeLimit();
+          if (pendingLength == 0) {
+            pendingStart = position;
+          }
+          pendingLength++;
+        } else if (pendingLength > 0) {
+          valueBuilder.appendRange(segment, pendingStart, pendingLength);
+          pendingStart = -1;
+          pendingLength = 0;
+        }
       }
-      appendSelectedSegment(valueBuilder, segment, selectedPositions, selectedCount);
+      if (pendingLength > 0) {
+        valueBuilder.appendRange(segment, pendingStart, pendingLength);
+      }
     }
     return filteredRows;
   }
 
-  private void appendSelectedSegment(
-      SegmentedColumnBuilder builder, Column segment, int[] selectedPositions, int selectedCount) {
-    builder.appendPositions(segment, selectedPositions, 0, selectedCount);
+  private boolean satisfies(long timestamp, Column column, int position) {
+    switch (dataType) {
+      case BOOLEAN:
+        return recordFilter.satisfyBoolean(timestamp, column.getBoolean(position));
+      case INT32:
+      case DATE:
+        return recordFilter.satisfyInteger(timestamp, column.getInt(position));
+      case INT64:
+      case TIMESTAMP:
+        return recordFilter.satisfyLong(timestamp, column.getLong(position));
+      case FLOAT:
+        return recordFilter.satisfyFloat(timestamp, column.getFloat(position));
+      case DOUBLE:
+        return recordFilter.satisfyDouble(timestamp, column.getDouble(position));
+      case TEXT:
+      case BLOB:
+      case STRING:
+      case OBJECT:
+        return recordFilter.satisfyBinary(timestamp, column.getBinary(position));
+      default:
+        throw new UnSupportedDataTypeException(String.valueOf(dataType));
+    }
   }
 
   @Override

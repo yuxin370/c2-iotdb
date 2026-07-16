@@ -25,6 +25,7 @@ import org.apache.tsfile.file.metadata.enums.TSEncoding;
 import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.read.common.block.column.BinaryColumn;
 import org.apache.tsfile.read.common.block.column.DictionaryColumn;
+import org.apache.tsfile.read.common.block.column.IntColumn;
 import org.apache.tsfile.read.common.block.column.RunLengthEncodedColumn;
 import org.apache.tsfile.utils.Binary;
 import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
@@ -92,10 +93,7 @@ public class DictionaryDecoder extends Decoder {
           dictionaryColumn.getRegion(code, 1), codes.getPositionCount());
     }
 
-    int[] ids = new int[codes.getPositionCount()];
-    for (int i = 0; i < ids.length; i++) {
-      ids[i] = codes.getInt(i);
-    }
+    int[] ids = ((IntColumn) codes).getInts();
     return DictionaryColumn.create(ids.length, dictionaryColumn, ids);
   }
 

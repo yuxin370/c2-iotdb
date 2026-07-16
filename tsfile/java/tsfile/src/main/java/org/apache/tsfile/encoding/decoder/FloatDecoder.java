@@ -29,6 +29,7 @@ import org.apache.tsfile.read.common.block.column.DeltaEncodedColumn;
 import org.apache.tsfile.read.common.block.column.DoubleColumn;
 import org.apache.tsfile.read.common.block.column.FloatColumn;
 import org.apache.tsfile.read.common.block.column.RunLengthEncodedColumn;
+import org.apache.tsfile.read.common.block.column.SegmentedColumnBuilder;
 import org.apache.tsfile.utils.Binary;
 import org.apache.tsfile.utils.BitMap;
 import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
@@ -151,10 +152,8 @@ public class FloatDecoder extends Decoder {
     Column encoded = decoder.readColumn(buffer, encodedType);
     int segmentStart = position;
     position += encoded.getPositionCount();
-    if (encoded instanceof RunLengthEncodedColumn
-        && usesUniformConversion(segmentStart, encoded.getPositionCount())) {
-      Column value = convertSingleValue(encoded, dataType, segmentStart);
-      return new RunLengthEncodedColumn(value, encoded.getPositionCount());
+    if (encoded instanceof RunLengthEncodedColumn) {
+      return convertRunLengthEncodedColumn(encoded, dataType, segmentStart);
     }
     if (encoded instanceof DeltaEncodedColumn
         && usesUniformConversion(segmentStart, encoded.getPositionCount())) {
@@ -166,8 +165,39 @@ public class FloatDecoder extends Decoder {
     return convertValues(encoded, dataType, segmentStart);
   }
 
+  private Column convertRunLengthEncodedColumn(
+      Column encoded, TSDataType dataType, int segmentStart) {
+    int positionCount = encoded.getPositionCount();
+    if (usesUniformConversion(segmentStart, positionCount)) {
+      return new RunLengthEncodedColumn(
+          convertSingleValue(encoded, dataType, segmentStart), positionCount);
+    }
+
+    SegmentedColumnBuilder builder = new SegmentedColumnBuilder(null, positionCount, dataType);
+    int runStart = 0;
+    boolean previousUnderflow = isUnderflowInfo != null && isUnderflowInfo.isMarked(segmentStart);
+    boolean previousOverflow =
+        valueItselfOverflowInfo != null && valueItselfOverflowInfo.isMarked(segmentStart);
+    for (int i = 1; i < positionCount; i++) {
+      boolean currentUnderflow =
+          isUnderflowInfo != null && isUnderflowInfo.isMarked(segmentStart + i);
+      boolean currentOverflow =
+          valueItselfOverflowInfo != null && valueItselfOverflowInfo.isMarked(segmentStart + i);
+      if (currentUnderflow != previousUnderflow || currentOverflow != previousOverflow) {
+        builder.appendRepeatedValue(
+            convertSingleValue(encoded, dataType, segmentStart + runStart), i - runStart);
+        runStart = i;
+        previousUnderflow = currentUnderflow;
+        previousOverflow = currentOverflow;
+      }
+    }
+    builder.appendRepeatedValue(
+        convertSingleValue(encoded, dataType, segmentStart + runStart), positionCount - runStart);
+    return builder.build();
+  }
+
   private boolean usesUniformConversion(int start, int count) {
-    if (count < 2) {
+    if (count < 2 || (isUnderflowInfo == null && valueItselfOverflowInfo == null)) {
       return true;
     }
     boolean firstUnderflow = isUnderflowInfo != null && isUnderflowInfo.isMarked(start);
@@ -194,6 +224,9 @@ public class FloatDecoder extends Decoder {
 
   private Column convertValues(Column encoded, TSDataType dataType, int segmentStart) {
     int count = encoded.getPositionCount();
+    if (isUnderflowInfo == null && valueItselfOverflowInfo == null) {
+      return convertValuesWithUniformScale(encoded, dataType, count);
+    }
     if (dataType == TSDataType.FLOAT) {
       float[] values = new float[count];
       for (int i = 0; i < count; i++) {
@@ -207,6 +240,23 @@ public class FloatDecoder extends Decoder {
       values[i] = decodeDouble(encoded.getLong(i), segmentStart + i);
     }
     return new DoubleColumn(count, Optional.empty(), values);
+  }
+
+  private Column convertValuesWithUniformScale(
+      Column encoded, TSDataType dataType, int positionCount) {
+    if (dataType == TSDataType.FLOAT) {
+      float[] values = new float[positionCount];
+      for (int i = 0; i < positionCount; i++) {
+        values[i] = (float) (encoded.getInt(i) / maxPointValue);
+      }
+      return new FloatColumn(positionCount, Optional.empty(), values);
+    }
+
+    double[] values = new double[positionCount];
+    for (int i = 0; i < positionCount; i++) {
+      values[i] = encoded.getLong(i) / maxPointValue;
+    }
+    return new DoubleColumn(positionCount, Optional.empty(), values);
   }
 
   private float decodeFloat(int value, int absolutePosition) {

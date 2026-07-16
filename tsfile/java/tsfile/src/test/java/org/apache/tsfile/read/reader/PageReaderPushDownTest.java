@@ -19,6 +19,7 @@
 
 package org.apache.tsfile.read.reader;
 
+import org.apache.tsfile.block.column.Column;
 import org.apache.tsfile.encoding.decoder.DeltaBinaryDecoder;
 import org.apache.tsfile.encoding.decoder.IntRleDecoder;
 import org.apache.tsfile.encoding.encoder.DeltaBinaryEncoder;
@@ -27,6 +28,8 @@ import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.file.header.PageHeader;
 import org.apache.tsfile.read.common.block.TsBlock;
 import org.apache.tsfile.read.common.block.column.DeltaEncodedColumn;
+import org.apache.tsfile.read.common.block.column.RunLengthEncodedColumn;
+import org.apache.tsfile.read.common.block.column.SegmentedColumn;
 import org.apache.tsfile.read.filter.factory.TimeFilterApi;
 import org.apache.tsfile.read.filter.factory.ValueFilterApi;
 import org.apache.tsfile.read.reader.page.PageReader;
@@ -190,5 +193,62 @@ public class PageReaderPushDownTest {
     Assert.assertTrue(tsBlock.getColumn(0) instanceof DeltaEncodedColumn);
     Assert.assertEquals(220, tsBlock.getColumn(0).getInt(0));
     Assert.assertEquals(277, tsBlock.getColumn(0).getInt(19));
+  }
+
+  @Test
+  public void testLongRleRunRemainsOnePhysicalValue() throws IOException {
+    PageWriter pageWriter = new PageWriter();
+    pageWriter.setTimeEncoder(new DeltaBinaryEncoder.LongDeltaEncoder());
+    pageWriter.setValueEncoder(new IntRleEncoder());
+    pageWriter.initStatistics(TSDataType.INT32);
+    int logicalPositionCount = 100_000;
+    for (int i = 0; i < logicalPositionCount; i++) {
+      pageWriter.write(i, 7);
+    }
+
+    IPageReader pageReader =
+        new PageReader(
+            new PageHeader(0, 0, pageWriter.getStatistics()),
+            ByteBuffer.wrap(pageWriter.getUncompressedBytes().array()),
+            TSDataType.INT32,
+            new IntRleDecoder(),
+            new DeltaBinaryDecoder.LongDeltaDecoder());
+    Column column = pageReader.getAllSatisfiedData().getColumn(0);
+
+    Assert.assertEquals(logicalPositionCount, column.getPositionCount());
+    Assert.assertTrue(containsOnlyRleSegments(column));
+    Assert.assertTrue(countPhysicalValues(column) < logicalPositionCount / 1_000);
+    Assert.assertEquals(7, column.getInt(logicalPositionCount - 1));
+  }
+
+  private static boolean containsOnlyRleSegments(Column column) {
+    if (column instanceof RunLengthEncodedColumn) {
+      return true;
+    }
+    if (!(column instanceof SegmentedColumn)) {
+      return false;
+    }
+    SegmentedColumn segmentedColumn = (SegmentedColumn) column;
+    for (int i = 0; i < segmentedColumn.getSegmentCount(); i++) {
+      if (!containsOnlyRleSegments(segmentedColumn.getSegment(i))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private static int countPhysicalValues(Column column) {
+    if (column instanceof RunLengthEncodedColumn) {
+      return 1;
+    }
+    if (column instanceof SegmentedColumn) {
+      SegmentedColumn segmentedColumn = (SegmentedColumn) column;
+      int physicalValues = 0;
+      for (int i = 0; i < segmentedColumn.getSegmentCount(); i++) {
+        physicalValues += countPhysicalValues(segmentedColumn.getSegment(i));
+      }
+      return physicalValues;
+    }
+    return column.getPositionCount();
   }
 }

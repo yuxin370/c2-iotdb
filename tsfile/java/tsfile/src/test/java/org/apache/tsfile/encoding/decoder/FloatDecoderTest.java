@@ -24,6 +24,8 @@ import org.apache.tsfile.encoding.encoder.Encoder;
 import org.apache.tsfile.encoding.encoder.FloatEncoder;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
+import org.apache.tsfile.read.common.block.column.RunLengthEncodedColumn;
+import org.apache.tsfile.read.common.block.column.SegmentedColumn;
 
 import org.junit.After;
 import org.junit.Before;
@@ -134,6 +136,37 @@ public class FloatDecoderTest {
     assertEquals(values.size(), decodedValues.size());
     for (int i = 0; i < values.size(); i++) {
       assertEquals(values.get(i), decodedValues.get(i), delta);
+    }
+  }
+
+  @Test
+  public void testDirectColumnDecodeSplitsRleOnlyAtConversionFlagChanges() throws Exception {
+    float scaledValue = 300_000F;
+    float unscaledValue = 30_000_000F;
+    Encoder encoder = new FloatEncoder(TSEncoding.RLE, TSDataType.FLOAT, 2);
+    ByteArrayOutputStream output = new ByteArrayOutputStream();
+    for (int i = 0; i < 12; i++) {
+      encoder.encode(scaledValue, output);
+    }
+    for (int i = 0; i < 12; i++) {
+      encoder.encode(unscaledValue, output);
+    }
+    encoder.flush(output);
+
+    Decoder decoder = new FloatDecoder(TSEncoding.RLE, TSDataType.FLOAT);
+    Column column = decoder.readColumn(ByteBuffer.wrap(output.toByteArray()), TSDataType.FLOAT);
+
+    assertTrue(column instanceof SegmentedColumn);
+    SegmentedColumn segmented = (SegmentedColumn) column;
+    assertEquals(2, segmented.getSegmentCount());
+    assertTrue(segmented.getSegment(0) instanceof RunLengthEncodedColumn);
+    assertTrue(segmented.getSegment(1) instanceof RunLengthEncodedColumn);
+    assertEquals(24, segmented.getPositionCount());
+    for (int i = 0; i < 12; i++) {
+      assertEquals(scaledValue, segmented.getFloat(i), delta);
+    }
+    for (int i = 12; i < 24; i++) {
+      assertEquals(unscaledValue, segmented.getFloat(i), delta);
     }
   }
 

@@ -137,12 +137,43 @@ public class SegmentedColumnTest {
     assertValues(result, new Integer[] {40, 20, 30});
   }
 
+  @Test
+  public void testAppendRangeAcrossPatternsAndDictionaryProjectionReuse() {
+    Column repeated = new RunLengthEncodedColumn(singleIntColumn(7), 8);
+    IntColumnBuilder tailBuilder = new IntColumnBuilder(null, 4);
+    tailBuilder.writeInt(10);
+    tailBuilder.writeInt(20);
+    tailBuilder.writeInt(30);
+    tailBuilder.writeInt(40);
+    Column source = new SegmentedColumn(TSDataType.INT32, repeated, tailBuilder.build());
+
+    SegmentedColumnBuilder builder = new SegmentedColumnBuilder(null, 8, TSDataType.INT32);
+    builder.appendRange(source, 5, 6);
+    builder.appendNulls(2);
+    Column result = builder.build();
+    Assert.assertTrue(result instanceof SegmentedColumn);
+    assertValues(result, new Integer[] {7, 7, 7, 10, 20, 30, null, null});
+
+    int[] ids = new int[] {1, 0, 1, 1, 0};
+    Column dictionary = DictionaryColumn.create(5, tailBuilder.build().getRegion(0, 2), ids);
+    DictionaryColumn dictionaryColumn = (DictionaryColumn) dictionary.getRegion(1, 4);
+    IntColumnBuilder projectedDictionaryBuilder = new IntColumnBuilder(null, 2);
+    projectedDictionaryBuilder.writeInt(11);
+    projectedDictionaryBuilder.writeInt(21);
+    Column projection = dictionaryColumn.createProjection(projectedDictionaryBuilder.build());
+
+    Assert.assertTrue(projection instanceof DictionaryColumn);
+    Assert.assertSame(ids, ((DictionaryColumn) projection).getRawIds());
+    Assert.assertEquals(1, ((DictionaryColumn) projection).getRawIdsOffset());
+    assertValues(projection, new Integer[] {11, 21, 21, 11});
+  }
+
   private static SegmentedColumn createColumn() {
     SegmentedColumnBuilder builder = new SegmentedColumnBuilder(null, 4, TSDataType.INT32);
     builder.writeInt(1);
     builder.writeInt(2);
     builder.appendRepeatedValue(singleIntColumn(7), 4);
-    builder.appendNullSegment(2);
+    builder.appendNulls(2);
     builder.writeInt(9);
     return (SegmentedColumn) builder.build();
   }
