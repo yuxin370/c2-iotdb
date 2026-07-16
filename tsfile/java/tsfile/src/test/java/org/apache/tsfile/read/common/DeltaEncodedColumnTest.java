@@ -25,6 +25,8 @@ import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.read.common.block.column.ColumnEncoder;
 import org.apache.tsfile.read.common.block.column.ColumnEncoderFactory;
 import org.apache.tsfile.read.common.block.column.DeltaEncodedColumn;
+import org.apache.tsfile.read.common.block.column.DeltaEncodedColumn.SumCalculation;
+import org.apache.tsfile.read.common.block.column.DeltaEncodedColumn.SumSummary;
 import org.apache.tsfile.read.common.block.column.FloatColumn;
 import org.apache.tsfile.read.common.block.column.IntColumn;
 import org.apache.tsfile.utils.BytesUtils;
@@ -158,6 +160,89 @@ public class DeltaEncodedColumnTest {
             .withNegatedDeltasAndFirstValue(new IntColumn(1, Optional.empty(), new int[] {2000}))
             .orElseThrow(AssertionError::new);
     assertValues(restored, 2000, 2005);
+  }
+
+  @Test
+  public void testPackSumFormulaForFullPackSliceAndSelection() {
+    DeltaEncodedColumn column = createColumn();
+
+    SumSummary full = column.getSumSummary().orElseThrow(AssertionError::new);
+    Assert.assertEquals(4, full.getCount());
+    Assert.assertEquals(428, full.getSum(), 0);
+    Assert.assertEquals(SumCalculation.PACK_FORMULA, full.getCalculation());
+    Assert.assertSame(full, column.getSumSummary().orElseThrow(AssertionError::new));
+
+    SumSummary slice = column.getSumSummary(1, 2).orElseThrow(AssertionError::new);
+    Assert.assertEquals(2, slice.getCount());
+    Assert.assertEquals(213, slice.getSum(), 0);
+    Assert.assertEquals(SumCalculation.PACK_FORMULA, slice.getCalculation());
+
+    DeltaEncodedColumn region = (DeltaEncodedColumn) column.getRegion(1, 2);
+    Assert.assertEquals(213, region.getSumSummary().orElseThrow(AssertionError::new).getSum(), 0);
+
+    SumSummary selected =
+        column.getSumSummary(new int[] {0, 2}, 2).orElseThrow(AssertionError::new);
+    Assert.assertEquals(2, selected.getCount());
+    Assert.assertEquals(209, selected.getSum(), 0);
+    Assert.assertEquals(SumCalculation.PACK_FORMULA, selected.getCalculation());
+
+    DeltaEncodedColumn negated =
+        ((DeltaEncodedColumn) column.getRegion(1, 2))
+            .withNegatedDeltasAndFirstValue(new IntColumn(1, Optional.empty(), new int[] {1000}))
+            .orElseThrow(AssertionError::new);
+    Assert.assertEquals(1995, negated.getSumSummary().orElseThrow(AssertionError::new).getSum(), 0);
+
+    byte[] longResiduals = new byte[1];
+    BytesUtils.longToBytes(0, longResiduals, 0, 2);
+    BytesUtils.longToBytes(1, longResiduals, 2, 2);
+    BytesUtils.longToBytes(2, longResiduals, 4, 2);
+    DeltaEncodedColumn longColumn =
+        DeltaEncodedColumn.createLong(TSDataType.INT64, 100, 4, 2, 3, longResiduals);
+    Assert.assertEquals(
+        428, longColumn.getSumSummary().orElseThrow(AssertionError::new).getSum(), 0);
+  }
+
+  @Test
+  public void testFixedPointSummaryPreservesDecodedFloatingPointRounding() {
+    DeltaEncodedColumn column = createColumn().toFloatingPoint(TSDataType.FLOAT, 100, false);
+    double expected = 0;
+    for (int i = 0; i < column.getPositionCount(); i++) {
+      expected += column.getFloat(i);
+    }
+
+    SumSummary summary = column.getSumSummary().orElseThrow(AssertionError::new);
+    Assert.assertEquals(column.getPositionCount(), summary.getCount());
+    Assert.assertEquals(expected, summary.getSum(), 0);
+    Assert.assertEquals(SumCalculation.FIXED_POINT_VALUE_SCAN, summary.getCalculation());
+
+    byte[] longResiduals = new byte[1];
+    BytesUtils.longToBytes(0, longResiduals, 0, 2);
+    BytesUtils.longToBytes(1, longResiduals, 2, 2);
+    BytesUtils.longToBytes(2, longResiduals, 4, 2);
+    DeltaEncodedColumn doubleColumn =
+        DeltaEncodedColumn.createLong(TSDataType.INT64, 100, 4, 2, 3, longResiduals)
+            .toFloatingPoint(TSDataType.DOUBLE, 100, false);
+    double expectedDouble = 0;
+    for (int i = 0; i < doubleColumn.getPositionCount(); i++) {
+      expectedDouble += doubleColumn.getDouble(i);
+    }
+    SumSummary doubleSummary = doubleColumn.getSumSummary().orElseThrow(AssertionError::new);
+    Assert.assertEquals(expectedDouble, doubleSummary.getSum(), 0);
+    Assert.assertEquals(SumCalculation.FIXED_POINT_VALUE_SCAN, doubleSummary.getCalculation());
+
+    Assert.assertFalse(
+        createColumn().toFloatingPoint(TSDataType.FLOAT, 1, true).getSumSummary().isPresent());
+  }
+
+  @Test
+  public void testPackSumFallsBackWhenPrimitiveRecurrenceOverflows() {
+    DeltaEncodedColumn column =
+        DeltaEncodedColumn.createInt(TSDataType.INT32, Integer.MAX_VALUE, 1, 0, 1, new byte[0]);
+
+    SumSummary summary = column.getSumSummary().orElseThrow(AssertionError::new);
+    Assert.assertEquals(2, summary.getCount());
+    Assert.assertEquals(-1, summary.getSum(), 0);
+    Assert.assertEquals(SumCalculation.OVERFLOW_SAFE_VALUE_SCAN, summary.getCalculation());
   }
 
   private static DeltaEncodedColumn createColumn() {

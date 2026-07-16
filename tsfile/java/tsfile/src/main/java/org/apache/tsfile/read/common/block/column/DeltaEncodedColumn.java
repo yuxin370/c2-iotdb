@@ -65,6 +65,7 @@ public final class DeltaEncodedColumn implements Column {
   private int cachedPosition;
   private int cachedIntValue;
   private long cachedLongValue;
+  private volatile SumSummary cachedSumSummary;
 
   private DeltaEncodedColumn(
       TSDataType dataType,
@@ -216,6 +217,76 @@ public final class DeltaEncodedColumn implements Column {
    */
   public Optional<DeltaEncodedColumn> withNegatedDeltasAndFirstValue(Column transformedFirstValue) {
     return withTransformedFirstValue(transformedFirstValue, true);
+  }
+
+  /**
+   * Summarizes all visible values without creating an absolute-value array.
+   *
+   * <p>Integer packs use the TS_2DIFF weighted-residual identity. Fixed-point floating-point packs
+   * are scanned once so that each decoded value is rounded exactly as {@link #getFloat(int)} or
+   * {@link #getDouble(int)} would round it. The result for the complete visible view is cached. Raw
+   * IEEE-754 bit payloads are not an affine numeric encoding and return {@link Optional#empty()}.
+   */
+  public Optional<SumSummary> getSumSummary() {
+    if (rawFloatingPointBits) {
+      return Optional.empty();
+    }
+    SumSummary result = cachedSumSummary;
+    if (result == null) {
+      result = computeSumSummary(arrayOffset, positionCount, null);
+      cachedSumSummary = result;
+    }
+    return Optional.of(result);
+  }
+
+  /** Summarizes a contiguous region relative to this column's visible view. */
+  public Optional<SumSummary> getSumSummary(int positionOffset, int length) {
+    checkValidRegion(positionCount, positionOffset, length);
+    if (positionOffset == 0 && length == positionCount) {
+      return getSumSummary();
+    }
+    if (rawFloatingPointBits) {
+      return Optional.empty();
+    }
+    return Optional.of(computeSumSummary(arrayOffset + positionOffset, length, null));
+  }
+
+  /**
+   * Summarizes strictly increasing positions relative to this column's visible view.
+   *
+   * <p>The selected positions are consumed directly by the weighted-residual formula; bitmap and
+   * filter callers therefore do not have to reconstruct absolute values.
+   */
+  public Optional<SumSummary> getSumSummary(int[] selectedPositions, int selectedPositionCount) {
+    requireNonNull(selectedPositions, "selectedPositions is null");
+    if (selectedPositionCount < 0 || selectedPositionCount > selectedPositions.length) {
+      throw new IllegalArgumentException("selectedPositionCount is invalid");
+    }
+    int previous = -1;
+    for (int i = 0; i < selectedPositionCount; i++) {
+      int position = selectedPositions[i];
+      if (position <= previous || position >= positionCount) {
+        throw new IllegalArgumentException(
+            "selected positions must be strictly increasing and inside the column");
+      }
+      previous = position;
+    }
+    if (selectedPositionCount == positionCount) {
+      boolean selectAll = true;
+      for (int i = 0; i < selectedPositionCount; i++) {
+        if (selectedPositions[i] != i) {
+          selectAll = false;
+          break;
+        }
+      }
+      if (selectAll) {
+        return getSumSummary();
+      }
+    }
+    if (rawFloatingPointBits && selectedPositionCount > 0) {
+      return Optional.empty();
+    }
+    return Optional.of(computeSumSummary(arrayOffset, selectedPositionCount, selectedPositions));
   }
 
   private Optional<DeltaEncodedColumn> withTransformedFirstValue(
@@ -586,7 +657,10 @@ public final class DeltaEncodedColumn implements Column {
       throw new IllegalArgumentException(
           Messages.format("error.read.delta_col_invalid_position_count", count, positionCount));
     }
-    positionCount = count;
+    if (positionCount != count) {
+      positionCount = count;
+      cachedSumSummary = null;
+    }
     if (cachedPosition >= arrayOffset + positionCount) {
       resetCache();
     }
@@ -671,6 +745,142 @@ public final class DeltaEncodedColumn implements Column {
     return cachedLongValue;
   }
 
+  private SumSummary computeSumSummary(
+      int firstSelectedPosition, int selectedPositionCount, int[] selectedPositions) {
+    if (selectedPositionCount == 0) {
+      return new SumSummary(0, 0, SumCalculation.PACK_FORMULA);
+    }
+    if (dataType == TSDataType.FLOAT || dataType == TSDataType.DOUBLE) {
+      return computeValueScanSum(
+          firstSelectedPosition,
+          selectedPositionCount,
+          selectedPositions,
+          SumCalculation.FIXED_POINT_VALUE_SCAN);
+    }
+    return computeWeightedDeltaSum(firstSelectedPosition, selectedPositionCount, selectedPositions);
+  }
+
+  private SumSummary computeWeightedDeltaSum(
+      int firstSelectedPosition, int selectedPositionCount, int[] selectedPositions) {
+    int maximumSelectedPosition =
+        selectedPositionAt(firstSelectedPosition, selectedPositions, selectedPositionCount - 1);
+    long selectedPositionSum = 0;
+    for (int i = 0; i < selectedPositionCount; i++) {
+      selectedPositionSum += selectedPositionAt(firstSelectedPosition, selectedPositions, i);
+    }
+
+    double weightedResidualSum = 0;
+    int selectedIndex = 0;
+    if (isIntBacked(dataType)) {
+      int current = (int) firstValue;
+      for (int residualIndex = 0; residualIndex < maximumSelectedPosition; residualIndex++) {
+        while (selectedIndex < selectedPositionCount
+            && selectedPositionAt(firstSelectedPosition, selectedPositions, selectedIndex)
+                <= residualIndex) {
+          selectedIndex++;
+        }
+        int residual = BytesUtils.bytesToInt(packedResiduals, residualIndex * packWidth, packWidth);
+        try {
+          int delta = Math.addExact((int) minDeltaBase, residual);
+          int signedDelta = deltaMultiplier == 1 ? delta : Math.negateExact(delta);
+          current = Math.addExact(current, signedDelta);
+        } catch (ArithmeticException ignored) {
+          return computeValueScanSum(
+              firstSelectedPosition,
+              selectedPositionCount,
+              selectedPositions,
+              SumCalculation.OVERFLOW_SAFE_VALUE_SCAN);
+        }
+        weightedResidualSum += (double) (selectedPositionCount - selectedIndex) * residual;
+      }
+      double sum =
+          selectedPositionCount * (double) (int) firstValue
+              + deltaMultiplier
+                  * ((int) minDeltaBase * (double) selectedPositionSum + weightedResidualSum);
+      return new SumSummary(selectedPositionCount, sum, SumCalculation.PACK_FORMULA);
+    }
+
+    long current = firstValue;
+    for (int residualIndex = 0; residualIndex < maximumSelectedPosition; residualIndex++) {
+      while (selectedIndex < selectedPositionCount
+          && selectedPositionAt(firstSelectedPosition, selectedPositions, selectedIndex)
+              <= residualIndex) {
+        selectedIndex++;
+      }
+      long residual = BytesUtils.bytesToLong(packedResiduals, residualIndex * packWidth, packWidth);
+      try {
+        long delta = Math.addExact(minDeltaBase, residual);
+        long signedDelta = deltaMultiplier == 1 ? delta : Math.negateExact(delta);
+        current = Math.addExact(current, signedDelta);
+      } catch (ArithmeticException ignored) {
+        return computeValueScanSum(
+            firstSelectedPosition,
+            selectedPositionCount,
+            selectedPositions,
+            SumCalculation.OVERFLOW_SAFE_VALUE_SCAN);
+      }
+      weightedResidualSum += (double) (selectedPositionCount - selectedIndex) * residual;
+    }
+    double sum =
+        selectedPositionCount * (double) firstValue
+            + deltaMultiplier * (minDeltaBase * (double) selectedPositionSum + weightedResidualSum);
+    return new SumSummary(selectedPositionCount, sum, SumCalculation.PACK_FORMULA);
+  }
+
+  private SumSummary computeValueScanSum(
+      int firstSelectedPosition,
+      int selectedPositionCount,
+      int[] selectedPositions,
+      SumCalculation calculation) {
+    int maximumSelectedPosition =
+        selectedPositionAt(firstSelectedPosition, selectedPositions, selectedPositionCount - 1);
+    int selectedIndex = 0;
+    double sum = 0;
+    if (isIntBacked(dataType)) {
+      int current = (int) firstValue;
+      for (int position = 0; position <= maximumSelectedPosition; position++) {
+        if (position > 0) {
+          int residual =
+              BytesUtils.bytesToInt(packedResiduals, (position - 1) * packWidth, packWidth);
+          current += deltaMultiplier * ((int) minDeltaBase + residual);
+        }
+        if (position
+            == selectedPositionAt(firstSelectedPosition, selectedPositions, selectedIndex)) {
+          sum += dataType == TSDataType.FLOAT ? (float) (current / divisor) : current;
+          selectedIndex++;
+          if (selectedIndex == selectedPositionCount) {
+            break;
+          }
+        }
+      }
+    } else {
+      long current = firstValue;
+      for (int position = 0; position <= maximumSelectedPosition; position++) {
+        if (position > 0) {
+          long residual =
+              BytesUtils.bytesToLong(packedResiduals, (position - 1) * packWidth, packWidth);
+          current += deltaMultiplier * (minDeltaBase + residual);
+        }
+        if (position
+            == selectedPositionAt(firstSelectedPosition, selectedPositions, selectedIndex)) {
+          sum += dataType == TSDataType.DOUBLE ? current / divisor : current;
+          selectedIndex++;
+          if (selectedIndex == selectedPositionCount) {
+            break;
+          }
+        }
+      }
+    }
+    return new SumSummary(selectedPositionCount, sum, calculation);
+  }
+
+  private int selectedPositionAt(
+      int firstSelectedPosition, int[] selectedPositions, int selectedIndex) {
+    return selectedPositions == null
+        ? firstSelectedPosition + selectedIndex
+        : firstSelectedPosition + selectedPositions[selectedIndex];
+  }
+
   private void resetCache() {
     cachedPosition = 0;
     cachedIntValue = (int) firstValue;
@@ -716,6 +926,7 @@ public final class DeltaEncodedColumn implements Column {
       int residual = values[i] - values[i - 1] - (int) minDeltaBase;
       BytesUtils.intToBytes(residual, packedResiduals, (i - 1) * Integer.SIZE, Integer.SIZE);
     }
+    cachedSumSummary = null;
     resetCache();
   }
 
@@ -732,7 +943,40 @@ public final class DeltaEncodedColumn implements Column {
       long residual = values[i] - values[i - 1] - minDeltaBase;
       BytesUtils.longToBytes(residual, packedResiduals, (i - 1) * Long.SIZE, Long.SIZE);
     }
+    cachedSumSummary = null;
     resetCache();
+  }
+
+  /** Immutable SUM/COUNT metadata computed directly from one TS_2DIFF pack. */
+  public static final class SumSummary {
+    private final long count;
+    private final double sum;
+    private final SumCalculation calculation;
+
+    private SumSummary(long count, double sum, SumCalculation calculation) {
+      this.count = count;
+      this.sum = sum;
+      this.calculation = calculation;
+    }
+
+    public long getCount() {
+      return count;
+    }
+
+    public double getSum() {
+      return sum;
+    }
+
+    public SumCalculation getCalculation() {
+      return calculation;
+    }
+  }
+
+  /** Describes how a pack summary preserved the column's primitive arithmetic semantics. */
+  public enum SumCalculation {
+    PACK_FORMULA,
+    FIXED_POINT_VALUE_SCAN,
+    OVERFLOW_SAFE_VALUE_SCAN
   }
 
   private static int minimumIntDelta(int[] values) {
