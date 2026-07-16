@@ -30,6 +30,7 @@ import org.apache.tsfile.file.metadata.statistics.TimeStatistics;
 import org.apache.tsfile.read.common.block.TsBlock;
 import org.apache.tsfile.read.common.block.TsBlockBuilder;
 import org.apache.tsfile.read.common.block.column.BinaryColumnBuilder;
+import org.apache.tsfile.read.common.block.column.DeltaEncodedColumn;
 import org.apache.tsfile.read.common.block.column.DictionaryColumn;
 import org.apache.tsfile.read.common.block.column.DoubleColumnBuilder;
 import org.apache.tsfile.read.common.block.column.IntColumn;
@@ -282,6 +283,31 @@ public class AccumulatorTest {
     ColumnBuilder varianceResult = new DoubleColumnBuilder(null, 1);
     variance.outputFinal(varianceResult);
     Assert.assertEquals(6.56, varianceResult.build().getDouble(0), 0.0001);
+  }
+
+  @Test
+  public void avgAndSumConsumeDeltaPackSummary() {
+    byte[] packedResiduals = new byte[1];
+    BytesUtils.intToBytes(0, packedResiduals, 0, 2);
+    BytesUtils.intToBytes(1, packedResiduals, 2, 2);
+    BytesUtils.intToBytes(2, packedResiduals, 4, 2);
+    Column encoded = DeltaEncodedColumn.createInt(TSDataType.INT32, 100, 4, 2, 3, packedResiduals);
+    Column time = new TimeColumn(encoded.getPositionCount(), new long[encoded.getPositionCount()]);
+
+    Accumulator avg = createNumericAccumulator(TAggregationType.AVG);
+    avg.addInput(new Column[] {time, encoded}, null);
+    ColumnBuilder avgResult = new DoubleColumnBuilder(null, 1);
+    avg.outputFinal(avgResult);
+    Assert.assertEquals(107, avgResult.build().getDouble(0), 0);
+
+    BitMap window = new BitMap(encoded.getPositionCount());
+    window.mark(0);
+    window.mark(2);
+    Accumulator sum = createNumericAccumulator(TAggregationType.SUM);
+    sum.addInput(new Column[] {time, encoded}, window);
+    ColumnBuilder sumResult = new DoubleColumnBuilder(null, 1);
+    sum.outputFinal(sumResult);
+    Assert.assertEquals(209, sumResult.build().getDouble(0), 0);
   }
 
   private Accumulator createNumericAccumulator(TAggregationType aggregationType) {

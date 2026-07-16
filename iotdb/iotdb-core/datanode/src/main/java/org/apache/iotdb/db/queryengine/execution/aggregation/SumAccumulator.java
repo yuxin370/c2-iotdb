@@ -162,7 +162,7 @@ public class SumAccumulator implements Accumulator {
 
   private void addNumericInput(Column[] columns, BitMap bitMap) {
     NumericSummary summary =
-        CompressedColumnAggregationUtils.summarize(
+        CompressedColumnAggregationUtils.summarizeSumAndCount(
             columns[1], seriesDataType, columns[0].getPositionCount(), bitMap);
     if (summary.getCount() > 0) {
       initResult = true;

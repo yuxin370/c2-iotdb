@@ -176,13 +176,14 @@ public class SumAccumulator implements TableAccumulator {
   }
 
   private void removeNumericInput(Column column) {
-    sumValue -= CompressedColumnAggregationUtils.summarize(column, argumentDataType).getSum();
+    sumValue -=
+        CompressedColumnAggregationUtils.summarizeSumAndCount(column, argumentDataType).getSum();
   }
 
   private NumericSummary summarize(Column column, AggregationMask mask) {
     return mask.isSelectAll()
-        ? CompressedColumnAggregationUtils.summarize(column, argumentDataType)
-        : CompressedColumnAggregationUtils.summarize(
+        ? CompressedColumnAggregationUtils.summarizeSumAndCount(column, argumentDataType)
+        : CompressedColumnAggregationUtils.summarizeSumAndCount(
             column,
             argumentDataType,
             column.getPositionCount(),

@@ -208,7 +208,8 @@ public class AvgAccumulator implements TableAccumulator {
   }
 
   private void removeNumericInput(Column column) {
-    NumericSummary summary = CompressedColumnAggregationUtils.summarize(column, argumentDataType);
+    NumericSummary summary =
+        CompressedColumnAggregationUtils.summarizeSumAndCount(column, argumentDataType);
     countValue -= summary.getCount();
     sumValue -= summary.getSum();
     if (countValue == 0) {
@@ -218,8 +219,8 @@ public class AvgAccumulator implements TableAccumulator {
 
   private NumericSummary summarize(Column column, AggregationMask mask) {
     return mask.isSelectAll()
-        ? CompressedColumnAggregationUtils.summarize(column, argumentDataType)
-        : CompressedColumnAggregationUtils.summarize(
+        ? CompressedColumnAggregationUtils.summarizeSumAndCount(column, argumentDataType)
+        : CompressedColumnAggregationUtils.summarizeSumAndCount(
             column,
             argumentDataType,
             column.getPositionCount(),

@@ -21,18 +21,61 @@ package org.apache.iotdb.calc.execution.aggregation;
 
 import org.apache.tsfile.block.column.Column;
 import org.apache.tsfile.enums.TSDataType;
+import org.apache.tsfile.read.common.block.column.DeltaEncodedColumn;
+import org.apache.tsfile.read.common.block.column.DeltaEncodedColumn.SumSummary;
 import org.apache.tsfile.read.common.block.column.DictionaryColumn;
 import org.apache.tsfile.read.common.block.column.RunLengthEncodedColumn;
 import org.apache.tsfile.read.common.block.column.SegmentedColumn;
 import org.apache.tsfile.utils.BitMap;
 
 import java.util.Arrays;
+import java.util.Optional;
 import java.util.function.IntConsumer;
 
 /** Utilities for aggregating encoded columns without expanding their logical values. */
 public final class CompressedColumnAggregationUtils {
 
   private CompressedColumnAggregationUtils() {}
+
+  /** Summarizes only SUM and COUNT, using pack metadata when an encoded column provides it. */
+  public static NumericSummary summarizeSumAndCount(
+      Column column, TSDataType dataType, int positionCount, BitMap bitMap) {
+    return summarizeSumAndCount(
+        column,
+        dataType,
+        positionCount,
+        bitMap == null
+            ? Selection.all(positionCount)
+            : Selection.fromBitMap(positionCount, bitMap));
+  }
+
+  public static NumericSummary summarizeSumAndCount(
+      Column column,
+      TSDataType dataType,
+      int positionCount,
+      int[] selectedPositions,
+      int selectedPositionCount) {
+    return summarizeSumAndCount(
+        column,
+        dataType,
+        positionCount,
+        Selection.fromPositions(positionCount, selectedPositions, selectedPositionCount));
+  }
+
+  public static NumericSummary summarizeSumAndCount(Column column, TSDataType dataType) {
+    return summarizeSumAndCount(
+        column, dataType, column.getPositionCount(), Selection.all(column.getPositionCount()));
+  }
+
+  private static NumericSummary summarizeSumAndCount(
+      Column column, TSDataType dataType, int positionCount, Selection selection) {
+    if (positionCount < 0 || positionCount > column.getPositionCount()) {
+      throw new IllegalArgumentException("positionCount is outside the column");
+    }
+    NumericSummary summary = new NumericSummary(dataType);
+    summarizeSumAndCount(column, 0, positionCount, selection, summary);
+    return summary;
+  }
 
   public static NumericSummary summarize(
       Column column, TSDataType dataType, int positionCount, BitMap bitMap) {
@@ -189,6 +232,53 @@ public final class CompressedColumnAggregationUtils {
         });
   }
 
+  private static void summarizeSumAndCount(
+      Column column,
+      int logicalOffset,
+      int positionCount,
+      Selection selection,
+      NumericSummary summary) {
+    if (positionCount == 0 || !selection.hasSelected(logicalOffset, positionCount)) {
+      return;
+    }
+    if (column instanceof SegmentedColumn) {
+      SegmentedColumn segmentedColumn = (SegmentedColumn) column;
+      int remaining = positionCount;
+      for (int i = 0; i < segmentedColumn.getSegmentCount() && remaining > 0; i++) {
+        Column segment = segmentedColumn.getSegment(i);
+        int segmentLength = Math.min(segment.getPositionCount(), remaining);
+        summarizeSumAndCount(
+            segment,
+            logicalOffset + segmentedColumn.getSegmentOffset(i),
+            segmentLength,
+            selection,
+            summary);
+        remaining -= segmentLength;
+      }
+      return;
+    }
+    if (column instanceof DeltaEncodedColumn) {
+      DeltaEncodedColumn deltaColumn = (DeltaEncodedColumn) column;
+      int selectedCount = selection.countSelected(logicalOffset, positionCount);
+      Optional<SumSummary> packSummary;
+      if (selectedCount == positionCount) {
+        packSummary =
+            positionCount == deltaColumn.getPositionCount()
+                ? deltaColumn.getSumSummary()
+                : deltaColumn.getSumSummary(0, positionCount);
+      } else {
+        int[] relativePositions =
+            selection.copySelectedRelative(logicalOffset, positionCount, selectedCount);
+        packSummary = deltaColumn.getSumSummary(relativePositions, selectedCount);
+      }
+      if (packSummary.isPresent()) {
+        summary.add(packSummary.get());
+        return;
+      }
+    }
+    forEachValue(column, logicalOffset, positionCount, selection, summary::addSumAndCount);
+  }
+
   private static void forEachDictionary(
       DictionaryColumn column,
       int logicalOffset,
@@ -295,6 +385,34 @@ public final class CompressedColumnAggregationUtils {
         default:
           throw new IllegalArgumentException("Unsupported numeric data type: " + dataType);
       }
+    }
+
+    private void addSumAndCount(Column column, int position, long repetitions) {
+      if (repetitions == 0) {
+        return;
+      }
+      switch (dataType) {
+        case INT32:
+          sum += column.getInt(position) * (double) repetitions;
+          break;
+        case INT64:
+          sum += column.getLong(position) * (double) repetitions;
+          break;
+        case FLOAT:
+          sum += column.getFloat(position) * (double) repetitions;
+          break;
+        case DOUBLE:
+          sum += column.getDouble(position) * repetitions;
+          break;
+        default:
+          throw new IllegalArgumentException("Unsupported numeric data type: " + dataType);
+      }
+      count += repetitions;
+    }
+
+    private void add(SumSummary packSummary) {
+      count += packSummary.getCount();
+      sum += packSummary.getSum();
     }
 
     private void updateMoments(double value, long repetitions) {
@@ -431,6 +549,13 @@ public final class CompressedColumnAggregationUtils {
           consumer.accept(position);
         }
       }
+    }
+
+    private int[] copySelectedRelative(int start, int length, int selectedCount) {
+      int[] result = new int[selectedCount];
+      int[] index = new int[1];
+      forEachSelected(start, length, position -> result[index[0]++] = position - start);
+      return result;
     }
   }
 }

@@ -33,6 +33,7 @@ import org.apache.tsfile.utils.BitMap;
 import org.apache.tsfile.utils.BytesUtils;
 import org.junit.Test;
 
+import java.lang.reflect.Field;
 import java.util.Optional;
 
 import static org.junit.Assert.assertEquals;
@@ -106,6 +107,96 @@ public class CompressedColumnAggregationUtilsTest {
     assertEquals(107, summary.getMean(), 0.0001);
     assertEquals(126, summary.getM2(), 0.0001);
     assertEquals(115, summary.getExtremeInt());
+  }
+
+  @Test
+  public void testDeltaPackSumForFullPackSlicePositionsAndBitMap() throws Exception {
+    byte[] packedResiduals = new byte[1];
+    BytesUtils.intToBytes(0, packedResiduals, 0, 2);
+    BytesUtils.intToBytes(1, packedResiduals, 2, 2);
+    BytesUtils.intToBytes(2, packedResiduals, 4, 2);
+    Column column = DeltaEncodedColumn.createInt(TSDataType.INT32, 100, 4, 2, 3, packedResiduals);
+
+    NumericSummary full =
+        CompressedColumnAggregationUtils.summarizeSumAndCount(column, TSDataType.INT32);
+    assertEquals(4, full.getCount());
+    assertEquals(428, full.getSum(), 0);
+    assertEquals(0, getCachedPosition((DeltaEncodedColumn) column));
+    Object cachedSummary = getCachedSumSummary((DeltaEncodedColumn) column);
+    CompressedColumnAggregationUtils.summarizeSumAndCount(column, TSDataType.INT32);
+    org.junit.Assert.assertSame(cachedSummary, getCachedSumSummary((DeltaEncodedColumn) column));
+
+    NumericSummary prefix =
+        CompressedColumnAggregationUtils.summarizeSumAndCount(
+            column, TSDataType.INT32, 3, (BitMap) null);
+    assertEquals(3, prefix.getCount());
+    assertEquals(313, prefix.getSum(), 0);
+
+    NumericSummary region =
+        CompressedColumnAggregationUtils.summarizeSumAndCount(
+            column.getRegion(1, 2), TSDataType.INT32);
+    assertEquals(2, region.getCount());
+    assertEquals(213, region.getSum(), 0);
+
+    int[] positions = new int[] {0, 2};
+    NumericSummary selectedPositions =
+        CompressedColumnAggregationUtils.summarizeSumAndCount(
+            column, TSDataType.INT32, column.getPositionCount(), positions, positions.length);
+    assertEquals(2, selectedPositions.getCount());
+    assertEquals(209, selectedPositions.getSum(), 0);
+
+    BitMap bitMap = new BitMap(column.getPositionCount());
+    bitMap.mark(1);
+    bitMap.mark(3);
+    NumericSummary selectedBitMap =
+        CompressedColumnAggregationUtils.summarizeSumAndCount(
+            column, TSDataType.INT32, column.getPositionCount(), bitMap);
+    assertEquals(2, selectedBitMap.getCount());
+    assertEquals(219, selectedBitMap.getSum(), 0);
+  }
+
+  @Test
+  public void testDeltaPackSumFixedPointAndRawBitsFallback() throws Exception {
+    byte[] packedResiduals = new byte[1];
+    BytesUtils.intToBytes(0, packedResiduals, 0, 2);
+    BytesUtils.intToBytes(1, packedResiduals, 2, 2);
+    BytesUtils.intToBytes(2, packedResiduals, 4, 2);
+    DeltaEncodedColumn fixedPoint =
+        DeltaEncodedColumn.createInt(TSDataType.INT32, 100, 4, 2, 3, packedResiduals)
+            .toFloatingPoint(TSDataType.FLOAT, 100, false);
+    double expected = (double) 1.00F + 1.04F + 1.09F + 1.15F;
+    NumericSummary fixedPointSummary =
+        CompressedColumnAggregationUtils.summarizeSumAndCount(fixedPoint, TSDataType.FLOAT);
+    assertEquals(4, fixedPointSummary.getCount());
+    assertEquals(expected, fixedPointSummary.getSum(), 0);
+    assertEquals(0, getCachedPosition(fixedPoint));
+
+    DeltaEncodedColumn rawBits =
+        DeltaEncodedColumn.createInt(
+                TSDataType.INT32,
+                Float.floatToRawIntBits(1.0F),
+                Float.floatToRawIntBits(2.0F) - Float.floatToRawIntBits(1.0F),
+                0,
+                1,
+                new byte[0])
+            .toFloatingPoint(TSDataType.FLOAT, 1, true);
+    NumericSummary rawBitsSummary =
+        CompressedColumnAggregationUtils.summarizeSumAndCount(rawBits, TSDataType.FLOAT);
+    assertEquals(2, rawBitsSummary.getCount());
+    assertEquals(3, rawBitsSummary.getSum(), 0);
+    assertEquals(1, getCachedPosition(rawBits));
+  }
+
+  private static int getCachedPosition(DeltaEncodedColumn column) throws Exception {
+    Field field = DeltaEncodedColumn.class.getDeclaredField("cachedPosition");
+    field.setAccessible(true);
+    return field.getInt(column);
+  }
+
+  private static Object getCachedSumSummary(DeltaEncodedColumn column) throws Exception {
+    Field field = DeltaEncodedColumn.class.getDeclaredField("cachedSumSummary");
+    field.setAccessible(true);
+    return field.get(column);
   }
 
   @Test
