@@ -83,8 +83,77 @@ public abstract class ArithmeticBinaryColumnTransformer extends BinaryColumnTran
   @Override
   protected Column transformEncodedColumns(
       Column leftColumn, Column rightColumn, int positionCount) {
+    if (rightColumn instanceof RunLengthEncodedColumn) {
+      return EncodedColumnTransformerUtils.transformWithScalar(
+          leftColumn,
+          ((RunLengthEncodedColumn) rightColumn).getValue(),
+          false,
+          this::transformArithmeticWithScalar);
+    }
+    if (leftColumn instanceof RunLengthEncodedColumn) {
+      return EncodedColumnTransformerUtils.transformWithScalar(
+          rightColumn,
+          ((RunLengthEncodedColumn) leftColumn).getValue(),
+          true,
+          this::transformArithmeticWithScalar);
+    }
     return EncodedColumnTransformerUtils.transformBinary(
         leftColumn, rightColumn, positionCount, this::transformArithmeticColumns);
+  }
+
+  private Column transformArithmeticWithScalar(Column column, Column scalar, boolean scalarIsLeft) {
+    if (column instanceof DeltaEncodedColumn) {
+      boolean canShift =
+          scalarIsLeft ? canShiftRightDelta() || canNegateRightDelta() : canShiftLeftDelta();
+      if (canShift) {
+        Column shifted =
+            tryShiftDeltaWithScalar(
+                (DeltaEncodedColumn) column,
+                scalar,
+                scalarIsLeft,
+                scalarIsLeft && canNegateRightDelta());
+        if (shifted != null) {
+          return shifted;
+        }
+      }
+    }
+
+    return transformScalarValues(column, scalar, scalarIsLeft);
+  }
+
+  private Column transformScalarValues(Column column, Column scalar, boolean scalarIsLeft) {
+    int positionCount = column.getPositionCount();
+    ColumnBuilder builder = returnType.createColumnBuilder(positionCount);
+    boolean scalarIsNull = scalar.isNull(0);
+    double scalarValue =
+        scalarIsNull
+            ? 0
+            : (scalarIsLeft ? leftTransformer : rightTransformer).getType().getDouble(scalar, 0);
+    for (int i = 0; i < positionCount; i++) {
+      if (!column.isNull(i) && !scalarIsNull) {
+        double leftValue =
+            scalarIsLeft ? scalarValue : leftTransformer.getType().getDouble(column, i);
+        double rightValue =
+            scalarIsLeft ? rightTransformer.getType().getDouble(column, i) : scalarValue;
+        returnType.writeDouble(builder, transform(leftValue, rightValue));
+      } else {
+        builder.appendNull();
+      }
+    }
+    return builder.build();
+  }
+
+  private Column tryShiftDeltaWithScalar(
+      DeltaEncodedColumn deltaColumn, Column scalar, boolean scalarIsLeft, boolean negateDeltas) {
+    if (scalar.isNull(0)) {
+      return null;
+    }
+    Column transformedFirst =
+        transformScalarValues(deltaColumn.getRegion(0, 1), scalar, scalarIsLeft);
+    return (negateDeltas
+            ? deltaColumn.withNegatedDeltasAndFirstValue(transformedFirst)
+            : deltaColumn.withShiftedFirstValue(transformedFirst))
+        .orElse(null);
   }
 
   protected boolean canShiftLeftDelta() {

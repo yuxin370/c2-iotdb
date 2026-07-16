@@ -25,6 +25,7 @@ import org.apache.tsfile.read.common.block.column.RunLengthEncodedColumn;
 import org.apache.tsfile.read.common.block.column.SegmentedColumn;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -44,6 +45,11 @@ public final class EncodedColumnTransformerUtils {
     Column apply(Column leftColumn, Column rightColumn, int positionCount);
   }
 
+  @FunctionalInterface
+  public interface ScalarTransform {
+    Column apply(Column column, Column scalar, boolean scalarIsLeft);
+  }
+
   public static Column transformUnary(Column column, UnaryTransform transform) {
     if (column instanceof SegmentedColumn) {
       SegmentedColumn segmentedColumn = (SegmentedColumn) column;
@@ -61,12 +67,42 @@ public final class EncodedColumnTransformerUtils {
     if (column instanceof DictionaryColumn) {
       DictionaryColumn dictionaryColumn = (DictionaryColumn) column;
       Column transformedDictionary = transformUnary(dictionaryColumn.getDictionary(), transform);
-      return DictionaryColumn.create(
-          column.getPositionCount(),
-          transformedDictionary,
-          copyIds(dictionaryColumn, column.getPositionCount()));
+      return dictionaryColumn.createProjection(transformedDictionary);
     }
     return transform.apply(column);
+  }
+
+  /**
+   * Applies a binary transform between an encoded column and a single physical scalar value.
+   * Traversal and temporary memory are proportional to physical segments and dictionary entries.
+   */
+  public static Column transformWithScalar(
+      Column column, Column scalar, boolean scalarIsLeft, ScalarTransform transform) {
+    if (scalar.getPositionCount() != 1) {
+      throw new IllegalArgumentException("scalar must contain exactly one physical value");
+    }
+    if (column instanceof SegmentedColumn) {
+      SegmentedColumn segmentedColumn = (SegmentedColumn) column;
+      Column[] transformedSegments = new Column[segmentedColumn.getSegmentCount()];
+      for (int i = 0; i < segmentedColumn.getSegmentCount(); i++) {
+        transformedSegments[i] =
+            transformWithScalar(segmentedColumn.getSegment(i), scalar, scalarIsLeft, transform);
+      }
+      return compose(transformedSegments);
+    }
+    if (column instanceof RunLengthEncodedColumn) {
+      RunLengthEncodedColumn rleColumn = (RunLengthEncodedColumn) column;
+      Column transformedValue =
+          transformWithScalar(rleColumn.getValue(), scalar, scalarIsLeft, transform);
+      return new RunLengthEncodedColumn(transformedValue, column.getPositionCount());
+    }
+    if (column instanceof DictionaryColumn) {
+      DictionaryColumn dictionaryColumn = (DictionaryColumn) column;
+      Column transformedDictionary =
+          transformWithScalar(dictionaryColumn.getDictionary(), scalar, scalarIsLeft, transform);
+      return dictionaryColumn.createProjection(transformedDictionary);
+    }
+    return transform.apply(column, scalar, scalarIsLeft);
   }
 
   public static Column transformBinary(
@@ -101,8 +137,7 @@ public final class EncodedColumnTransformerUtils {
               dictionaryColumn.getDictionary(),
               dictionaryColumn.getDictionary().getPositionCount(),
               transform);
-      return DictionaryColumn.create(
-          positionCount, transformedDictionary, copyIds(dictionaryColumn, positionCount));
+      return dictionaryColumn.createProjection(transformedDictionary);
     }
     if (leftColumn instanceof DictionaryColumn && rightColumn instanceof RunLengthEncodedColumn) {
       DictionaryColumn dictionaryColumn = (DictionaryColumn) leftColumn;
@@ -114,8 +149,7 @@ public final class EncodedColumnTransformerUtils {
                   dictionaryColumn.getDictionary().getPositionCount()),
               dictionaryColumn.getDictionary().getPositionCount(),
               transform);
-      return DictionaryColumn.create(
-          positionCount, transformedDictionary, copyIds(dictionaryColumn, positionCount));
+      return dictionaryColumn.createProjection(transformedDictionary);
     }
     return transform.apply(leftColumn, rightColumn, positionCount);
   }
@@ -126,8 +160,7 @@ public final class EncodedColumnTransformerUtils {
       int positionCount,
       BinaryTransform transform) {
     int[] resultIds = new int[positionCount];
-    int[] leftDictionaryIds = new int[positionCount];
-    int[] rightDictionaryIds = new int[positionCount];
+    long[] uniquePairs = new long[Math.min(positionCount, 16)];
     Map<Long, Integer> pairIds = new HashMap<>();
     int pairCount = 0;
     for (int i = 0; i < positionCount; i++) {
@@ -136,10 +169,12 @@ public final class EncodedColumnTransformerUtils {
       long pairKey = ((long) leftId << Integer.SIZE) | (rightId & 0xFFFFFFFFL);
       Integer pairId = pairIds.get(pairKey);
       if (pairId == null) {
+        if (pairCount == uniquePairs.length) {
+          uniquePairs = Arrays.copyOf(uniquePairs, Math.min(positionCount, pairCount * 2));
+        }
         pairId = pairCount++;
         pairIds.put(pairKey, pairId);
-        leftDictionaryIds[pairId] = leftId;
-        rightDictionaryIds[pairId] = rightId;
+        uniquePairs[pairId] = pairKey;
       }
       resultIds[i] = pairId;
     }
@@ -147,6 +182,12 @@ public final class EncodedColumnTransformerUtils {
       return transform.apply(leftColumn, rightColumn, positionCount);
     }
 
+    int[] leftDictionaryIds = new int[pairCount];
+    int[] rightDictionaryIds = new int[pairCount];
+    for (int i = 0; i < pairCount; i++) {
+      leftDictionaryIds[i] = (int) (uniquePairs[i] >>> Integer.SIZE);
+      rightDictionaryIds[i] = (int) uniquePairs[i];
+    }
     Column leftDictionary =
         leftColumn.getDictionary().getPositions(leftDictionaryIds, 0, pairCount);
     Column rightDictionary =
@@ -209,19 +250,18 @@ public final class EncodedColumnTransformerUtils {
     return compose(transformedSegments);
   }
 
-  private static int[] copyIds(DictionaryColumn dictionaryColumn, int positionCount) {
-    int[] ids = new int[positionCount];
-    for (int i = 0; i < positionCount; i++) {
-      ids[i] = dictionaryColumn.getId(i);
-    }
-    return ids;
-  }
-
   private static Column compose(List<Column> segments) {
     if (segments.size() == 1) {
       return segments.get(0);
     }
     return new SegmentedColumn(
         segments.get(0).getDataType(), segments.toArray(new Column[segments.size()]));
+  }
+
+  private static Column compose(Column[] segments) {
+    if (segments.length == 1) {
+      return segments[0];
+    }
+    return new SegmentedColumn(segments[0].getDataType(), segments);
   }
 }

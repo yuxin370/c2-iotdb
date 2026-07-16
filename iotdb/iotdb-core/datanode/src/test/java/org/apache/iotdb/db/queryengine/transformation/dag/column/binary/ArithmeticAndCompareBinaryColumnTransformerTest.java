@@ -19,6 +19,7 @@
 
 package org.apache.iotdb.db.queryengine.transformation.dag.column.binary;
 
+import org.apache.iotdb.calc.execution.aggregation.Accumulator;
 import org.apache.iotdb.calc.transformation.dag.column.binary.ArithmeticAdditionColumnTransformer;
 import org.apache.iotdb.calc.transformation.dag.column.binary.ArithmeticDivisionColumnTransformer;
 import org.apache.iotdb.calc.transformation.dag.column.binary.ArithmeticModuloColumnTransformer;
@@ -31,14 +32,22 @@ import org.apache.iotdb.calc.transformation.dag.column.binary.CompareGreaterThan
 import org.apache.iotdb.calc.transformation.dag.column.binary.CompareLessEqualColumnTransformer;
 import org.apache.iotdb.calc.transformation.dag.column.binary.CompareNonEqualColumnTransformer;
 import org.apache.iotdb.calc.transformation.dag.column.leaf.IdentityColumnTransformer;
+import org.apache.iotdb.common.rpc.thrift.TAggregationType;
+import org.apache.iotdb.db.queryengine.execution.aggregation.AccumulatorFactory;
 
 import org.apache.tsfile.block.column.Column;
 import org.apache.tsfile.block.column.ColumnBuilder;
+import org.apache.tsfile.encoding.decoder.DeltaBinaryDecoder;
+import org.apache.tsfile.encoding.decoder.IntRleDecoder;
+import org.apache.tsfile.encoding.encoder.DeltaBinaryEncoder;
+import org.apache.tsfile.encoding.encoder.IntRleEncoder;
 import org.apache.tsfile.enums.TSDataType;
+import org.apache.tsfile.file.header.PageHeader;
 import org.apache.tsfile.read.common.block.TsBlock;
 import org.apache.tsfile.read.common.block.TsBlockBuilder;
 import org.apache.tsfile.read.common.block.column.DeltaEncodedColumn;
 import org.apache.tsfile.read.common.block.column.DictionaryColumn;
+import org.apache.tsfile.read.common.block.column.DoubleColumnBuilder;
 import org.apache.tsfile.read.common.block.column.IntColumn;
 import org.apache.tsfile.read.common.block.column.RunLengthEncodedColumn;
 import org.apache.tsfile.read.common.block.column.SegmentedColumn;
@@ -46,12 +55,18 @@ import org.apache.tsfile.read.common.block.column.TimeColumn;
 import org.apache.tsfile.read.common.block.column.TimeColumnBuilder;
 import org.apache.tsfile.read.common.type.Type;
 import org.apache.tsfile.read.common.type.TypeFactory;
+import org.apache.tsfile.read.reader.IPageReader;
+import org.apache.tsfile.read.reader.page.PageReader;
 import org.apache.tsfile.utils.BytesUtils;
+import org.apache.tsfile.write.page.PageWriter;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 
+import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Optional;
 
 public class ArithmeticAndCompareBinaryColumnTransformerTest {
@@ -107,15 +122,18 @@ public class ArithmeticAndCompareBinaryColumnTransformerTest {
 
   @Test
   public void testAdditionWithConstantPreservesEncodedSegments() {
+    int[] dictionaryIds = new int[] {0, 1, 0};
+    Column dictionaryInput =
+        DictionaryColumn.create(
+            3, new IntColumn(2, Optional.empty(), new int[] {1, 4}), dictionaryIds);
     Column encodedInput =
         new SegmentedColumn(
             TSDataType.INT32,
             new RunLengthEncodedColumn(new IntColumn(1, Optional.empty(), new int[] {3}), 2),
-            DictionaryColumn.create(
-                3, new IntColumn(2, Optional.empty(), new int[] {1, 4}), new int[] {0, 1, 0}));
+            dictionaryInput);
     Column constant =
         new RunLengthEncodedColumn(
-            new IntColumn(1, Optional.empty(), new int[] {10}), encodedInput.getPositionCount());
+            new IntColumn(1, Optional.empty(), new int[] {1}), encodedInput.getPositionCount());
     TsBlock encodedBlock =
         new TsBlock(new TimeColumn(5, new long[] {0, 1, 2, 3, 4}), encodedInput, constant);
     IdentityColumnTransformer encodedLeft = new IdentityColumnTransformer(returnType, 0);
@@ -133,9 +151,98 @@ public class ArithmeticAndCompareBinaryColumnTransformerTest {
 
     Assert.assertTrue(result instanceof SegmentedColumn);
     SegmentedColumn segmentedResult = (SegmentedColumn) result;
+    Assert.assertEquals(2, segmentedResult.getSegmentCount());
     Assert.assertTrue(segmentedResult.getSegment(0) instanceof RunLengthEncodedColumn);
     Assert.assertTrue(segmentedResult.getSegment(1) instanceof DictionaryColumn);
-    Assert.assertArrayEquals(new int[] {13, 13, 11, 14, 11}, result.getInts());
+    Assert.assertEquals(
+        1, ((RunLengthEncodedColumn) segmentedResult.getSegment(0)).getValue().getPositionCount());
+    Assert.assertSame(
+        dictionaryIds, ((DictionaryColumn) segmentedResult.getSegment(1)).getRawIds());
+    Assert.assertArrayEquals(new int[] {4, 4, 2, 5, 2}, result.getInts());
+  }
+
+  @Test
+  public void testTwoEncodedColumnsPreservePhysicalSegments() {
+    Column left =
+        new SegmentedColumn(
+            TSDataType.INT32,
+            new RunLengthEncodedColumn(new IntColumn(1, Optional.empty(), new int[] {2}), 3),
+            DictionaryColumn.create(
+                4, new IntColumn(2, Optional.empty(), new int[] {1, 4}), new int[] {0, 1, 0, 1}));
+    Column right =
+        new SegmentedColumn(
+            TSDataType.INT32,
+            new RunLengthEncodedColumn(new IntColumn(1, Optional.empty(), new int[] {10}), 3),
+            DictionaryColumn.create(
+                4, new IntColumn(2, Optional.empty(), new int[] {20, 30}), new int[] {0, 1, 0, 1}));
+    TsBlock block = new TsBlock(new TimeColumn(7, new long[] {0, 1, 2, 3, 4, 5, 6}), left, right);
+
+    Column result =
+        evaluateEncodedArithmetic(
+            new ArithmeticAdditionColumnTransformer(
+                returnType, encodedIdentity(block, 0), encodedIdentity(block, 1)));
+
+    Assert.assertTrue(result instanceof SegmentedColumn);
+    SegmentedColumn segmentedResult = (SegmentedColumn) result;
+    Assert.assertTrue(segmentedResult.getSegment(0) instanceof RunLengthEncodedColumn);
+    Assert.assertTrue(segmentedResult.getSegment(1) instanceof DictionaryColumn);
+    Assert.assertArrayEquals(new int[] {12, 12, 12, 21, 34, 21, 34}, result.getInts());
+  }
+
+  @Test
+  public void testPageScanTransformAvgAndSumStayEncoded() throws IOException {
+    PageWriter writer = new PageWriter();
+    writer.setTimeEncoder(new DeltaBinaryEncoder.LongDeltaEncoder());
+    writer.setValueEncoder(new IntRleEncoder());
+    writer.initStatistics(TSDataType.INT32);
+    int positionCount = 96;
+    for (int i = 0; i < positionCount; i++) {
+      writer.write(i, i < 64 ? 7 : i - 64);
+    }
+    IPageReader reader =
+        new PageReader(
+            new PageHeader(0, 0, writer.getStatistics()),
+            ByteBuffer.wrap(writer.getUncompressedBytes().array()),
+            TSDataType.INT32,
+            new IntRleDecoder(),
+            new DeltaBinaryDecoder.LongDeltaDecoder());
+    TsBlock scanned = reader.getAllSatisfiedData();
+    Assert.assertTrue(scanned.getColumn(0) instanceof SegmentedColumn);
+
+    Column constant =
+        new RunLengthEncodedColumn(
+            new IntColumn(1, Optional.empty(), new int[] {1}), positionCount);
+    TsBlock transformInput = new TsBlock(scanned.getTimeColumn(), scanned.getColumn(0), constant);
+    Column transformed =
+        evaluateEncodedArithmetic(
+            new ArithmeticAdditionColumnTransformer(
+                returnType,
+                encodedIdentity(transformInput, 0),
+                encodedIdentity(transformInput, 1)));
+    Assert.assertTrue(transformed instanceof SegmentedColumn);
+    Assert.assertTrue(
+        ((SegmentedColumn) transformed).getSegment(0) instanceof RunLengthEncodedColumn);
+
+    Accumulator avg = createNumericAccumulator(TAggregationType.AVG);
+    avg.addInput(new Column[] {scanned.getTimeColumn(), transformed}, null);
+    ColumnBuilder avgResult = new DoubleColumnBuilder(null, 1);
+    avg.outputFinal(avgResult);
+    Assert.assertEquals(1040.0 / positionCount, avgResult.build().getDouble(0), 0.0001);
+
+    Accumulator sum = createNumericAccumulator(TAggregationType.SUM);
+    sum.addInput(new Column[] {scanned.getTimeColumn(), transformed}, null);
+    ColumnBuilder sumResult = new DoubleColumnBuilder(null, 1);
+    sum.outputFinal(sumResult);
+    Assert.assertEquals(1040, sumResult.build().getDouble(0), 0.0001);
+  }
+
+  private static Accumulator createNumericAccumulator(TAggregationType aggregationType) {
+    return AccumulatorFactory.createBuiltinAccumulator(
+        aggregationType,
+        Collections.singletonList(TSDataType.INT32),
+        Collections.emptyList(),
+        Collections.emptyMap(),
+        true);
   }
 
   @Test
