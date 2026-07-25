@@ -18,6 +18,12 @@
 
 原优化分支上的提交按项目原顺序重放，提交消息、作者和作者日期均保留。由于源码增加了 `iotdb/` 或 `tsfile/` 路径前缀，新仓库中的提交 SHA 会与原仓库不同。
 
+原提交与本仓库提交的逐项映射、Git tree 校验值见 [`HISTORY.md`](HISTORY.md)。本地可执行以下命令检查基线标签、目录边界、对象完整性和 whitespace：
+
+```bash
+./scripts/verify-history.sh
+```
+
 查看相对上游基线的完整修改：
 
 ```bash
