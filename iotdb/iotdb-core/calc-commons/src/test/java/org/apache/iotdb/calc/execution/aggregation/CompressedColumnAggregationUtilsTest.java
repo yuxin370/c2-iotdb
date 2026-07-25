@@ -37,6 +37,7 @@ import java.lang.reflect.Field;
 import java.util.Optional;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertSame;
 
 public class CompressedColumnAggregationUtilsTest {
 
@@ -156,6 +157,32 @@ public class CompressedColumnAggregationUtilsTest {
   }
 
   @Test
+  public void testMonotonicDeltaDictionaryUsesSelectedPackSummary() throws Exception {
+    byte[] packedResiduals = new byte[1];
+    BytesUtils.intToBytes(0, packedResiduals, 0, 2);
+    BytesUtils.intToBytes(1, packedResiduals, 2, 2);
+    BytesUtils.intToBytes(2, packedResiduals, 4, 2);
+    DeltaEncodedColumn delta =
+        DeltaEncodedColumn.createInt(TSDataType.INT32, 100, 4, 2, 3, packedResiduals);
+    int[] ids = new int[] {99, 0, 2, 99};
+    Column filtered = DictionaryColumn.create(2, delta, ids, 1);
+    assertSame(ids, ((DictionaryColumn) filtered).getRawIds());
+    assertEquals(1, ((DictionaryColumn) filtered).getRawIdsOffset());
+
+    NumericSummary first =
+        CompressedColumnAggregationUtils.summarizeSumAndCount(filtered, TSDataType.INT32);
+    assertEquals(2, first.getCount());
+    assertEquals(209, first.getSum(), 0);
+    assertEquals(0, getCachedPosition(delta));
+    Object cachedSummary = getCachedSelectedSumSummary(delta);
+    org.junit.Assert.assertNotNull(cachedSummary);
+
+    CompressedColumnAggregationUtils.summarizeSumAndCount(filtered, TSDataType.INT32);
+    org.junit.Assert.assertSame(cachedSummary, getCachedSelectedSumSummary(delta));
+    assertEquals(0, getCachedPosition(delta));
+  }
+
+  @Test
   public void testDeltaPackSumFixedPointAndRawBitsFallback() throws Exception {
     byte[] packedResiduals = new byte[1];
     BytesUtils.intToBytes(0, packedResiduals, 0, 2);
@@ -195,6 +222,12 @@ public class CompressedColumnAggregationUtilsTest {
 
   private static Object getCachedSumSummary(DeltaEncodedColumn column) throws Exception {
     Field field = DeltaEncodedColumn.class.getDeclaredField("cachedSumSummary");
+    field.setAccessible(true);
+    return field.get(column);
+  }
+
+  private static Object getCachedSelectedSumSummary(DeltaEncodedColumn column) throws Exception {
+    Field field = DeltaEncodedColumn.class.getDeclaredField("cachedSelectedSumSummary");
     field.setAccessible(true);
     return field.get(column);
   }

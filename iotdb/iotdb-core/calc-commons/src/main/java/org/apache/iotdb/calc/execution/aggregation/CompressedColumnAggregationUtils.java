@@ -276,7 +276,65 @@ public final class CompressedColumnAggregationUtils {
         return;
       }
     }
+    if (column instanceof DictionaryColumn
+        && summarizeMonotonicDeltaDictionary(
+            (DictionaryColumn) column, logicalOffset, positionCount, selection, summary)) {
+      return;
+    }
     forEachValue(column, logicalOffset, positionCount, selection, summary::addSumAndCount);
+  }
+
+  /**
+   * Summarizes dictionary views produced by filtering a Delta column. Filtered views retain
+   * strictly increasing source positions, so the underlying pack can consume those positions
+   * directly instead of reconstructing each selected absolute value.
+   */
+  private static boolean summarizeMonotonicDeltaDictionary(
+      DictionaryColumn column,
+      int logicalOffset,
+      int positionCount,
+      Selection selection,
+      NumericSummary summary) {
+    if (!(column.getDictionary() instanceof DeltaEncodedColumn)) {
+      return false;
+    }
+    int selectedCount = selection.countSelected(logicalOffset, positionCount);
+    if (selectedCount == positionCount && column.hasStrictlyIncreasingIds()) {
+      Optional<SumSummary> packSummary =
+          ((DeltaEncodedColumn) column.getDictionary())
+              .getSumSummary(column.getRawIds(), column.getRawIdsOffset(), positionCount);
+      if (!packSummary.isPresent()) {
+        return false;
+      }
+      summary.add(packSummary.get());
+      return true;
+    }
+    int[] dictionaryPositions = new int[selectedCount];
+    int[] selectedIndex = new int[1];
+    int[] previousDictionaryPosition = new int[] {-1};
+    boolean[] monotonic = new boolean[] {true};
+    selection.forEachSelected(
+        logicalOffset,
+        positionCount,
+        position -> {
+          int dictionaryPosition = column.getId(position - logicalOffset);
+          if (dictionaryPosition <= previousDictionaryPosition[0]) {
+            monotonic[0] = false;
+          }
+          previousDictionaryPosition[0] = dictionaryPosition;
+          dictionaryPositions[selectedIndex[0]++] = dictionaryPosition;
+        });
+    if (!monotonic[0]) {
+      return false;
+    }
+    Optional<SumSummary> packSummary =
+        ((DeltaEncodedColumn) column.getDictionary())
+            .getSumSummary(dictionaryPositions, selectedCount);
+    if (!packSummary.isPresent()) {
+      return false;
+    }
+    summary.add(packSummary.get());
+    return true;
   }
 
   private static void forEachDictionary(
@@ -286,6 +344,19 @@ public final class CompressedColumnAggregationUtils {
       Selection selection,
       ValueConsumer consumer) {
     Column dictionary = column.getDictionary();
+    if (selection.isAllSelected(logicalOffset, positionCount)
+        && positionCount == column.getPositionCount()
+        && column.hasStrictlyIncreasingIds()) {
+      int[] ids = column.getRawIds();
+      int idsOffset = column.getRawIdsOffset();
+      for (int position = 0; position < positionCount; position++) {
+        int id = ids[idsOffset + position];
+        if (!dictionary.isNull(id)) {
+          consumer.accept(dictionary, id, 1);
+        }
+      }
+      return;
+    }
     int[] counts = new int[dictionary.getPositionCount()];
     selection.forEachSelected(
         logicalOffset, positionCount, position -> counts[column.getId(position - logicalOffset)]++);
@@ -532,6 +603,25 @@ public final class CompressedColumnAggregationUtils {
         }
       }
       return count;
+    }
+
+    private boolean isAllSelected(int start, int length) {
+      if (length == 0) {
+        return true;
+      }
+      if (selectedPositions != null) {
+        return countSelected(start, length) == length;
+      }
+      if (bitMap == null) {
+        return true;
+      }
+      int end = Math.min(start + length, positionCount);
+      for (int position = start; position < end; position++) {
+        if (!bitMap.isMarked(position)) {
+          return false;
+        }
+      }
+      return end - start == length;
     }
 
     private void forEachSelected(int start, int length, IntConsumer consumer) {

@@ -48,6 +48,7 @@ import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 
+import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -308,6 +309,42 @@ public class AccumulatorTest {
     ColumnBuilder sumResult = new DoubleColumnBuilder(null, 1);
     sum.outputFinal(sumResult);
     Assert.assertEquals(209, sumResult.build().getDouble(0), 0);
+  }
+
+  @Test
+  public void avgAndSumReuseFilteredDeltaPackSummary() throws Exception {
+    byte[] packedResiduals = new byte[1];
+    BytesUtils.intToBytes(0, packedResiduals, 0, 2);
+    BytesUtils.intToBytes(1, packedResiduals, 2, 2);
+    BytesUtils.intToBytes(2, packedResiduals, 4, 2);
+    DeltaEncodedColumn delta =
+        DeltaEncodedColumn.createInt(TSDataType.INT32, 100, 4, 2, 3, packedResiduals);
+    int[] ids = new int[] {99, 0, 2, 99};
+    Column filtered = DictionaryColumn.create(2, delta, ids, 1);
+    Column time =
+        new TimeColumn(filtered.getPositionCount(), new long[filtered.getPositionCount()]);
+
+    Accumulator avg = createNumericAccumulator(TAggregationType.AVG);
+    avg.addInput(new Column[] {time, filtered}, null);
+    ColumnBuilder avgResult = new DoubleColumnBuilder(null, 1);
+    avg.outputFinal(avgResult);
+    Assert.assertEquals(104.5, avgResult.build().getDouble(0), 0);
+
+    Object avgSummary = getCachedSelectedSumSummary(delta);
+    Assert.assertNotNull(avgSummary);
+
+    Accumulator sum = createNumericAccumulator(TAggregationType.SUM);
+    sum.addInput(new Column[] {time, filtered}, null);
+    ColumnBuilder sumResult = new DoubleColumnBuilder(null, 1);
+    sum.outputFinal(sumResult);
+    Assert.assertEquals(209, sumResult.build().getDouble(0), 0);
+    Assert.assertSame(avgSummary, getCachedSelectedSumSummary(delta));
+  }
+
+  private static Object getCachedSelectedSumSummary(DeltaEncodedColumn column) throws Exception {
+    Field field = DeltaEncodedColumn.class.getDeclaredField("cachedSelectedSumSummary");
+    field.setAccessible(true);
+    return field.get(column);
   }
 
   private Accumulator createNumericAccumulator(TAggregationType aggregationType) {

@@ -42,6 +42,7 @@ import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.read.common.block.TsBlock;
 import org.apache.tsfile.read.common.block.TsBlockBuilder;
 import org.apache.tsfile.read.common.block.column.RunLengthEncodedColumn;
+import org.apache.tsfile.read.common.block.column.SegmentedColumnBuilder;
 import org.apache.tsfile.read.common.block.column.TimeColumnBuilder;
 import org.apache.tsfile.utils.Pair;
 import org.apache.tsfile.utils.RamUsageEstimator;
@@ -99,6 +100,9 @@ public class FilterAndProjectOperator implements ProcessOperator {
     this.projectOutputTransformerList = projectOutputTransformerList;
     this.hasNonMappableUDF = hasNonMappableUDF;
     this.filterTsBlockBuilder = new TsBlockBuilder(8, filterOutputDataTypes);
+    for (int i = 0; i < filterOutputDataTypes.size(); i++) {
+      this.filterTsBlockBuilder.enableSegmentedColumnBuilder(i);
+    }
     this.hasFilter = hasFilter;
   }
 
@@ -182,7 +186,8 @@ public class FilterAndProjectOperator implements ProcessOperator {
     final ColumnBuilder[] columnBuilders = filterTsBlockBuilder.getValueColumnBuilders();
     if (originTimeColumn instanceof RunLengthEncodedColumn) {
       int rowCount =
-          constructFilteredTsBlock(resultColumns, filterColumn, columnBuilders, positionCount);
+          constructFilteredTsBlockPreservingEncoding(
+              resultColumns, filterColumn, columnBuilders, positionCount);
       filterTsBlockBuilder.declarePositions(rowCount);
 
       return filterTsBlockBuilder.build(originTimeColumn.getRegion(0, rowCount));
@@ -190,7 +195,7 @@ public class FilterAndProjectOperator implements ProcessOperator {
     } else {
       final TimeColumnBuilder timeBuilder = filterTsBlockBuilder.getTimeColumnBuilder();
       int rowCount =
-          constructFilteredTsBlock(
+          constructFilteredTsBlockPreservingEncoding(
               resultColumns,
               timeBuilder,
               filterColumn,
@@ -200,6 +205,61 @@ public class FilterAndProjectOperator implements ProcessOperator {
 
       filterTsBlockBuilder.declarePositions(rowCount);
       return filterTsBlockBuilder.build();
+    }
+  }
+
+  static int constructFilteredTsBlockPreservingEncoding(
+      List<Column> resultColumns,
+      Column filterColumn,
+      ColumnBuilder[] columnBuilders,
+      int positionCount) {
+    SelectedPositions selection = collectSelectedPositions(filterColumn, positionCount);
+    appendSelectedPositions(resultColumns, columnBuilders, selection);
+    return selection.size;
+  }
+
+  private static int constructFilteredTsBlockPreservingEncoding(
+      List<Column> resultColumns,
+      TimeColumnBuilder timeBuilder,
+      Column filterColumn,
+      Column originTimeColumn,
+      ColumnBuilder[] columnBuilders,
+      int positionCount) {
+    SelectedPositions selection = collectSelectedPositions(filterColumn, positionCount);
+    for (int i = 0; i < selection.size; i++) {
+      timeBuilder.writeLong(originTimeColumn.getLong(selection.positions[i]));
+    }
+    appendSelectedPositions(resultColumns, columnBuilders, selection);
+    return selection.size;
+  }
+
+  private static SelectedPositions collectSelectedPositions(
+      Column filterColumn, int positionCount) {
+    int[] selectedPositions = new int[positionCount];
+    int selectedPositionCount = 0;
+    for (int position = 0; position < positionCount; position++) {
+      if (satisfy(filterColumn, position)) {
+        selectedPositions[selectedPositionCount++] = position;
+      }
+    }
+    return new SelectedPositions(selectedPositions, selectedPositionCount);
+  }
+
+  private static void appendSelectedPositions(
+      List<Column> resultColumns, ColumnBuilder[] columnBuilders, SelectedPositions selection) {
+    for (int i = 0, n = resultColumns.size(); i < n; i++) {
+      ((SegmentedColumnBuilder) columnBuilders[i])
+          .appendPositions(resultColumns.get(i), selection.positions, 0, selection.size);
+    }
+  }
+
+  private static final class SelectedPositions {
+    private final int[] positions;
+    private final int size;
+
+    private SelectedPositions(int[] positions, int size) {
+      this.positions = positions;
+      this.size = size;
     }
   }
 
