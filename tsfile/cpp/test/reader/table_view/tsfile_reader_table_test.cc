@@ -1,0 +1,1256 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * License); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License a
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+#include <gtest/gtest.h>
+
+#include <random>
+
+#include "common/record.h"
+#include "common/schema.h"
+#include "common/tablet.h"
+#include "file/tsfile_io_writer.h"
+#include "file/write_file.h"
+#include "reader/filter/tag_filter.h"
+#include "reader/table_result_set.h"
+#include "reader/tsfile_reader.h"
+#include "writer/chunk_writer.h"
+#include "writer/tsfile_table_writer.h"
+
+using namespace storage;
+using namespace common;
+
+class TsFileTableReaderTest : public ::testing::Test {
+   protected:
+    void SetUp() override {
+        libtsfile_init();
+        file_name_ = std::string("tsfile_writer_table_test_") +
+                     generate_random_string(10) + std::string(".tsfile");
+        remove(file_name_.c_str());
+        int flags = O_WRONLY | O_CREAT | O_TRUNC;
+#ifdef _WIN32
+        flags |= O_BINARY;
+#endif
+        mode_t mode = 0666;
+        write_file_.create(file_name_, flags, mode);
+    }
+    void TearDown() override {
+        remove(file_name_.c_str());
+        libtsfile_destroy();
+    }
+    std::string file_name_;
+    WriteFile write_file_;
+
+   public:
+    static std::string generate_random_string(int length) {
+        std::random_device rd;
+        std::mt19937 gen(rd());
+        std::uniform_int_distribution<> dis(0, 61);
+
+        const std::string chars =
+            "0123456789"
+            "abcdefghijklmnopqrstuvwxyz"
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+
+        std::string random_string;
+
+        for (int i = 0; i < length; ++i) {
+            random_string += chars[dis(gen)];
+        }
+
+        return random_string;
+    }
+
+    static TableSchema* gen_table_schema(int table_num) {
+        std::vector<MeasurementSchema*> measurement_schemas;
+        std::vector<ColumnCategory> column_categories;
+        int id_schema_num = 5;
+        int measurement_schema_num = 5;
+        for (int i = 0; i < id_schema_num; i++) {
+            measurement_schemas.emplace_back(new MeasurementSchema(
+                "id" + std::to_string(i), TSDataType::STRING, TSEncoding::PLAIN,
+                CompressionType::UNCOMPRESSED));
+            column_categories.emplace_back(ColumnCategory::TAG);
+        }
+        for (int i = 0; i < measurement_schema_num; i++) {
+            measurement_schemas.emplace_back(new MeasurementSchema(
+                "s" + std::to_string(i), TSDataType::INT64, TSEncoding::PLAIN,
+                CompressionType::UNCOMPRESSED));
+            column_categories.emplace_back(ColumnCategory::FIELD);
+        }
+        return new TableSchema("testTable" + std::to_string(table_num),
+                               measurement_schemas, column_categories);
+    }
+
+    static storage::Tablet gen_tablet(TableSchema* table_schema, int offset,
+                                      int device_num,
+                                      int num_timestamp_per_device = 10) {
+        storage::Tablet tablet(table_schema->get_table_name(),
+                               table_schema->get_measurement_names(),
+                               table_schema->get_data_types(),
+                               table_schema->get_column_categories(),
+                               device_num * num_timestamp_per_device);
+
+        char* literal = new char[std::strlen("device_id") + 1];
+        std::strcpy(literal, "device_id");
+        String literal_str(literal, std::strlen("device_id"));
+        for (int i = 0; i < device_num; i++) {
+            for (int l = 0; l < num_timestamp_per_device; l++) {
+                int row_index = i * num_timestamp_per_device + l;
+                tablet.add_timestamp(row_index, offset + l);
+                auto column_schemas = table_schema->get_measurement_schemas();
+                for (const auto& column_schema : column_schemas) {
+                    switch (column_schema->data_type_) {
+                        case TSDataType::INT64:
+                            tablet.add_value(row_index,
+                                             column_schema->measurement_name_,
+                                             static_cast<int64_t>(i));
+                            break;
+                        case TSDataType::STRING:
+                            tablet.add_value(row_index,
+                                             column_schema->measurement_name_,
+                                             literal_str);
+                            break;
+                        default:
+                            break;
+                    }
+                }
+            }
+        }
+        delete[] literal;
+        return tablet;
+    }
+
+    void test_table_model_query(uint32_t points_per_device = 10,
+                                uint32_t device_num = 1,
+                                int64_t end_time = 1000000000000) {
+        auto table_schema = gen_table_schema(0);
+        auto tsfile_table_writer_ =
+            std::make_shared<TsFileTableWriter>(&write_file_, table_schema);
+
+        auto tablet =
+            gen_tablet(table_schema, 0, device_num, points_per_device);
+        ASSERT_EQ(tsfile_table_writer_->write_table(tablet), common::E_OK);
+        ASSERT_EQ(tsfile_table_writer_->flush(), common::E_OK);
+        ASSERT_EQ(tsfile_table_writer_->close(), common::E_OK);
+        storage::TsFileReader reader;
+        int ret = reader.open(file_name_);
+        ASSERT_EQ(ret, common::E_OK);
+
+        ResultSet* tmp_result_set = nullptr;
+        Filter* tag_filter =
+            TagFilterBuilder(table_schema).eq("id0", "device_id");
+        ret = reader.query(table_schema->get_table_name(),
+                           table_schema->get_measurement_names(), 0, end_time,
+                           tmp_result_set, tag_filter);
+        auto* table_result_set = (TableResultSet*)tmp_result_set;
+        char* literal = new char[std::strlen("device_id") + 1];
+        std::strcpy(literal, "device_id");
+        String literal_str(literal, std::strlen("device_id"));
+        bool has_next = false;
+        int64_t row_num = 0;
+        while (IS_SUCC(table_result_set->next(has_next)) && has_next) {
+            auto column_schemas = table_schema->get_measurement_schemas();
+            for (const auto& column_schema : column_schemas) {
+                switch (column_schema->data_type_) {
+                    case TSDataType::INT64:
+                        ASSERT_EQ(table_result_set->get_value<int64_t>(
+                                      column_schema->measurement_name_),
+                                  (row_num / points_per_device) % device_num);
+                        break;
+                    case TSDataType::STRING:
+                        ASSERT_EQ(table_result_set
+                                      ->get_value<common::String*>(
+                                          column_schema->measurement_name_)
+                                      ->compare(literal_str),
+                                  0);
+                        break;
+                    default:
+                        break;
+                }
+            }
+            for (int i = 2; i <= 6; i++) {
+                ASSERT_EQ(
+                    table_result_set->get_value<common::String*>(i)->compare(
+                        literal_str),
+                    0);
+            }
+            for (int i = 7; i <= 11; i++) {
+                ASSERT_EQ(table_result_set->get_value<int64_t>(i),
+                          (row_num / points_per_device) % device_num);
+            }
+            ASSERT_EQ(table_result_set->get_value<int64_t>(1),
+                      row_num % points_per_device);
+            row_num++;
+        }
+        ASSERT_EQ(row_num, std::min<int64_t>(points_per_device * device_num,
+                                             end_time + 1));
+        reader.destroy_query_data_set(table_result_set);
+        delete[] literal;
+        ASSERT_EQ(reader.close(), common::E_OK);
+        delete table_schema;
+        delete tag_filter;
+    }
+};
+
+TEST_F(TsFileTableReaderTest, TableModelQuery) { test_table_model_query(); }
+
+// Regression: single_device_tsblock_reader used to initialise all_outside
+// to true, then bail out when the per-device chunk-list loop didn't
+// execute (e.g. time-only query where time_series_indexs is empty).  The
+// result was an empty resultset whenever a time filter was present, even
+// though there might be rows that satisfy it.  Verify that querying only
+// the time column with a tight filter still returns the matching rows.
+TEST_F(TsFileTableReaderTest, TimeOnlyQueryWithTimeFilterStillReturnsRows) {
+    auto table_schema = gen_table_schema(0);
+    auto tsfile_table_writer_ =
+        std::make_shared<TsFileTableWriter>(&write_file_, table_schema);
+    auto tablet = gen_tablet(table_schema, /*start_ts=*/0, /*device_num=*/1,
+                             /*per_device=*/10);
+    ASSERT_EQ(tsfile_table_writer_->write_table(tablet), common::E_OK);
+    ASSERT_EQ(tsfile_table_writer_->flush(), common::E_OK);
+    ASSERT_EQ(tsfile_table_writer_->close(), common::E_OK);
+
+    storage::TsFileReader reader;
+    ASSERT_EQ(reader.open(file_name_), common::E_OK);
+    ResultSet* tmp = nullptr;
+    // Query with an empty measurement list and a time window covering all
+    // 10 timestamps.  Under the bug this returned 0 rows.
+    std::vector<std::string> empty_cols;
+    ASSERT_EQ(reader.query(table_schema->get_table_name(), empty_cols,
+                           /*start_time=*/0, /*end_time=*/9, tmp),
+              common::E_OK);
+    auto* rs = (TableResultSet*)tmp;
+    int rows = 0;
+    bool hn = false;
+    while (IS_SUCC(rs->next(hn)) && hn) {
+        rows++;
+    }
+    EXPECT_EQ(rows, 10);
+    reader.destroy_query_data_set(rs);
+    ASSERT_EQ(reader.close(), common::E_OK);
+    delete table_schema;
+}
+
+TEST_F(TsFileTableReaderTest, TableModelQueryOneSmallPage) {
+    int prev_config = g_config_value_.page_writer_max_point_num_;
+    g_config_value_.page_writer_max_point_num_ = 5;
+    test_table_model_query(g_config_value_.page_writer_max_point_num_);
+    g_config_value_.page_writer_max_point_num_ = prev_config;
+}
+
+TEST_F(TsFileTableReaderTest, TableModelQueryOneLargePage) {
+    int prev_config = g_config_value_.page_writer_max_point_num_;
+    g_config_value_.page_writer_max_point_num_ = 10000;
+    test_table_model_query(g_config_value_.page_writer_max_point_num_);
+    g_config_value_.page_writer_max_point_num_ = prev_config;
+}
+
+TEST_F(TsFileTableReaderTest, TableModelQueryMemoryBasedSeal) {
+    uint32_t prev_point_num = g_config_value_.page_writer_max_point_num_;
+    uint32_t prev_mem_bytes = g_config_value_.page_writer_max_memory_bytes_;
+    g_config_value_.page_writer_max_point_num_ = 10000;
+    g_config_value_.page_writer_max_memory_bytes_ = 512;
+    test_table_model_query(50, 1);
+    g_config_value_.page_writer_max_point_num_ = prev_point_num;
+    g_config_value_.page_writer_max_memory_bytes_ = prev_mem_bytes;
+}
+
+TEST_F(TsFileTableReaderTest, TableModelQueryMultiLargePage) {
+    int prev_config = g_config_value_.page_writer_max_point_num_;
+    g_config_value_.page_writer_max_point_num_ = 10000;
+    test_table_model_query(1000000);
+    g_config_value_.page_writer_max_point_num_ = prev_config;
+}
+
+TEST_F(TsFileTableReaderTest, TableModelQueryMultiDevices) {
+    int prev_config = g_config_value_.page_writer_max_point_num_;
+    g_config_value_.page_writer_max_point_num_ = 10000;
+    test_table_model_query(g_config_value_.page_writer_max_point_num_, 10);
+    g_config_value_.page_writer_max_point_num_ = prev_config;
+}
+
+TEST_F(TsFileTableReaderTest, TableModelQueryWithTimeFilter) {
+    test_table_model_query(10, 1, 2);
+}
+
+TEST_F(TsFileTableReaderTest, TableModelResultMetadata) {
+    auto table_schema = gen_table_schema(0);
+    auto tsfile_table_writer_ =
+        std::make_shared<TsFileTableWriter>(&write_file_, table_schema);
+
+    auto tablet = gen_tablet(table_schema, 0, 1);
+    ASSERT_EQ(tsfile_table_writer_->write_table(tablet), common::E_OK);
+    ASSERT_EQ(tsfile_table_writer_->flush(), common::E_OK);
+    ASSERT_EQ(tsfile_table_writer_->close(), common::E_OK);
+    storage::TsFileReader reader;
+    int ret = reader.open(file_name_);
+    ASSERT_EQ(ret, common::E_OK);
+
+    ResultSet* tmp_result_set = nullptr;
+    ret = reader.query(table_schema->get_table_name(),
+                       table_schema->get_measurement_names(), 0, 1000000000000,
+                       tmp_result_set);
+    auto* table_result_set = (TableResultSet*)tmp_result_set;
+    auto result_set_metadata = table_result_set->get_metadata();
+    ASSERT_EQ(result_set_metadata->get_column_count(), 11);
+    ASSERT_EQ(result_set_metadata->get_column_name(1), "time");
+    ASSERT_EQ(result_set_metadata->get_column_type(1), INT64);
+    for (int i = 2; i <= 6; i++) {
+        ASSERT_EQ(result_set_metadata->get_column_name(i),
+                  "id" + std::to_string(i - 2));
+        ASSERT_EQ(result_set_metadata->get_column_type(i), TSDataType::STRING);
+    }
+    for (int i = 7; i <= 11; i++) {
+        ASSERT_EQ(result_set_metadata->get_column_name(i),
+                  "s" + std::to_string(i - 7));
+        ASSERT_EQ(result_set_metadata->get_column_type(i), TSDataType::INT64);
+    }
+    reader.destroy_query_data_set(table_result_set);
+    ASSERT_EQ(reader.close(), common::E_OK);
+    delete table_schema;
+}
+
+TEST_F(TsFileTableReaderTest, TableModelGetSchema) {
+    auto tmp_table_schema = gen_table_schema(0);
+    auto tsfile_table_writer_ =
+        std::make_shared<TsFileTableWriter>(&write_file_, tmp_table_schema);
+    auto tmp_tablet = gen_tablet(tmp_table_schema, 0, 1);
+    ASSERT_EQ(tsfile_table_writer_->write_table(tmp_tablet), common::E_OK);
+    for (int i = 1; i < 10; i++) {
+        auto table_schema = gen_table_schema(i);
+        auto tablet = gen_tablet(table_schema, 0, 1);
+        auto table_schema_ptr = std::shared_ptr<TableSchema>(table_schema);
+        tsfile_table_writer_->register_table(table_schema_ptr);
+        ASSERT_EQ(tsfile_table_writer_->write_table(tablet), common::E_OK);
+    }
+    ASSERT_EQ(tsfile_table_writer_->flush(), common::E_OK);
+    ASSERT_EQ(tsfile_table_writer_->close(), common::E_OK);
+    storage::TsFileReader reader;
+    int ret = reader.open(file_name_);
+    ASSERT_EQ(ret, common::E_OK);
+
+    auto table_schemas = reader.get_all_table_schemas();
+    std::sort(table_schemas.begin(), table_schemas.end(),
+              [](const std::shared_ptr<TableSchema>& a,
+                 const std::shared_ptr<TableSchema>& b) {
+                  return a->get_table_name() < b->get_table_name();
+              });  // The table_schema returned is not guaranteed to be sorted
+                   // by table_name
+    ASSERT_EQ(table_schemas.size(), 10);
+    for (int i = 0; i < 10; i++) {
+        ASSERT_EQ(table_schemas[i]->get_table_name(),
+                  "testtable" + std::to_string(i));
+        for (int j = 0; j < 5; j++) {
+            ASSERT_EQ(table_schemas[i]->get_data_types()[j],
+                      TSDataType::STRING);
+            ASSERT_EQ(table_schemas[i]->get_column_categories()[j],
+                      ColumnCategory::TAG);
+        }
+        for (int j = 5; j < 10; j++) {
+            ASSERT_EQ(table_schemas[i]->get_data_types()[j], TSDataType::INT64);
+            ASSERT_EQ(table_schemas[i]->get_column_categories()[j],
+                      ColumnCategory::FIELD);
+        }
+    }
+
+    auto table_schema = reader.get_table_schema("testtable0");
+    ASSERT_EQ(table_schema->get_table_name(), "testtable0");
+    for (int i = 0; i < 5; i++) {
+        ASSERT_EQ(table_schema->get_data_types()[i], TSDataType::STRING);
+        ASSERT_EQ(table_schema->get_column_categories()[i],
+                  ColumnCategory::TAG);
+    }
+    for (int i = 5; i < 10; i++) {
+        ASSERT_EQ(table_schema->get_data_types()[i], TSDataType::INT64);
+        ASSERT_EQ(table_schema->get_column_categories()[i],
+                  ColumnCategory::FIELD);
+    }
+
+    ASSERT_EQ(reader.close(), common::E_OK);
+    delete tmp_table_schema;
+}
+
+TEST_F(TsFileTableReaderTest, TableModelQueryWithMultiTabletsMultiFlush) {
+    auto tmp_table_schema = gen_table_schema(0);
+    auto tsfile_table_writer_ =
+        std::make_shared<TsFileTableWriter>(&write_file_, tmp_table_schema);
+    int max_rows = 100000;
+    int tablet_size = 10000;
+    int cur_row = 0;
+    for (; cur_row < max_rows;) {
+        if (cur_row + tablet_size > max_rows) {
+            tablet_size = max_rows - cur_row;
+        }
+        auto tablet = gen_tablet(tmp_table_schema, cur_row, 1, tablet_size);
+        ASSERT_EQ(tsfile_table_writer_->write_table(tablet), common::E_OK);
+        cur_row += tablet_size;
+    }
+    ASSERT_EQ(tsfile_table_writer_->flush(), common::E_OK);
+    ASSERT_EQ(tsfile_table_writer_->close(), common::E_OK);
+    common::init_config_value();
+    storage::TsFileReader reader;
+    int ret = reader.open(file_name_);
+    ASSERT_EQ(ret, common::E_OK);
+    storage::ResultSet* tmp_result_set = nullptr;
+    ret = reader.query("testtable0", tmp_table_schema->get_measurement_names(),
+                       0, 1000000000000, tmp_result_set);
+    auto* table_result_set = (storage::TableResultSet*)tmp_result_set;
+    bool has_next = false;
+    char* literal = new char[std::strlen("device_id") + 1];
+    std::strcpy(literal, "device_id");
+    String literal_str(literal, std::strlen("device_id"));
+    while (IS_SUCC(table_result_set->next(has_next)) && has_next) {
+        for (int i = 0; i < 1; i++) {
+            auto column_schemas = tmp_table_schema->get_measurement_schemas();
+            for (size_t j = 0; j < column_schemas.size(); j++) {
+                switch (column_schemas[j]->data_type_) {
+                    case TSDataType::INT64:
+                        ASSERT_EQ(table_result_set->get_value<int64_t>(j + 2),
+                                  i);
+                        break;
+                    case TSDataType::STRING:
+                        ASSERT_EQ(
+                            table_result_set->get_value<common::String*>(j + 2)
+                                ->compare(literal_str),
+                            0);
+                        break;
+                    default:
+                        break;
+                }
+            }
+        }
+    }
+    reader.destroy_query_data_set(table_result_set);
+    delete[] literal;
+    delete tmp_table_schema;
+}
+
+TEST_F(TsFileTableReaderTest, ReadNonExistColumn) {
+    std::vector<MeasurementSchema*> measurement_schemas;
+    std::vector<ColumnCategory> column_categories;
+    measurement_schemas.resize(2);
+    measurement_schemas[0] = new MeasurementSchema("device", STRING);
+    measurement_schemas[1] = new MeasurementSchema("value", DOUBLE);
+    column_categories.emplace_back(ColumnCategory::TAG);
+    column_categories.emplace_back(ColumnCategory::FIELD);
+    TableSchema* table_schema =
+        new TableSchema("test_table", measurement_schemas, column_categories);
+    auto tsfile_table_writer =
+        std::make_shared<TsFileTableWriter>(&write_file_, table_schema);
+    Tablet tablet = Tablet(table_schema->get_measurement_names(),
+                           table_schema->get_data_types());
+    tablet.set_table_name("test_table");
+    for (int i = 0; i < 100; i++) {
+        tablet.add_timestamp(i, static_cast<int64_t>(i));
+        tablet.add_value(i, "device",
+                         std::string("device" + std::to_string(i)).c_str());
+        tablet.add_value(i, "value", i * 1.1);
+    }
+    tsfile_table_writer->write_table(tablet);
+    tsfile_table_writer->flush();
+    tsfile_table_writer->close();
+
+    TsFileReader reader = TsFileReader();
+    reader.open(write_file_.get_file_path());
+    ResultSet* ret = nullptr;
+    std::vector<std::string> column_names = {"non-exist-column"};
+    int ret_value = reader.query("test_table", column_names, 0, 50, ret);
+    ASSERT_NE(common::E_OK, ret_value);
+    ASSERT_EQ(ret, nullptr);
+    reader.close();
+    delete table_schema;
+}
+
+TEST_F(TsFileTableReaderTest, TestDecoder) {
+    std::vector<ColumnSchema> column_schema;
+    column_schema.emplace_back("value1", TSDataType::INT32);
+    auto* schema = new TableSchema("test_table", column_schema);
+    auto tsfile_table_writer_ =
+        std::make_shared<TsFileTableWriter>(&write_file_, schema);
+    std::vector<std::string> columns = {"value1"};
+    std::vector<TSDataType> datatypes = {TSDataType::INT32};
+    storage::Tablet tablet("test_table", &columns, &datatypes, 5000);
+    std::random_device rd;
+    std::mt19937 gen(rd());
+    std::uniform_int_distribution<> dis(1, 200);
+    int64_t timestamp = 0;
+    for (int i = 0; i < 5000; i++) {
+        // Time will bigger than value after encoding and compression.
+        timestamp += dis(gen);
+        tablet.add_timestamp(i, timestamp);
+        tablet.add_value(i, 0, (int32_t)i);
+    }
+    int ret_ = tsfile_table_writer_->write_table(tablet);
+    ASSERT_EQ(ret_, common::E_OK);
+    ret_ = tsfile_table_writer_->flush();
+    ASSERT_EQ(ret_, common::E_OK);
+    ret_ = tsfile_table_writer_->close();
+    ASSERT_EQ(ret_, common::E_OK);
+    TsFileReader reader = TsFileReader();
+    reader.open(write_file_.get_file_path());
+    ResultSet* ret = nullptr;
+    int ret_value =
+        reader.query("test_table", columns, INT64_MIN, INT64_MAX, ret);
+    ASSERT_EQ(ret_value, E_OK);
+    auto* table_result_set = (storage::TableResultSet*)ret;
+    bool has_next = false;
+    int cur_lin = 0;
+    int64_t prev_time = 0;
+    while (IS_SUCC(table_result_set->next(has_next)) && has_next) {
+        auto t = table_result_set->get_value<int64_t>(1);
+        ASSERT_TRUE(t - prev_time <= 200);
+        prev_time = t;
+        auto value = table_result_set->get_value<int32_t>(2);
+        ASSERT_EQ(value, cur_lin);
+        cur_lin++;
+    }
+    ASSERT_EQ(cur_lin, 5000);
+    delete schema;
+    reader.destroy_query_data_set(table_result_set);
+    reader.close();
+}
+
+void test_null_table(WriteFile* write_file, int max_rows,
+                     std::function<void(Tablet*, int)> insert_data_into_tablet,
+                     std::function<void(TableResultSet*, int)> check) {
+    std::string table_name = "t1";
+    auto* schema = new storage::TableSchema(
+        table_name,
+        {
+            common::ColumnSchema("id1", common::TSDataType::STRING,
+                                 common::CompressionType::UNCOMPRESSED,
+                                 common::TSEncoding::PLAIN,
+                                 common::ColumnCategory::TAG),
+            common::ColumnSchema("id2", common::TSDataType::STRING,
+                                 common::CompressionType::UNCOMPRESSED,
+                                 common::TSEncoding::PLAIN,
+                                 common::ColumnCategory::TAG),
+            common::ColumnSchema("s1", common::TSDataType::INT64,
+                                 common::CompressionType::UNCOMPRESSED,
+                                 common::TSEncoding::PLAIN,
+                                 common::ColumnCategory::FIELD),
+            common::ColumnSchema("s2", common::TSDataType::INT32,
+                                 common::CompressionType::UNCOMPRESSED,
+                                 common::TSEncoding::PLAIN,
+                                 common::ColumnCategory::FIELD),
+            common::ColumnSchema("s3", common::TSDataType::FLOAT,
+                                 common::CompressionType::UNCOMPRESSED,
+                                 common::TSEncoding::PLAIN,
+                                 common::ColumnCategory::FIELD),
+            common::ColumnSchema("s4", common::TSDataType::DOUBLE,
+                                 common::CompressionType::UNCOMPRESSED,
+                                 common::TSEncoding::PLAIN,
+                                 common::ColumnCategory::FIELD),
+            common::ColumnSchema("s5", common::TSDataType::STRING,
+                                 common::CompressionType::UNCOMPRESSED,
+                                 common::TSEncoding::PLAIN,
+                                 common::ColumnCategory::FIELD),
+        });
+    uint64_t memory_threshold = 128 * 1024 * 1024;
+    auto* writer =
+        new storage::TsFileTableWriter(write_file, schema, memory_threshold);
+    storage::Tablet tablet(
+        {
+            "id1",
+            "id2",
+            "s1",
+            "s2",
+            "s3",
+            "s4",
+            "s5",
+        },
+        {
+            common::TSDataType::STRING,
+            common::TSDataType::STRING,
+            common::TSDataType::INT64,
+            common::TSDataType::INT32,
+            common::TSDataType::FLOAT,
+            common::TSDataType::DOUBLE,
+            common::TSDataType::STRING,
+        },
+        max_rows);
+    insert_data_into_tablet(&tablet, max_rows);
+    writer->write_table(tablet);
+    writer->flush();
+    writer->close();
+    delete writer;
+    delete schema;
+    storage::TsFileReader reader;
+    reader.open(write_file->get_file_path());
+    std::vector<std::string> columns;
+    std::int64_t start_time = INT64_MIN;
+    std::int64_t end_time = INT64_MAX;
+    storage::ResultSet* temp_ret = nullptr;
+    reader.query(table_name, {"id1", "id2", "s1", "s2", "s3", "s4", "s5"},
+                 start_time, end_time, temp_ret);
+    auto ret = dynamic_cast<storage::TableResultSet*>(temp_ret);
+    std::cout << std::endl;
+    check(ret, max_rows);
+    ret->close();
+    reader.destroy_query_data_set(ret);
+    reader.close();
+}
+
+TEST_F(TsFileTableReaderTest, TestNullInTable) {
+    // 1. In some rows, all FIELD columns are empty.
+    test_null_table(
+        &write_file_, 10,
+        [](Tablet* tablet, int max_rows) {
+            for (int row = 0; row < max_rows; row++) {
+                int64_t timestamp = row;
+                tablet->add_timestamp(row, timestamp);
+                tablet->add_value(row, "id1", "id1");
+                tablet->add_value(row, "id2", "id2");
+                if (row % 2 == 0) {
+                    tablet->add_value(row, "s1", static_cast<int64_t>(row));
+                    tablet->add_value(row, "s2", 1);
+                    tablet->add_value(row, "s3", 1.1f);
+                    tablet->add_value(row, "s4", 1.2);
+                    tablet->add_value(row, "s5", "test");
+                }
+            }
+        },
+        [](TableResultSet* result, int max_rows) {
+            bool has_next = false;
+            int line = 0;
+            while ((result->next(has_next)) == common::E_OK && has_next) {
+                line++;
+                if (result->get_value<int64_t>(1) % 2 != 0) {
+                    ASSERT_TRUE(result->is_null("s1"));
+                    ASSERT_TRUE(result->is_null("s2"));
+                    ASSERT_TRUE(result->is_null("s3"));
+                    ASSERT_TRUE(result->is_null("s4"));
+                    ASSERT_TRUE(result->is_null("s5"));
+                }
+                ASSERT_FALSE(result->is_null("id1"));
+                ASSERT_FALSE(result->is_null("id2"));
+            }
+            ASSERT_EQ(line, max_rows);
+        });
+}
+
+TEST_F(TsFileTableReaderTest, TestNullInTable2) {
+    // 2. In some rows, the TAG column is entirely empty,
+    // and in some rows, all FIELD columns are empty.
+    test_null_table(
+        &write_file_, 10,
+        [](Tablet* tablet, int max_rows) {
+            for (int row = 0; row < max_rows; row++) {
+                int64_t timestamp = row;
+                tablet->add_timestamp(row, timestamp);
+                if (row % 2 == 0) {
+                    tablet->add_value(row, "id1", "id1");
+                    tablet->add_value(row, "id2", "id2");
+                } else {
+                    tablet->add_value(row, "s1", static_cast<int64_t>(row));
+                    tablet->add_value(row, "s2", 1);
+                    tablet->add_value(row, "s3", 1.1f);
+                    tablet->add_value(row, "s4", 1.2);
+                    tablet->add_value(row, "s5", "test");
+                }
+            }
+        },
+        [](TableResultSet* result, int max_rows) {
+            bool has_next = false;
+            int line = 0;
+            while ((result->next(has_next)) == common::E_OK && has_next) {
+                line++;
+                bool even = result->get_value<int64_t>(1) % 2 == 0;
+                ASSERT_EQ(result->is_null("s1"), even);
+                ASSERT_EQ(result->is_null("s2"), even);
+                ASSERT_EQ(result->is_null("s3"), even);
+                ASSERT_EQ(result->is_null("s4"), even);
+                ASSERT_EQ(result->is_null("s5"), even);
+                ASSERT_EQ(result->is_null("id1"), !even);
+                ASSERT_EQ(result->is_null("id2"), !even);
+            }
+            ASSERT_EQ(line, max_rows);
+        });
+}
+
+TEST_F(TsFileTableReaderTest, TestNullInTable3) {
+    // 3. In some rows, the TAG and Field columns are entirely empty,
+    test_null_table(
+        &write_file_, 10,
+        [](Tablet* tablet, int max_rows) {
+            for (int row = 0; row < max_rows; row++) {
+                int64_t timestamp = row;
+                tablet->add_timestamp(row, timestamp);
+                if (row % 2 == 0) {
+                    tablet->add_value(row, "id1", "id1");
+                    tablet->add_value(row, "id2", "id2");
+                    tablet->add_value(row, "s1", static_cast<int64_t>(row));
+                    tablet->add_value(row, "s2", 1);
+                    tablet->add_value(row, "s3", 1.1f);
+                    tablet->add_value(row, "s4", 1.2);
+                    tablet->add_value(row, "s5", "test");
+                }
+            }
+        },
+        [](TableResultSet* result, int max_rows) {
+            bool has_next = false;
+            int line = 0;
+            while ((result->next(has_next)) == common::E_OK && has_next) {
+                line++;
+                bool odd = result->get_value<int64_t>(1) % 2 != 0;
+                ASSERT_EQ(result->is_null("s1"), odd);
+                ASSERT_EQ(result->is_null("s2"), odd);
+                ASSERT_EQ(result->is_null("s3"), odd);
+                ASSERT_EQ(result->is_null("s4"), odd);
+                ASSERT_EQ(result->is_null("s5"), odd);
+                ASSERT_EQ(result->is_null("id1"), odd);
+                ASSERT_EQ(result->is_null("id2"), odd);
+            }
+            ASSERT_EQ(line, max_rows);
+        });
+}
+
+TEST_F(TsFileTableReaderTest, TestNullInTable4) {
+    // 3. In some rows, the TAG and Field columns are entirely empty,
+    test_null_table(
+        &write_file_, 1000000,
+        [](Tablet* tablet, int max_rows) {
+            for (int row = 0; row < max_rows; row++) {
+                int64_t timestamp = row;
+                tablet->add_timestamp(row, timestamp);
+                tablet->add_value(row, "id1", "id1");
+                tablet->add_value(row, "id2", "id2");
+                if (row < 10) {
+                    tablet->add_value(row, "s1", static_cast<int64_t>(row));
+                    tablet->add_value(row, "s2", 1);
+                    tablet->add_value(row, "s3", 1.1f);
+                    tablet->add_value(row, "s4", 1.2);
+                    tablet->add_value(row, "s5", "test");
+                }
+            }
+        },
+        [](TableResultSet* result, int max_rows) {
+            bool has_next = false;
+            int line = 0;
+            while ((result->next(has_next)) == common::E_OK && has_next) {
+                line++;
+                bool available = result->get_value<int64_t>(1) < 10;
+                ASSERT_EQ(!result->is_null("s1"), available);
+                ASSERT_EQ(!result->is_null("s2"), available);
+                ASSERT_EQ(!result->is_null("s3"), available);
+                ASSERT_EQ(!result->is_null("s4"), available);
+                ASSERT_EQ(!result->is_null("s5"), available);
+            }
+            ASSERT_EQ(line, max_rows);
+        });
+}
+
+TEST_F(TsFileTableReaderTest, TestTimeColumnReader) {
+    std::vector<common::ColumnSchema> column_schemas;
+    column_schemas.emplace_back("s0", TSDataType::INT64,
+                                CompressionType::UNCOMPRESSED,
+                                TSEncoding::PLAIN, ColumnCategory::FIELD);
+    column_schemas.emplace_back("S1", TSDataType::DOUBLE,
+                                CompressionType::UNCOMPRESSED,
+                                TSEncoding::PLAIN, ColumnCategory::FIELD);
+    // No need to manually insert data into the time column.
+    column_schemas.emplace_back("TIME_D", TSDataType::TIMESTAMP,
+                                CompressionType::UNCOMPRESSED,
+                                TSEncoding::PLAIN, ColumnCategory::TIME);
+
+    TableSchema table_schema("testTableTime", column_schemas);
+    auto tsfile_table_writer_ =
+        std::make_shared<TsFileTableWriter>(&write_file_, &table_schema);
+
+    const int num_rows = 20;
+    const int64_t base_time = 1000;
+    storage::Tablet tablet(table_schema.get_table_name(), {"s0", "s1"},
+                           {TSDataType::INT64, TSDataType::DOUBLE},
+                           {ColumnCategory::FIELD, ColumnCategory::FIELD},
+                           num_rows);
+
+    for (int i = 0; i < num_rows; i++) {
+        int64_t t = base_time + i;
+        tablet.add_timestamp(i, t);
+        tablet.add_value(i, 0, static_cast<int64_t>(i * 10));
+        tablet.add_value(i, 1, static_cast<double>(i * 1.5));
+    }
+
+    ASSERT_EQ(tsfile_table_writer_->write_table(tablet), common::E_OK);
+    ASSERT_EQ(tsfile_table_writer_->flush(), common::E_OK);
+    ASSERT_EQ(tsfile_table_writer_->close(), common::E_OK);
+
+    storage::TsFileReader reader;
+    int ret = reader.open(file_name_);
+    ASSERT_EQ(ret, common::E_OK);
+
+    ResultSet* tmp_result_set = nullptr;
+    ret = reader.query(table_schema.get_table_name(), {"s0", "s1", "TIME_D"}, 0,
+                       1000000000000, tmp_result_set);
+    ASSERT_EQ(ret, common::E_OK);
+    ASSERT_NE(tmp_result_set, nullptr);
+
+    auto* table_result_set = dynamic_cast<TableResultSet*>(tmp_result_set);
+    ASSERT_NE(table_result_set, nullptr);
+
+    auto result_set_metadata = table_result_set->get_metadata();
+    ASSERT_EQ(result_set_metadata->get_column_count(),
+              4);  // time + s0 + s1 + TIME_D
+    ASSERT_EQ(result_set_metadata->get_column_name(1), "time");
+    ASSERT_EQ(result_set_metadata->get_column_type(1), TSDataType::INT64);
+    ASSERT_EQ(result_set_metadata->get_column_name(2), "s0");
+    ASSERT_EQ(result_set_metadata->get_column_type(2), TSDataType::INT64);
+    ASSERT_EQ(result_set_metadata->get_column_name(3), "s1");
+    ASSERT_EQ(result_set_metadata->get_column_type(3), TSDataType::DOUBLE);
+    ASSERT_EQ(result_set_metadata->get_column_name(4), "time_d");
+    ASSERT_EQ(result_set_metadata->get_column_type(4), TSDataType::TIMESTAMP);
+
+    bool has_next = false;
+    int row_count = 0;
+    while (IS_SUCC(table_result_set->next(has_next)) && has_next) {
+        int64_t row_time = base_time + row_count;
+        // Column 1 is built-in time
+        ASSERT_EQ(table_result_set->get_value<int64_t>(1), row_time);
+        // s0, s1
+        ASSERT_EQ(table_result_set->get_value<int64_t>(2), row_count * 10);
+        ASSERT_DOUBLE_EQ(table_result_set->get_value<double>(3),
+                         static_cast<double>(row_count * 1.5));
+        // time_d
+        ASSERT_EQ(table_result_set->get_value<int64_t>("TIME_D"), row_time);
+        ASSERT_EQ(table_result_set->get_value<int64_t>(4), row_time);
+        row_count++;
+    }
+    ASSERT_EQ(row_count, num_rows);
+
+    reader.destroy_query_data_set(table_result_set);
+    ASSERT_EQ(reader.close(), common::E_OK);
+}
+
+// Regression test: AlignedChunkReader NULL branch overflow drops rows.
+// When a TsBlock is full (block_size=1024) and the next row to decode is a
+// NULL value in aligned data, the old code consumed the timestamp before
+// checking add_row(), silently losing that row on E_OVERFLOW.
+TEST_F(TsFileTableReaderTest, AlignedNullAtBlockBoundaryNoRowLoss) {
+    // block_size in RETURN_ROW mode is 1024.
+    const int32_t block_size = 1024;
+    // Write enough rows so that overflow happens multiple times,
+    // and place NULLs exactly at every block boundary.
+    const int32_t total_rows = block_size * 4;  // 4096 rows
+
+    std::string table_name = "null_boundary";
+    auto* schema = new storage::TableSchema(
+        table_name,
+        {
+            common::ColumnSchema("tag1", common::TSDataType::STRING,
+                                 common::ColumnCategory::TAG),
+            // s_nullable: NULL at every block_size boundary
+            common::ColumnSchema("s_nullable", common::TSDataType::INT64,
+                                 common::ColumnCategory::FIELD),
+            // s_full: always has a value (control group)
+            common::ColumnSchema("s_full", common::TSDataType::INT64,
+                                 common::ColumnCategory::FIELD),
+        });
+
+    auto* writer =
+        new storage::TsFileTableWriter(&write_file_, schema, 128 * 1024 * 1024);
+
+    storage::Tablet tablet(
+        {"tag1", "s_nullable", "s_full"},
+        {common::TSDataType::STRING, common::TSDataType::INT64,
+         common::TSDataType::INT64},
+        total_rows);
+
+    for (int32_t i = 0; i < total_rows; i++) {
+        tablet.add_timestamp(i, static_cast<int64_t>(i));
+        tablet.add_value(i, "tag1", "device0");
+        tablet.add_value(i, "s_full", static_cast<int64_t>(i));
+        // Make row at every block_size boundary NULL for s_nullable.
+        // These are exactly the rows that trigger E_OVERFLOW in the decoder.
+        if (i % block_size != 0) {
+            tablet.add_value(i, "s_nullable", static_cast<int64_t>(i));
+        }
+        // else: s_nullable is NULL at i=0, 1024, 2048, 3072
+    }
+
+    ASSERT_EQ(writer->write_table(tablet), common::E_OK);
+    ASSERT_EQ(writer->flush(), common::E_OK);
+    ASSERT_EQ(writer->close(), common::E_OK);
+    delete writer;
+    delete schema;
+
+    storage::TsFileReader reader;
+    ASSERT_EQ(reader.open(file_name_), common::E_OK);
+
+    // Helper: query a single column and count rows.
+    auto count_rows = [&](const std::string& col) -> int64_t {
+        storage::ResultSet* rs = nullptr;
+        int ret = reader.query(table_name, {col}, 0, INT64_MAX, rs);
+        EXPECT_EQ(ret, common::E_OK);
+        if (rs == nullptr) return -1;
+        auto* trs = dynamic_cast<storage::TableResultSet*>(rs);
+        bool hn = false;
+        int64_t cnt = 0;
+        while (trs->next(hn) == common::E_OK && hn) {
+            cnt++;
+        }
+        reader.destroy_query_data_set(rs);
+        return cnt;
+    };
+
+    int64_t full_rows = count_rows("s_full");
+    int64_t nullable_rows = count_rows("s_nullable");
+
+    // Both columns must return the same number of rows.
+    // Before the fix, s_nullable would lose one row per overflow at a NULL
+    // boundary, yielding fewer rows than s_full.
+    ASSERT_EQ(full_rows, total_rows);
+    ASSERT_EQ(nullable_rows, total_rows);
+
+    ASSERT_EQ(reader.close(), common::E_OK);
+}
+
+TEST_F(TsFileTableReaderTest, GetTimeseriesMetadataTableModel) {
+    std::vector<MeasurementSchema*> schemas;
+    std::vector<ColumnCategory> categories;
+    schemas.emplace_back(new MeasurementSchema("device", TSDataType::STRING,
+                                               TSEncoding::PLAIN,
+                                               CompressionType::UNCOMPRESSED));
+    categories.emplace_back(ColumnCategory::TAG);
+    schemas.emplace_back(new MeasurementSchema("value", TSDataType::INT64,
+                                               TSEncoding::PLAIN,
+                                               CompressionType::UNCOMPRESSED));
+    categories.emplace_back(ColumnCategory::FIELD);
+    auto* table_schema = new TableSchema("meta_table", schemas, categories);
+    auto writer =
+        std::make_shared<TsFileTableWriter>(&write_file_, table_schema);
+
+    int num_devices = 3;
+    int points = 10;
+    int total_rows = num_devices * points;
+    storage::Tablet tablet(table_schema->get_table_name(),
+                           table_schema->get_measurement_names(),
+                           table_schema->get_data_types(),
+                           table_schema->get_column_categories(), total_rows);
+    for (int d = 0; d < num_devices; d++) {
+        std::string dev = "dev" + std::to_string(d);
+        for (int t = 0; t < points; t++) {
+            int row = d * points + t;
+            tablet.add_timestamp(row, static_cast<int64_t>(t));
+            tablet.add_value(row, "device", dev.c_str());
+            tablet.add_value(row, "value", static_cast<int64_t>(d * 100 + t));
+        }
+    }
+    ASSERT_EQ(writer->write_table(tablet), common::E_OK);
+    ASSERT_EQ(writer->flush(), common::E_OK);
+    ASSERT_EQ(writer->close(), common::E_OK);
+
+    storage::TsFileReader reader;
+    ASSERT_EQ(reader.open(file_name_), common::E_OK);
+
+    auto meta_map = reader.get_timeseries_metadata();
+    ASSERT_EQ(meta_map.size(), static_cast<size_t>(num_devices));
+
+    for (auto& entry : meta_map) {
+        auto& ts_list = entry.second;
+        ASSERT_FALSE(ts_list.empty());
+        for (auto& ts_idx : ts_list) {
+            ASSERT_NE(ts_idx->get_statistic(), nullptr);
+            ASSERT_EQ(ts_idx->get_statistic()->count_, points);
+        }
+    }
+
+    ASSERT_EQ(reader.close(), common::E_OK);
+    delete table_schema;
+}
+
+TEST_F(TsFileTableReaderTest, GetTimeseriesMetadataMultiTable) {
+    std::vector<MeasurementSchema*> schemas0;
+    std::vector<ColumnCategory> cats0;
+    schemas0.emplace_back(new MeasurementSchema("tag", TSDataType::STRING,
+                                                TSEncoding::PLAIN,
+                                                CompressionType::UNCOMPRESSED));
+    cats0.emplace_back(ColumnCategory::TAG);
+    schemas0.emplace_back(new MeasurementSchema("v0", TSDataType::INT64,
+                                                TSEncoding::PLAIN,
+                                                CompressionType::UNCOMPRESSED));
+    cats0.emplace_back(ColumnCategory::FIELD);
+    auto* schema0 = new TableSchema("table_a", schemas0, cats0);
+    auto writer = std::make_shared<TsFileTableWriter>(&write_file_, schema0);
+
+    storage::Tablet tablet0(
+        schema0->get_table_name(), schema0->get_measurement_names(),
+        schema0->get_data_types(), schema0->get_column_categories(), 10);
+    for (int d = 0; d < 2; d++) {
+        std::string dev = "a_dev" + std::to_string(d);
+        for (int t = 0; t < 5; t++) {
+            int row = d * 5 + t;
+            tablet0.add_timestamp(row, static_cast<int64_t>(t));
+            tablet0.add_value(row, "tag", dev.c_str());
+            tablet0.add_value(row, "v0", static_cast<int64_t>(t));
+        }
+    }
+    ASSERT_EQ(writer->write_table(tablet0), common::E_OK);
+
+    std::vector<MeasurementSchema*> schemas1;
+    std::vector<ColumnCategory> cats1;
+    schemas1.emplace_back(new MeasurementSchema("tag", TSDataType::STRING,
+                                                TSEncoding::PLAIN,
+                                                CompressionType::UNCOMPRESSED));
+    cats1.emplace_back(ColumnCategory::TAG);
+    schemas1.emplace_back(new MeasurementSchema("v1", TSDataType::INT64,
+                                                TSEncoding::PLAIN,
+                                                CompressionType::UNCOMPRESSED));
+    cats1.emplace_back(ColumnCategory::FIELD);
+    auto* schema1 = new TableSchema("table_b", schemas1, cats1);
+    auto schema1_ptr = std::shared_ptr<TableSchema>(schema1);
+    writer->register_table(schema1_ptr);
+
+    storage::Tablet tablet1(
+        schema1->get_table_name(), schema1->get_measurement_names(),
+        schema1->get_data_types(), schema1->get_column_categories(), 24);
+    for (int d = 0; d < 3; d++) {
+        std::string dev = "b_dev" + std::to_string(d);
+        for (int t = 0; t < 8; t++) {
+            int row = d * 8 + t;
+            tablet1.add_timestamp(row, static_cast<int64_t>(t));
+            tablet1.add_value(row, "tag", dev.c_str());
+            tablet1.add_value(row, "v1", static_cast<int64_t>(t));
+        }
+    }
+    ASSERT_EQ(writer->write_table(tablet1), common::E_OK);
+
+    ASSERT_EQ(writer->flush(), common::E_OK);
+    ASSERT_EQ(writer->close(), common::E_OK);
+
+    storage::TsFileReader reader;
+    ASSERT_EQ(reader.open(file_name_), common::E_OK);
+
+    auto meta_map = reader.get_timeseries_metadata();
+    ASSERT_EQ(meta_map.size(), 5u);
+
+    int table_a_count = 0;
+    int table_b_count = 0;
+    for (auto& entry : meta_map) {
+        auto table_name = entry.first->get_table_name();
+        if (table_name == "table_a") {
+            table_a_count++;
+            for (auto& ts : entry.second) {
+                ASSERT_EQ(ts->get_statistic()->count_, 5);
+            }
+        } else if (table_name == "table_b") {
+            table_b_count++;
+            for (auto& ts : entry.second) {
+                ASSERT_EQ(ts->get_statistic()->count_, 8);
+            }
+        }
+    }
+    ASSERT_EQ(table_a_count, 2);
+    ASSERT_EQ(table_b_count, 3);
+
+    ASSERT_EQ(reader.close(), common::E_OK);
+    delete schema0;
+}
+
+TEST_F(TsFileTableReaderTest, DirectLookupSingleTagColumn) {
+    std::vector<MeasurementSchema*> schemas;
+    std::vector<ColumnCategory> categories;
+    schemas.emplace_back(new MeasurementSchema("tag", TSDataType::STRING,
+                                               TSEncoding::PLAIN,
+                                               CompressionType::UNCOMPRESSED));
+    categories.emplace_back(ColumnCategory::TAG);
+    schemas.emplace_back(new MeasurementSchema("val", TSDataType::INT64,
+                                               TSEncoding::PLAIN,
+                                               CompressionType::UNCOMPRESSED));
+    categories.emplace_back(ColumnCategory::FIELD);
+    auto* table_schema =
+        new TableSchema("single_tag_table", schemas, categories);
+    auto writer =
+        std::make_shared<TsFileTableWriter>(&write_file_, table_schema);
+
+    int num_devices = 5;
+    int points = 10;
+    storage::Tablet tablet(
+        table_schema->get_table_name(), table_schema->get_measurement_names(),
+        table_schema->get_data_types(), table_schema->get_column_categories(),
+        num_devices * points);
+    for (int d = 0; d < num_devices; d++) {
+        std::string dev_name = "dev" + std::to_string(d);
+        for (int t = 0; t < points; t++) {
+            int row = d * points + t;
+            tablet.add_timestamp(row, static_cast<int64_t>(t));
+            tablet.add_value(row, "tag", dev_name.c_str());
+            tablet.add_value(row, "val", static_cast<int64_t>(d * 100 + t));
+        }
+    }
+    ASSERT_EQ(writer->write_table(tablet), common::E_OK);
+    ASSERT_EQ(writer->flush(), common::E_OK);
+    ASSERT_EQ(writer->close(), common::E_OK);
+
+    storage::TsFileReader reader;
+    ASSERT_EQ(reader.open(file_name_), common::E_OK);
+
+    ResultSet* tmp_result_set = nullptr;
+    Filter* tag_filter = TagFilterBuilder(table_schema).eq("tag", "dev2");
+    std::vector<std::string> cols = {"tag", "val"};
+    int ret = reader.query("single_tag_table", cols, 0, 1000000, tmp_result_set,
+                           tag_filter);
+    ASSERT_EQ(ret, common::E_OK);
+    auto* table_result_set = (TableResultSet*)tmp_result_set;
+
+    bool has_next = false;
+    int64_t row_num = 0;
+    while (IS_SUCC(table_result_set->next(has_next)) && has_next) {
+        ASSERT_EQ(table_result_set->get_value<int64_t>(1), row_num % points);
+        auto* tag_val = table_result_set->get_value<common::String*>(2);
+        std::string expected_tag = "dev2";
+        ASSERT_EQ(std::string(tag_val->buf_, tag_val->len_), expected_tag);
+        ASSERT_EQ(table_result_set->get_value<int64_t>(3),
+                  static_cast<int64_t>(200 + row_num));
+        row_num++;
+    }
+    ASSERT_EQ(row_num, points);
+
+    reader.destroy_query_data_set(table_result_set);
+    ASSERT_EQ(reader.close(), common::E_OK);
+    delete table_schema;
+    delete tag_filter;
+}
+
+TEST_F(TsFileTableReaderTest, DirectLookupNonExistDevice) {
+    std::vector<MeasurementSchema*> schemas;
+    std::vector<ColumnCategory> categories;
+    schemas.emplace_back(new MeasurementSchema("tag", TSDataType::STRING,
+                                               TSEncoding::PLAIN,
+                                               CompressionType::UNCOMPRESSED));
+    categories.emplace_back(ColumnCategory::TAG);
+    schemas.emplace_back(new MeasurementSchema("val", TSDataType::INT64,
+                                               TSEncoding::PLAIN,
+                                               CompressionType::UNCOMPRESSED));
+    categories.emplace_back(ColumnCategory::FIELD);
+    auto* table_schema =
+        new TableSchema("single_tag_table", schemas, categories);
+    auto writer =
+        std::make_shared<TsFileTableWriter>(&write_file_, table_schema);
+
+    storage::Tablet tablet(table_schema->get_table_name(),
+                           table_schema->get_measurement_names(),
+                           table_schema->get_data_types(),
+                           table_schema->get_column_categories(), 5);
+    for (int t = 0; t < 5; t++) {
+        tablet.add_timestamp(t, static_cast<int64_t>(t));
+        tablet.add_value(t, "tag", "existing_dev");
+        tablet.add_value(t, "val", static_cast<int64_t>(t));
+    }
+    ASSERT_EQ(writer->write_table(tablet), common::E_OK);
+    ASSERT_EQ(writer->flush(), common::E_OK);
+    ASSERT_EQ(writer->close(), common::E_OK);
+
+    storage::TsFileReader reader;
+    ASSERT_EQ(reader.open(file_name_), common::E_OK);
+
+    ResultSet* tmp_result_set = nullptr;
+    Filter* tag_filter = TagFilterBuilder(table_schema).eq("tag", "non_exist");
+    std::vector<std::string> cols = {"tag", "val"};
+    int ret = reader.query("single_tag_table", cols, 0, 1000000, tmp_result_set,
+                           tag_filter);
+    ASSERT_EQ(ret, common::E_OK);
+    auto* table_result_set = (TableResultSet*)tmp_result_set;
+
+    bool has_next = false;
+    int64_t row_num = 0;
+    while (IS_SUCC(table_result_set->next(has_next)) && has_next) {
+        row_num++;
+    }
+    ASSERT_EQ(row_num, 0);
+
+    reader.destroy_query_data_set(table_result_set);
+    ASSERT_EQ(reader.close(), common::E_OK);
+    delete table_schema;
+    delete tag_filter;
+}
+
+TEST_F(TsFileTableReaderTest, MultiTagColumnFilterOnSecondTag) {
+    std::vector<MeasurementSchema*> schemas;
+    std::vector<ColumnCategory> categories;
+    schemas.emplace_back(new MeasurementSchema("region", TSDataType::STRING,
+                                               TSEncoding::PLAIN,
+                                               CompressionType::UNCOMPRESSED));
+    categories.emplace_back(ColumnCategory::TAG);
+    schemas.emplace_back(new MeasurementSchema("device", TSDataType::STRING,
+                                               TSEncoding::PLAIN,
+                                               CompressionType::UNCOMPRESSED));
+    categories.emplace_back(ColumnCategory::TAG);
+    schemas.emplace_back(new MeasurementSchema("val", TSDataType::INT64,
+                                               TSEncoding::PLAIN,
+                                               CompressionType::UNCOMPRESSED));
+    categories.emplace_back(ColumnCategory::FIELD);
+    auto* table_schema =
+        new TableSchema("multi_tag_table", schemas, categories);
+    auto writer =
+        std::make_shared<TsFileTableWriter>(&write_file_, table_schema);
+
+    struct DeviceData {
+        std::string region;
+        std::string device;
+        int start;
+        int count;
+    };
+    std::vector<DeviceData> devices = {
+        {"north", "dev_a", 0, 5},
+        {"north", "dev_b", 5, 5},
+        {"south", "dev_c", 10, 5},
+        {"east", "dev_d", 15, 5},
+    };
+
+    int total = 20;
+    storage::Tablet tablet(table_schema->get_table_name(),
+                           table_schema->get_measurement_names(),
+                           table_schema->get_data_types(),
+                           table_schema->get_column_categories(), total);
+    int row = 0;
+    for (auto& d : devices) {
+        for (int t = 0; t < d.count; t++) {
+            tablet.add_timestamp(row, static_cast<int64_t>(d.start + t));
+            tablet.add_value(row, "region", d.region.c_str());
+            tablet.add_value(row, "device", d.device.c_str());
+            tablet.add_value(row, "val", static_cast<int64_t>(d.start + t));
+            row++;
+        }
+    }
+    ASSERT_EQ(writer->write_table(tablet), common::E_OK);
+    ASSERT_EQ(writer->flush(), common::E_OK);
+    ASSERT_EQ(writer->close(), common::E_OK);
+
+    storage::TsFileReader reader;
+    ASSERT_EQ(reader.open(file_name_), common::E_OK);
+
+    ResultSet* tmp_result_set = nullptr;
+    Filter* tag_filter = TagFilterBuilder(table_schema).eq("device", "dev_c");
+    std::vector<std::string> cols = {"region", "device", "val"};
+    int ret = reader.query("multi_tag_table", cols, 0, 1000000, tmp_result_set,
+                           tag_filter);
+    ASSERT_EQ(ret, common::E_OK);
+    auto* table_result_set = (TableResultSet*)tmp_result_set;
+
+    bool has_next = false;
+    int64_t row_num = 0;
+    while (IS_SUCC(table_result_set->next(has_next)) && has_next) {
+        row_num++;
+    }
+    ASSERT_EQ(row_num, 5);
+
+    reader.destroy_query_data_set(table_result_set);
+    ASSERT_EQ(reader.close(), common::E_OK);
+    delete table_schema;
+    delete tag_filter;
+}

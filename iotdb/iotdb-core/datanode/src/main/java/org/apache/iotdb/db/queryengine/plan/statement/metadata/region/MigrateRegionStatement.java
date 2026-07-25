@@ -1,0 +1,80 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
+package org.apache.iotdb.db.queryengine.plan.statement.metadata.region;
+
+import org.apache.iotdb.commons.path.PartialPath;
+import org.apache.iotdb.db.queryengine.plan.analyze.QueryType;
+import org.apache.iotdb.db.queryengine.plan.statement.IConfigStatement;
+import org.apache.iotdb.db.queryengine.plan.statement.Statement;
+import org.apache.iotdb.db.queryengine.plan.statement.StatementVisitor;
+
+import java.util.Collections;
+import java.util.List;
+
+/**
+ * MIGRATE REGION statement
+ *
+ * <p>Here is the syntax definition:
+ *
+ * <p>MIGRATE REGION regionIds+=INTEGER_LITERAL (COMMA regionIds+=INTEGER_LITERAL)* FROM
+ * fromid=INTEGER_LITERAL TO toid=INTEGER_LITERAL
+ */
+public class MigrateRegionStatement extends Statement implements IConfigStatement {
+
+  private final List<Integer> regionIds;
+
+  private final int fromId;
+
+  private final int toId;
+
+  public MigrateRegionStatement(List<Integer> regionIds, int fromId, int toId) {
+    super();
+    this.regionIds = regionIds;
+    this.fromId = fromId;
+    this.toId = toId;
+  }
+
+  public List<Integer> getRegionIds() {
+    return regionIds;
+  }
+
+  public int getFromId() {
+    return fromId;
+  }
+
+  public int getToId() {
+    return toId;
+  }
+
+  @Override
+  public <R, C> R accept(StatementVisitor<R, C> visitor, C context) {
+    return visitor.visitMigrateRegion(this, context);
+  }
+
+  @Override
+  public QueryType getQueryType() {
+    return QueryType.OTHER;
+  }
+
+  @Override
+  public List<PartialPath> getPaths() {
+    return Collections.emptyList();
+  }
+}

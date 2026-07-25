@@ -1,0 +1,1123 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
+package org.apache.iotdb.confignode.persistence.subscription;
+
+import org.apache.iotdb.common.rpc.thrift.TSStatus;
+import org.apache.iotdb.commons.pipe.config.constant.SystemConstant;
+import org.apache.iotdb.commons.snapshot.SnapshotProcessor;
+import org.apache.iotdb.commons.subscription.config.SubscriptionConfig;
+import org.apache.iotdb.commons.subscription.meta.consumer.CommitProgressKeeper;
+import org.apache.iotdb.commons.subscription.meta.consumer.ConsumerGroupMeta;
+import org.apache.iotdb.commons.subscription.meta.consumer.ConsumerGroupMetaKeeper;
+import org.apache.iotdb.commons.subscription.meta.subscription.SubscriptionMeta;
+import org.apache.iotdb.commons.subscription.meta.topic.TopicMeta;
+import org.apache.iotdb.commons.subscription.meta.topic.TopicMetaKeeper;
+import org.apache.iotdb.confignode.conf.ConfigNodeConfig;
+import org.apache.iotdb.confignode.conf.ConfigNodeDescriptor;
+import org.apache.iotdb.confignode.consensus.request.write.subscription.consumer.AlterConsumerGroupPlan;
+import org.apache.iotdb.confignode.consensus.request.write.subscription.consumer.runtime.CommitProgressHandleMetaChangePlan;
+import org.apache.iotdb.confignode.consensus.request.write.subscription.consumer.runtime.ConsumerGroupHandleMetaChangePlan;
+import org.apache.iotdb.confignode.consensus.request.write.subscription.topic.AlterMultipleTopicsPlan;
+import org.apache.iotdb.confignode.consensus.request.write.subscription.topic.AlterTopicPlan;
+import org.apache.iotdb.confignode.consensus.request.write.subscription.topic.CreateTopicPlan;
+import org.apache.iotdb.confignode.consensus.request.write.subscription.topic.DropTopicPlan;
+import org.apache.iotdb.confignode.consensus.request.write.subscription.topic.runtime.TopicHandleMetaChangePlan;
+import org.apache.iotdb.confignode.consensus.response.subscription.SubscriptionTableResp;
+import org.apache.iotdb.confignode.consensus.response.subscription.TopicTableResp;
+import org.apache.iotdb.confignode.i18n.ConfigNodeMessages;
+import org.apache.iotdb.confignode.i18n.ManagerMessages;
+import org.apache.iotdb.confignode.rpc.thrift.TCloseConsumerReq;
+import org.apache.iotdb.confignode.rpc.thrift.TCreateConsumerReq;
+import org.apache.iotdb.confignode.rpc.thrift.TCreateTopicReq;
+import org.apache.iotdb.confignode.rpc.thrift.TSubscribeReq;
+import org.apache.iotdb.confignode.rpc.thrift.TUnsubscribeReq;
+import org.apache.iotdb.consensus.ConsensusFactory;
+import org.apache.iotdb.consensus.common.DataSet;
+import org.apache.iotdb.mpp.rpc.thrift.TTopicOwnerLeaseEntry;
+import org.apache.iotdb.rpc.TSStatusCode;
+import org.apache.iotdb.rpc.subscription.config.TopicConfig;
+import org.apache.iotdb.rpc.subscription.config.TopicConstant;
+import org.apache.iotdb.rpc.subscription.exception.SubscriptionException;
+
+import org.apache.thrift.annotation.Nullable;
+import org.apache.tsfile.utils.Pair;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.function.Predicate;
+import java.util.stream.Collectors;
+import java.util.stream.StreamSupport;
+
+public class SubscriptionInfo implements SnapshotProcessor {
+
+  private static final Logger LOGGER = LoggerFactory.getLogger(SubscriptionInfo.class);
+
+  private static final ConfigNodeConfig CONF = ConfigNodeDescriptor.getInstance().getConf();
+
+  private static final String SNAPSHOT_FILE_NAME = "subscription_info.bin";
+  private static final String DATA_REGION_CONSENSUS_PROTOCOL_CLASS_KEY =
+      "data_region_consensus_protocol_class";
+  private static final Set<String> CASE_INSENSITIVE_TOPIC_ATTRIBUTE_KEYS =
+      Set.of(
+          SystemConstant.SQL_DIALECT_KEY,
+          TopicConstant.PATH_KEY,
+          TopicConstant.PATTERN_KEY,
+          TopicConstant.DATABASE_KEY,
+          TopicConstant.TABLE_KEY,
+          TopicConstant.COLUMN_FILTER_KEY,
+          TopicConstant.RETENTION_BYTES_KEY,
+          TopicConstant.RETENTION_MS_KEY,
+          TopicConstant.START_TIME_KEY,
+          TopicConstant.END_TIME_KEY,
+          TopicConstant.MODE_KEY,
+          TopicConstant.ORDER_MODE_KEY,
+          TopicConstant.FORMAT_KEY,
+          TopicConstant.LOOSE_RANGE_KEY,
+          TopicConstant.STRICT_KEY,
+          TopicConstant.OWNER_ID_KEY,
+          TopicConstant.OWNER_EPOCH_KEY,
+          TopicConstant.MAX_OWNER_EPOCH_KEY,
+          TopicConstant.OWNER_LEASE_DURATION_MS_KEY);
+
+  private final TopicMetaKeeper topicMetaKeeper;
+  private final ConsumerGroupMetaKeeper consumerGroupMetaKeeper;
+  private final CommitProgressKeeper commitProgressKeeper;
+
+  private final ReentrantReadWriteLock subscriptionInfoLock = new ReentrantReadWriteLock(true);
+
+  // Pure in-memory object, not involved in snapshot serialization and deserialization.
+  private final SubscriptionInfoVersion subscriptionInfoVersion;
+
+  public SubscriptionInfo() {
+    this.topicMetaKeeper = new TopicMetaKeeper();
+    this.consumerGroupMetaKeeper = new ConsumerGroupMetaKeeper();
+    this.commitProgressKeeper = new CommitProgressKeeper();
+    this.subscriptionInfoVersion = new SubscriptionInfoVersion();
+  }
+
+  /////////////////////////////// Lock ///////////////////////////////
+
+  private void acquireReadLock() {
+    subscriptionInfoLock.readLock().lock();
+  }
+
+  private void releaseReadLock() {
+    subscriptionInfoLock.readLock().unlock();
+  }
+
+  public void acquireWriteLock() {
+    subscriptionInfoLock.writeLock().lock();
+    subscriptionInfoVersion.increaseLatestVersion();
+  }
+
+  public void releaseWriteLock() {
+    subscriptionInfoLock.writeLock().unlock();
+  }
+
+  /////////////////////////////// Version ///////////////////////////////
+
+  private class SubscriptionInfoVersion {
+
+    private final AtomicLong latestVersion;
+    private long lastSyncedVersion;
+    private boolean isLastSyncedPipeTaskInfoEmpty;
+
+    public SubscriptionInfoVersion() {
+      this.latestVersion = new AtomicLong(0);
+      this.lastSyncedVersion = 0;
+      this.isLastSyncedPipeTaskInfoEmpty = false;
+    }
+
+    public void increaseLatestVersion() {
+      latestVersion.incrementAndGet();
+    }
+
+    public void updateLastSyncedVersion() {
+      lastSyncedVersion = latestVersion.get();
+      isLastSyncedPipeTaskInfoEmpty =
+          topicMetaKeeper.isEmpty() && consumerGroupMetaKeeper.isEmpty();
+    }
+
+    public boolean canSkipNextSync() {
+      return isLastSyncedPipeTaskInfoEmpty
+          && topicMetaKeeper.isEmpty()
+          && consumerGroupMetaKeeper.isEmpty()
+          && lastSyncedVersion == latestVersion.get();
+    }
+  }
+
+  /** Caller should ensure that the method is called in the lock {@link #acquireWriteLock}. */
+  public void updateLastSyncedVersion() {
+    subscriptionInfoVersion.updateLastSyncedVersion();
+  }
+
+  public boolean canSkipNextSync() {
+    return subscriptionInfoVersion.canSkipNextSync();
+  }
+
+  /////////////////////////////// Topic ///////////////////////////////
+
+  public boolean validateBeforeCreatingTopic(TCreateTopicReq createTopicReq)
+      throws SubscriptionException {
+    acquireReadLock();
+    try {
+      return checkBeforeCreateTopicInternal(createTopicReq);
+    } finally {
+      releaseReadLock();
+    }
+  }
+
+  private boolean checkBeforeCreateTopicInternal(TCreateTopicReq createTopicReq)
+      throws SubscriptionException {
+    validateTopicConfig(new TopicConfig(safeTopicAttributes(createTopicReq.getTopicAttributes())));
+
+    if (!isTopicExisted(createTopicReq.getTopicName())) {
+      return true;
+    }
+
+    if (createTopicReq.isSetIfNotExistsCondition() && createTopicReq.isIfNotExistsCondition()) {
+      return false;
+    }
+
+    final String exceptionMessage =
+        String.format(
+            "Failed to create topic %s, the topic with the same name has been created",
+            createTopicReq.getTopicName());
+    LOGGER.warn(exceptionMessage);
+    throw new SubscriptionException(exceptionMessage);
+  }
+
+  public void validateBeforeDroppingTopic(String topicName) throws SubscriptionException {
+    acquireReadLock();
+    try {
+      checkBeforeDropTopicInternal(topicName);
+    } finally {
+      releaseReadLock();
+    }
+  }
+
+  private void checkBeforeDropTopicInternal(String topicName) throws SubscriptionException {
+    if (LOGGER.isDebugEnabled()) {
+      LOGGER.debug(
+          ConfigNodeMessages.CHECK_BEFORE_DROPPING_TOPIC_TOPIC_EXISTS,
+          topicName,
+          isTopicExisted(topicName));
+    }
+
+    TopicMeta topicMeta = topicMetaKeeper.getTopicMeta(topicName);
+    if (Objects.isNull(topicMeta)) {
+      // DO NOTHING HERE!
+      // No matter whether the topic exists, we allow the drop operation
+      // executed on all nodes to ensure the consistency.
+      return;
+    } else {
+      if (!consumerGroupMetaKeeper.isTopicSubscribedByConsumerGroup(topicName)) {
+        return;
+      }
+    }
+
+    final String exceptionMessage =
+        String.format(
+            "Failed to drop topic %s, the topic is subscribed by some consumers",
+            topicMeta.getTopicName());
+    LOGGER.warn(exceptionMessage);
+    throw new SubscriptionException(exceptionMessage);
+  }
+
+  public void validatePipePluginUsageByTopic(String pipePluginName) throws SubscriptionException {
+    acquireReadLock();
+    try {
+      validatePipePluginUsageByTopicInternal(pipePluginName);
+    } finally {
+      releaseReadLock();
+    }
+  }
+
+  private void validatePipePluginUsageByTopicInternal(String pipePluginName)
+      throws SubscriptionException {
+    topicMetaKeeper
+        .getAllTopicMeta()
+        .forEach(
+            meta -> {
+              if (pipePluginName.equals(meta.getConfig().getAttribute().get("processor"))) {
+                final String exceptionMessage =
+                    String.format(
+                        "PipePlugin '%s' is already used by Topic '%s' as a processor.",
+                        pipePluginName, meta.getTopicName());
+                LOGGER.warn(exceptionMessage);
+                throw new SubscriptionException(exceptionMessage);
+              }
+            });
+  }
+
+  public void validateBeforeAlteringTopic(TopicMeta topicMeta) throws SubscriptionException {
+    acquireReadLock();
+    try {
+      checkBeforeAlteringTopicInternal(topicMeta);
+    } finally {
+      releaseReadLock();
+    }
+  }
+
+  private void checkBeforeAlteringTopicInternal(TopicMeta topicMeta) throws SubscriptionException {
+    validateTopicConfig(topicMeta.getConfig());
+
+    if (isTopicExisted(topicMeta.getTopicName())) {
+      final TopicMeta existedTopicMeta = topicMetaKeeper.getTopicMeta(topicMeta.getTopicName());
+      validateUnsupportedHotUpdatedTopicConfig(
+          topicMeta.getTopicName(), existedTopicMeta.getConfig(), topicMeta.getConfig());
+      return;
+    }
+
+    final String exceptionMessage =
+        String.format(
+            "Failed to alter topic %s, the topic is not existed", topicMeta.getTopicName());
+    LOGGER.warn(exceptionMessage);
+    throw new SubscriptionException(exceptionMessage);
+  }
+
+  private Map<String, String> safeTopicAttributes(@Nullable final Map<String, String> attributes) {
+    return Objects.nonNull(attributes) ? attributes : Collections.emptyMap();
+  }
+
+  private void validateTopicConfig(final TopicConfig topicConfig) throws SubscriptionException {
+    validateDuplicateTopicAttributes(topicConfig);
+
+    final String mode = topicConfig.getMode();
+    if (!TopicConfig.isValidMode(mode)) {
+      final String exceptionMessage =
+          String.format(
+              "Failed to create or alter topic, unsupported %s=%s, expected one of [%s, %s, %s]",
+              TopicConstant.MODE_KEY,
+              mode,
+              TopicConstant.MODE_SNAPSHOT_VALUE,
+              TopicConstant.MODE_LIVE_VALUE,
+              TopicConstant.MODE_CONSENSUS_VALUE);
+      LOGGER.warn(exceptionMessage);
+      throw new SubscriptionException(exceptionMessage);
+    }
+
+    validateConsensusProtocolSupport(topicConfig);
+
+    if (topicConfig.isConsensusMode() && !topicConfig.isRecordFormat()) {
+      final String exceptionMessage =
+          String.format(
+              "Failed to create or alter topic, %s=%s only supports %s=%s",
+              TopicConstant.MODE_KEY,
+              TopicConstant.MODE_CONSENSUS_VALUE,
+              TopicConstant.FORMAT_KEY,
+              TopicConstant.FORMAT_RECORD_HANDLER_VALUE);
+      LOGGER.warn(exceptionMessage);
+      throw new SubscriptionException(exceptionMessage);
+    }
+
+    final String orderMode = topicConfig.getOrderMode();
+    if (!TopicConfig.isValidOrderMode(orderMode)) {
+      final String exceptionMessage =
+          String.format(
+              "Failed to create or alter topic, unsupported %s=%s, expected one of [%s, %s, %s]",
+              TopicConstant.ORDER_MODE_KEY,
+              orderMode,
+              TopicConstant.ORDER_MODE_LEADER_ONLY_VALUE,
+              TopicConstant.ORDER_MODE_MULTI_WRITER_VALUE,
+              TopicConstant.ORDER_MODE_PER_WRITER_VALUE);
+      LOGGER.warn(exceptionMessage);
+      throw new SubscriptionException(exceptionMessage);
+    }
+
+    validateColumnFilter(topicConfig);
+    validateConsensusTopicRetentionConfig(topicConfig);
+
+    final Long ownerLeaseDurationMs =
+        topicConfig.getLong(TopicConstant.OWNER_LEASE_DURATION_MS_KEY);
+    final long ownerLeaseDurationMsMin =
+        SubscriptionConfig.getInstance().getSubscriptionOwnerLeaseDurationMsMin();
+    if (Objects.nonNull(ownerLeaseDurationMs) && ownerLeaseDurationMs < ownerLeaseDurationMsMin) {
+      final String exceptionMessage =
+          String.format(
+              ManagerMessages.OWNER_LEASE_DURATION_BELOW_MIN,
+              ownerLeaseDurationMs,
+              ownerLeaseDurationMsMin);
+      LOGGER.warn(exceptionMessage);
+      throw new SubscriptionException(exceptionMessage);
+    }
+  }
+
+  private void validateConsensusProtocolSupport(final TopicConfig topicConfig)
+      throws SubscriptionException {
+    if (!topicConfig.isConsensusMode()) {
+      return;
+    }
+
+    final String actualProtocol = String.valueOf(CONF.getDataRegionConsensusProtocolClass());
+    if (ConsensusFactory.IOT_CONSENSUS.equals(actualProtocol)) {
+      return;
+    }
+
+    final String exceptionMessage =
+        String.format(
+            "Failed to create or alter topic, %s=%s is only supported when %s=%s, but current value is %s",
+            TopicConstant.MODE_KEY,
+            TopicConstant.MODE_CONSENSUS_VALUE,
+            DATA_REGION_CONSENSUS_PROTOCOL_CLASS_KEY,
+            ConsensusFactory.IOT_CONSENSUS,
+            actualProtocol);
+    LOGGER.warn(exceptionMessage);
+    throw new SubscriptionException(exceptionMessage);
+  }
+
+  private void validateDuplicateTopicAttributes(final TopicConfig topicConfig)
+      throws SubscriptionException {
+    final Set<String> seenKeys = new HashSet<>();
+    for (final String key : topicConfig.getAttribute().keySet()) {
+      if (Objects.isNull(key)) {
+        continue;
+      }
+      final String normalizedKey = key.trim().toLowerCase(Locale.ROOT);
+      if (!CASE_INSENSITIVE_TOPIC_ATTRIBUTE_KEYS.contains(normalizedKey)) {
+        continue;
+      }
+      if (!seenKeys.add(normalizedKey)) {
+        final String exceptionMessage =
+            String.format(
+                "Failed to create or alter topic, duplicate %s attributes are not allowed",
+                normalizedKey);
+        LOGGER.warn(exceptionMessage);
+        throw new SubscriptionException(exceptionMessage);
+      }
+    }
+  }
+
+  private void validateColumnFilter(final TopicConfig topicConfig) throws SubscriptionException {
+    if (!topicConfig.hasColumnFilter()) {
+      return;
+    }
+
+    if (!topicConfig.isTableTopic()) {
+      final String exceptionMessage =
+          String.format(
+              "Failed to create or alter topic, %s is only supported for table topics",
+              TopicConstant.COLUMN_FILTER_KEY);
+      LOGGER.warn(exceptionMessage);
+      throw new SubscriptionException(exceptionMessage);
+    }
+
+    if (topicConfig.getColumnFilter().trim().isEmpty()) {
+      final String exceptionMessage =
+          String.format(
+              "Failed to create or alter topic, %s should not be empty",
+              TopicConstant.COLUMN_FILTER_KEY);
+      LOGGER.warn(exceptionMessage);
+      throw new SubscriptionException(exceptionMessage);
+    }
+  }
+
+  private boolean isConsensusBasedTopicConfig(final TopicConfig topicConfig) {
+    return topicConfig.isConsensusMode();
+  }
+
+  private void validateConsensusTopicRetentionConfig(final TopicConfig topicConfig)
+      throws SubscriptionException {
+    if (!topicConfig.hasAttribute(TopicConstant.RETENTION_BYTES_KEY)
+        && !topicConfig.hasAttribute(TopicConstant.RETENTION_MS_KEY)) {
+      return;
+    }
+
+    if (!isConsensusBasedTopicConfig(topicConfig)) {
+      final String exceptionMessage =
+          String.format(
+              "Failed to create or alter topic, %s and %s are only supported for consensus topics",
+              TopicConstant.RETENTION_BYTES_KEY, TopicConstant.RETENTION_MS_KEY);
+      LOGGER.warn(exceptionMessage);
+      throw new SubscriptionException(exceptionMessage);
+    }
+
+    validateRetentionValue(topicConfig, TopicConstant.RETENTION_BYTES_KEY);
+    validateRetentionValue(topicConfig, TopicConstant.RETENTION_MS_KEY);
+  }
+
+  private void validateRetentionValue(final TopicConfig topicConfig, final String key)
+      throws SubscriptionException {
+    if (!topicConfig.hasAttribute(key)) {
+      return;
+    }
+
+    final String rawValue = topicConfig.getAttribute().get(key);
+    try {
+      final long parsedValue = Long.parseLong(rawValue);
+      if (parsedValue == 0 || parsedValue < -1) {
+        throw new SubscriptionException(
+            String.format(
+                ConfigNodeMessages
+                    .EXCEPTION_FAILED_CREATE_ALTER_TOPIC_ILLEGAL_ARG_ARG_EXPECTED_1_POSITIVE_A33070FB,
+                key,
+                rawValue));
+      }
+    } catch (final NumberFormatException e) {
+      final String exceptionMessage =
+          String.format(
+              "Failed to create or alter topic, illegal %s=%s, expected a long value",
+              key, rawValue);
+      LOGGER.warn(exceptionMessage, e);
+      throw new SubscriptionException(exceptionMessage);
+    } catch (final SubscriptionException e) {
+      LOGGER.warn(e.getMessage());
+      throw e;
+    }
+  }
+
+  private void validateUnsupportedHotUpdatedTopicConfig(
+      final String topicName, final TopicConfig existedConfig, final TopicConfig updatedConfig)
+      throws SubscriptionException {
+    final String existedMode = existedConfig.getMode();
+    final String updatedMode = updatedConfig.getMode();
+    if (!Objects.equals(existedMode, updatedMode)) {
+      final String exceptionMessage =
+          String.format(
+              "Failed to alter topic %s, changing %s is not supported because existing subscription runtimes do not hot-refresh source mode",
+              topicName, TopicConstant.MODE_KEY);
+      LOGGER.warn(exceptionMessage);
+      throw new SubscriptionException(exceptionMessage);
+    }
+
+    validateUnsupportedHotUpdatedRetentionConfig(
+        topicName,
+        existedConfig,
+        updatedConfig,
+        TopicConstant.RETENTION_BYTES_KEY,
+        TopicConstant.RETENTION_MS_KEY);
+  }
+
+  private void validateUnsupportedHotUpdatedRetentionConfig(
+      final String topicName,
+      final TopicConfig existedConfig,
+      final TopicConfig updatedConfig,
+      final String... retentionKeys)
+      throws SubscriptionException {
+    for (final String retentionKey : retentionKeys) {
+      final String existedValue = existedConfig.getAttribute().get(retentionKey);
+      final String updatedValue = updatedConfig.getAttribute().get(retentionKey);
+      if (!Objects.equals(existedValue, updatedValue)) {
+        final String exceptionMessage =
+            String.format(
+                "Failed to alter topic %s, changing %s is not supported because existing consensus queues do not hot-refresh retention state",
+                topicName, retentionKey);
+        LOGGER.warn(exceptionMessage);
+        throw new SubscriptionException(exceptionMessage);
+      }
+    }
+  }
+
+  public boolean isTopicExisted(String topicName) {
+    acquireReadLock();
+    try {
+      return topicMetaKeeper.containsTopicMeta(topicName);
+    } finally {
+      releaseReadLock();
+    }
+  }
+
+  public boolean isTopicExisted(String topicName, boolean isTableModel) {
+    acquireReadLock();
+    try {
+      return topicMetaKeeper.containsTopicMeta(topicName, isTableModel);
+    } finally {
+      releaseReadLock();
+    }
+  }
+
+  public TopicMeta getTopicMeta(String topicName) {
+    acquireReadLock();
+    try {
+      return topicMetaKeeper.getTopicMeta(topicName);
+    } finally {
+      releaseReadLock();
+    }
+  }
+
+  public Iterable<TopicMeta> getAllTopicMeta() {
+    acquireReadLock();
+    try {
+      return topicMetaKeeper.getAllTopicMeta();
+    } finally {
+      releaseReadLock();
+    }
+  }
+
+  public TopicMeta deepCopyTopicMeta(String topicName) {
+    acquireReadLock();
+    try {
+      return topicMetaKeeper.containsTopicMeta(topicName)
+          ? topicMetaKeeper.getTopicMeta(topicName).deepCopy()
+          : null;
+    } finally {
+      releaseReadLock();
+    }
+  }
+
+  public TopicMeta deepCopyTopicMetaWithUpdatedAttributes(
+      String topicName, Map<String, String> updatedAttributes) {
+    acquireReadLock();
+    try {
+      return topicMetaKeeper.containsTopicMeta(topicName)
+          ? topicMetaKeeper.getTopicMeta(topicName).deepCopyWithUpdatedAttributes(updatedAttributes)
+          : null;
+    } finally {
+      releaseReadLock();
+    }
+  }
+
+  /**
+   * Collect owner-lease entries to push via the dedicated subscription owner heartbeat. Each entry
+   * carries a relative remaining duration (the configured lease duration); the DataNode derives the
+   * local expire time on its own clock. Topics undergoing an owner transfer ({@code
+   * blockedTopicNames}) are skipped so their lease drains. This is read-only on ConfigNode: no
+   * absolute expire timestamp is ever stored or compared across nodes.
+   */
+  public List<TTopicOwnerLeaseEntry> collectTopicOwnerLeaseEntries(
+      final Set<String> blockedTopicNames) {
+    acquireReadLock();
+    try {
+      final List<TTopicOwnerLeaseEntry> entries = new ArrayList<>();
+      for (final TopicMeta topicMeta : topicMetaKeeper.getAllTopicMeta()) {
+        if (!topicMeta.isOwnerFencingEnabled()
+            || Objects.isNull(topicMeta.getOwnerLeaseDurationMs())
+            || blockedTopicNames.contains(topicMeta.getTopicName())) {
+          continue;
+        }
+        entries.add(
+            new TTopicOwnerLeaseEntry(
+                topicMeta.getTopicName(),
+                topicMeta.getOwnerId(),
+                topicMeta.getOwnerEpoch(),
+                topicMeta.getOwnerLeaseDurationMs()));
+      }
+      return entries;
+    } finally {
+      releaseReadLock();
+    }
+  }
+
+  public DataSet showTopics() {
+    acquireReadLock();
+    try {
+      return new TopicTableResp(
+          new TSStatus(TSStatusCode.SUCCESS_STATUS.getStatusCode()),
+          StreamSupport.stream(topicMetaKeeper.getAllTopicMeta().spliterator(), false)
+              .collect(Collectors.toList()));
+    } finally {
+      releaseReadLock();
+    }
+  }
+
+  public TSStatus createTopic(CreateTopicPlan plan) {
+    acquireWriteLock();
+    try {
+      topicMetaKeeper.addTopicMeta(plan.getTopicMeta().getTopicName(), plan.getTopicMeta());
+      return new TSStatus(TSStatusCode.SUCCESS_STATUS.getStatusCode());
+    } finally {
+      releaseWriteLock();
+    }
+  }
+
+  public TSStatus alterTopic(AlterTopicPlan plan) {
+    acquireWriteLock();
+    try {
+      return alterTopicInternal(plan);
+    } finally {
+      releaseWriteLock();
+    }
+  }
+
+  private TSStatus alterTopicInternal(final AlterTopicPlan plan) {
+    try {
+      TopicMeta.validateOwnerProgression(
+          topicMetaKeeper.getTopicMeta(plan.getTopicMeta().getTopicName()), plan.getTopicMeta());
+    } catch (final IllegalArgumentException e) {
+      return new TSStatus(TSStatusCode.SUBSCRIPTION_OWNER_EPOCH_CONFLICT.getStatusCode())
+          .setMessage(e.getMessage());
+    }
+
+    topicMetaKeeper.removeTopicMeta(plan.getTopicMeta().getTopicName());
+    topicMetaKeeper.addTopicMeta(plan.getTopicMeta().getTopicName(), plan.getTopicMeta());
+    return new TSStatus(TSStatusCode.SUCCESS_STATUS.getStatusCode());
+  }
+
+  public TSStatus alterMultipleTopics(final AlterMultipleTopicsPlan plan) {
+    acquireWriteLock();
+    try {
+      final TSStatus status = new TSStatus(TSStatusCode.SUCCESS_STATUS.getStatusCode());
+      status.setSubStatus(new ArrayList<>());
+      for (final AlterTopicPlan subPlan : plan.getSubPlans()) {
+        final TSStatus innerStatus = alterTopicInternal(subPlan);
+        status.getSubStatus().add(innerStatus);
+        if (innerStatus.getCode() != TSStatusCode.SUCCESS_STATUS.getStatusCode()) {
+          status.setCode(TSStatusCode.ALTER_TOPIC_ERROR.getStatusCode());
+          break;
+        }
+      }
+
+      // If all sub-plans are successful, set the sub-status to null
+      // Otherwise, keep the sub-status to indicate the failing plan's index
+      if (status.getCode() == TSStatusCode.SUCCESS_STATUS.getStatusCode()) {
+        status.setSubStatus(null);
+      }
+      return status;
+    } finally {
+      releaseWriteLock();
+    }
+  }
+
+  public TSStatus dropTopic(DropTopicPlan plan) {
+    acquireWriteLock();
+    try {
+      topicMetaKeeper.removeTopicMeta(plan.getTopicName());
+      return new TSStatus(TSStatusCode.SUCCESS_STATUS.getStatusCode());
+    } finally {
+      releaseWriteLock();
+    }
+  }
+
+  public TSStatus handleTopicMetaChanges(TopicHandleMetaChangePlan plan) {
+    acquireWriteLock();
+    try {
+      LOGGER.info(ConfigNodeMessages.HANDLING_TOPIC_META_CHANGES);
+
+      topicMetaKeeper.clear();
+
+      plan.getTopicMetaList()
+          .forEach(
+              topicMeta -> {
+                topicMetaKeeper.addTopicMeta(topicMeta.getTopicName(), topicMeta);
+                LOGGER.info(ConfigNodeMessages.RECORDING_TOPIC_META, topicMeta);
+              });
+
+      return new TSStatus(TSStatusCode.SUCCESS_STATUS.getStatusCode());
+    } finally {
+      releaseWriteLock();
+    }
+  }
+
+  /////////////////////////////////  Consumer  /////////////////////////////////
+
+  public void validateBeforeCreatingConsumer(TCreateConsumerReq createConsumerReq)
+      throws SubscriptionException {
+    acquireReadLock();
+    try {
+      checkBeforeCreateConsumerInternal(createConsumerReq);
+    } finally {
+      releaseReadLock();
+    }
+  }
+
+  private void checkBeforeCreateConsumerInternal(TCreateConsumerReq createConsumerReq)
+      throws SubscriptionException {
+    if (!isConsumerGroupExisted(createConsumerReq.getConsumerGroupId())
+        || !isConsumerExisted(
+            createConsumerReq.getConsumerGroupId(), createConsumerReq.getConsumerId())) {
+      return;
+    }
+
+    // A consumer with same consumerId and consumerGroupId has already existed,
+    // we should end the procedure
+    final String exceptionMessage =
+        String.format(
+            "Failed to create pipe consumer %s in consumer group %s, the consumer with the same name has been created",
+            createConsumerReq.getConsumerId(), createConsumerReq.getConsumerGroupId());
+    LOGGER.warn(exceptionMessage);
+    throw new SubscriptionException(exceptionMessage);
+  }
+
+  public void validateBeforeDroppingConsumer(TCloseConsumerReq dropConsumerReq)
+      throws SubscriptionException {
+    acquireReadLock();
+    try {
+      checkBeforeDropConsumerInternal(dropConsumerReq);
+    } finally {
+      releaseReadLock();
+    }
+  }
+
+  private void checkBeforeDropConsumerInternal(TCloseConsumerReq dropConsumerReq)
+      throws SubscriptionException {
+    if (isConsumerExisted(dropConsumerReq.getConsumerGroupId(), dropConsumerReq.getConsumerId())) {
+      return;
+    }
+
+    // There is no consumer with the same consumerId and consumerGroupId, we should end the
+    // procedure
+    final String exceptionMessage =
+        String.format(
+            "Failed to drop pipe consumer %s in consumer group %s, the consumer does not exist",
+            dropConsumerReq.getConsumerId(), dropConsumerReq.getConsumerGroupId());
+    LOGGER.warn(exceptionMessage);
+    throw new SubscriptionException(exceptionMessage);
+  }
+
+  public void validateBeforeAlterConsumerGroup(ConsumerGroupMeta consumerGroupMeta)
+      throws SubscriptionException {
+    acquireReadLock();
+    try {
+      checkBeforeAlterConsumerGroupInternal(consumerGroupMeta);
+    } finally {
+      releaseReadLock();
+    }
+  }
+
+  public void checkBeforeAlterConsumerGroupInternal(ConsumerGroupMeta consumerGroupMeta)
+      throws SubscriptionException {
+    if (isConsumerGroupExisted(consumerGroupMeta.getConsumerGroupId())) {
+      return;
+    }
+
+    // Consumer group not exist, not allowed to alter
+    final String exceptionMessage =
+        String.format(
+            "Failed to alter consumer group because the consumer group %s does not exist",
+            consumerGroupMeta.getConsumerGroupId());
+    LOGGER.warn(exceptionMessage);
+    throw new SubscriptionException(exceptionMessage);
+  }
+
+  public boolean isConsumerGroupExisted(String consumerGroupName) {
+    acquireReadLock();
+    try {
+      return consumerGroupMetaKeeper.containsConsumerGroupMeta(consumerGroupName);
+    } finally {
+      releaseReadLock();
+    }
+  }
+
+  public boolean isConsumerExisted(String consumerGroupName, String consumerId) {
+    acquireReadLock();
+    try {
+      final ConsumerGroupMeta consumerGroupMeta =
+          consumerGroupMetaKeeper.getConsumerGroupMeta(consumerGroupName);
+      return consumerGroupMeta != null && consumerGroupMeta.containsConsumer(consumerId);
+    } finally {
+      releaseReadLock();
+    }
+  }
+
+  public ConsumerGroupMeta getConsumerGroupMeta(String consumerGroupName) {
+    acquireReadLock();
+    try {
+      return consumerGroupMetaKeeper.getConsumerGroupMeta(consumerGroupName);
+    } finally {
+      releaseReadLock();
+    }
+  }
+
+  public ConsumerGroupMeta deepCopyConsumerGroupMeta(String consumerGroupName) {
+    acquireReadLock();
+    try {
+      return consumerGroupMetaKeeper.containsConsumerGroupMeta(consumerGroupName)
+          ? consumerGroupMetaKeeper.getConsumerGroupMeta(consumerGroupName).deepCopy()
+          : null;
+    } finally {
+      releaseReadLock();
+    }
+  }
+
+  public boolean isTopicSubscribedByConsumerGroup(
+      final String topicName, final String consumerGroupId) {
+    acquireReadLock();
+    try {
+      return consumerGroupMetaKeeper.isTopicSubscribedByConsumerGroup(topicName, consumerGroupId);
+    } finally {
+      releaseReadLock();
+    }
+  }
+
+  public TSStatus alterConsumerGroup(AlterConsumerGroupPlan plan) {
+    acquireWriteLock();
+    try {
+      ConsumerGroupMeta consumerGroupMeta = plan.getConsumerGroupMeta();
+      if (Objects.nonNull(consumerGroupMeta)) {
+        String consumerGroupId = consumerGroupMeta.getConsumerGroupId();
+        consumerGroupMetaKeeper.removeConsumerGroupMeta(consumerGroupId);
+        if (!consumerGroupMeta.isEmpty()) {
+          consumerGroupMetaKeeper.addConsumerGroupMeta(consumerGroupId, consumerGroupMeta);
+        }
+      }
+      return new TSStatus(TSStatusCode.SUCCESS_STATUS.getStatusCode());
+    } finally {
+      releaseWriteLock();
+    }
+  }
+
+  public TSStatus handleConsumerGroupMetaChanges(ConsumerGroupHandleMetaChangePlan plan) {
+    acquireWriteLock();
+    try {
+      LOGGER.info(ConfigNodeMessages.HANDLING_CONSUMER_GROUP_META_CHANGES);
+
+      consumerGroupMetaKeeper.clear();
+
+      plan.getConsumerGroupMetaList()
+          .forEach(
+              consumerGroupMeta -> {
+                consumerGroupMetaKeeper.addConsumerGroupMeta(
+                    consumerGroupMeta.getConsumerGroupId(), consumerGroupMeta);
+                LOGGER.info(ConfigNodeMessages.RECORDING_CONSUMER_GROUP_META, consumerGroupMeta);
+              });
+
+      return new TSStatus(TSStatusCode.SUCCESS_STATUS.getStatusCode());
+    } finally {
+      releaseWriteLock();
+    }
+  }
+
+  public TSStatus handleCommitProgressChanges(CommitProgressHandleMetaChangePlan plan) {
+    acquireWriteLock();
+    try {
+      LOGGER.info(ConfigNodeMessages.LOG_HANDLING_COMMIT_PROGRESS_META_CHANGES_FA21A080);
+      commitProgressKeeper.replaceAll(plan.getRegionProgressMap());
+      return new TSStatus(TSStatusCode.SUCCESS_STATUS.getStatusCode());
+    } finally {
+      releaseWriteLock();
+    }
+  }
+
+  public CommitProgressKeeper getCommitProgressKeeper() {
+    return commitProgressKeeper;
+  }
+
+  /////////////////////////////////  Subscription  /////////////////////////////////
+
+  public void validateBeforeSubscribe(TSubscribeReq subscribeReq) throws SubscriptionException {
+    acquireReadLock();
+    try {
+      checkBeforeSubscribeInternal(subscribeReq);
+    } finally {
+      releaseReadLock();
+    }
+  }
+
+  private void checkBeforeSubscribeInternal(TSubscribeReq subscribeReq)
+      throws SubscriptionException {
+    String consumerId = subscribeReq.getConsumerId();
+    String consumerGroupId = subscribeReq.getConsumerGroupId();
+
+    // 1. Check if the consumer exists
+    if (!isConsumerExisted(consumerGroupId, consumerId)) {
+      // There is no consumer with the same consumerId and consumerGroupId,
+      // we should end the procedure
+      final String exceptionMessage =
+          String.format(
+              "Failed to subscribe because the consumer %s in consumer group %s does not exist",
+              consumerId, consumerGroupId);
+      LOGGER.warn(exceptionMessage);
+      throw new SubscriptionException(exceptionMessage);
+    }
+
+    ConsumerGroupMeta consumerGroupMeta = getConsumerGroupMeta(consumerGroupId);
+
+    // 2. Check all topics will be subscribed
+    for (String topicName : subscribeReq.getTopicNames()) {
+      // 2.1. check if exist
+      if (!isTopicExisted(topicName, subscribeReq.isTableModel)) {
+        final String exceptionMessage =
+            String.format("Failed to subscribe because the topic %s does not exist", topicName);
+        LOGGER.warn(exceptionMessage);
+        throw new SubscriptionException(exceptionMessage);
+      }
+
+      // 2.2. check username
+      if (!consumerGroupMeta.allowSubscribeTopicForConsumer(topicName, consumerId)) {
+        final String exceptionMessage =
+            String.format(
+                "Failed to subscribe topic %s for consumer %s because inconsistent username under the same consumer group",
+                topicName, consumerId);
+        LOGGER.warn(exceptionMessage);
+        throw new SubscriptionException(exceptionMessage);
+      }
+    }
+  }
+
+  public void validateBeforeUnsubscribe(TUnsubscribeReq unsubscribeReq)
+      throws SubscriptionException {
+    acquireReadLock();
+    try {
+      checkBeforeUnsubscribeInternal(unsubscribeReq);
+    } finally {
+      releaseReadLock();
+    }
+  }
+
+  private void checkBeforeUnsubscribeInternal(TUnsubscribeReq unsubscribeReq)
+      throws SubscriptionException {
+    // 1. Check if the consumer exists
+    // NOTE: consumer id may be null if drop subscription by session
+    if (Objects.nonNull(unsubscribeReq.getConsumerId())) {
+      if (!isConsumerExisted(unsubscribeReq.getConsumerGroupId(), unsubscribeReq.getConsumerId())) {
+        // There is no consumer with the same consumerId and consumerGroupId,
+        // we should end the procedure
+        final String exceptionMessage =
+            String.format(
+                "Failed to unsubscribe because the consumer %s in consumer group %s does not exist",
+                unsubscribeReq.getConsumerId(), unsubscribeReq.getConsumerGroupId());
+        LOGGER.warn(exceptionMessage);
+        throw new SubscriptionException(exceptionMessage);
+      }
+    }
+
+    // 2. Check if all topics exist. No need to check if already subscribed.
+    for (String topic : unsubscribeReq.getTopicNames()) {
+      if (!isTopicExisted(topic, unsubscribeReq.isTableModel)) {
+        final String exceptionMessage =
+            String.format("Failed to unsubscribe because the topic %s does not exist", topic);
+        LOGGER.warn(exceptionMessage);
+        throw new SubscriptionException(exceptionMessage);
+      }
+    }
+  }
+
+  public DataSet showSubscriptions() {
+    acquireReadLock();
+    try {
+      return new SubscriptionTableResp(
+          new TSStatus(TSStatusCode.SUCCESS_STATUS.getStatusCode()),
+          getAllSubscriptionMeta(),
+          getAllConsumerGroupMeta());
+    } finally {
+      releaseReadLock();
+    }
+  }
+
+  private List<SubscriptionMeta> getAllSubscriptionMeta() {
+    return getAllSubscriptionMetaInternal(null);
+  }
+
+  private List<SubscriptionMeta> getAllSubscriptionMetaInternal(
+      @Nullable Predicate<TopicMeta> predicate) {
+    List<SubscriptionMeta> allSubscriptions = new ArrayList<>();
+    for (TopicMeta topicMeta : topicMetaKeeper.getAllTopicMeta()) {
+      if (Objects.nonNull(predicate) && !predicate.test(topicMeta)) {
+        continue;
+      }
+      for (String consumerGroupId :
+          consumerGroupMetaKeeper.getSubscribedConsumerGroupIds(topicMeta.getTopicName())) {
+        Set<String> subscribedConsumerIDs =
+            consumerGroupMetaKeeper.getConsumersSubscribingTopic(
+                consumerGroupId, topicMeta.getTopicName());
+        Optional<Long> creationTime =
+            consumerGroupMetaKeeper.getSubscriptionCreationTime(
+                consumerGroupId, topicMeta.getTopicName());
+        if (!subscribedConsumerIDs.isEmpty()) {
+          allSubscriptions.add(
+              new SubscriptionMeta(
+                  topicMeta, consumerGroupId, subscribedConsumerIDs, creationTime.orElse(null)));
+        }
+      }
+    }
+    return allSubscriptions;
+  }
+
+  public List<ConsumerGroupMeta> getAllConsumerGroupMeta() {
+    return StreamSupport.stream(
+            consumerGroupMetaKeeper.getAllConsumerGroupMeta().spliterator(), false)
+        .collect(Collectors.toList());
+  }
+
+  public Optional<Pair<String, String>> parseSubscriptionId(
+      String subscriptionId, boolean isTableModel) {
+    acquireReadLock();
+    try {
+      List<SubscriptionMeta> allSubscriptions =
+          getAllSubscriptionMetaInternal(topicMeta -> topicMeta.visibleUnder(isTableModel));
+      for (SubscriptionMeta subscriptionMeta : allSubscriptions) {
+        if (Objects.equals(subscriptionId, subscriptionMeta.getSubscriptionId())) {
+          return Optional.of(
+              new Pair<>(
+                  subscriptionMeta.getTopicMeta().getTopicName(),
+                  subscriptionMeta.getConsumerGroupId()));
+        }
+      }
+      return Optional.empty();
+    } finally {
+      releaseReadLock();
+    }
+  }
+
+  /////////////////////////////////  Snapshot  /////////////////////////////////
+
+  @Override
+  public boolean processTakeSnapshot(File snapshotDir) throws IOException {
+    acquireReadLock();
+    try {
+      final File snapshotFile = new File(snapshotDir, SNAPSHOT_FILE_NAME);
+      if (snapshotFile.exists() && snapshotFile.isFile()) {
+        LOGGER.error(
+            ConfigNodeMessages
+                .FAILED_TO_TAKE_SUBSCRIPTION_SNAPSHOT_BECAUSE_SNAPSHOT_FILE_IS_ALREADY,
+            snapshotFile.getAbsolutePath());
+        return false;
+      }
+
+      try (final FileOutputStream fileOutputStream = new FileOutputStream(snapshotFile)) {
+        topicMetaKeeper.processTakeSnapshot(fileOutputStream);
+        consumerGroupMetaKeeper.processTakeSnapshot(fileOutputStream);
+        commitProgressKeeper.processTakeSnapshot(fileOutputStream);
+        fileOutputStream.getFD().sync();
+      }
+
+      return true;
+    } finally {
+      releaseReadLock();
+    }
+  }
+
+  @Override
+  public void processLoadSnapshot(File snapshotDir) throws IOException {
+    acquireWriteLock();
+    try {
+      final File snapshotFile = new File(snapshotDir, SNAPSHOT_FILE_NAME);
+      if (!snapshotFile.exists() || !snapshotFile.isFile()) {
+        LOGGER.error(
+            ConfigNodeMessages.FAILED_TO_LOAD_SUBSCRIPTION_SNAPSHOT_SNAPSHOT_FILE_IS_NOT_EXIST,
+            snapshotFile.getAbsolutePath());
+        return;
+      }
+
+      try (final FileInputStream fileInputStream = new FileInputStream(snapshotFile)) {
+        topicMetaKeeper.processLoadSnapshot(fileInputStream);
+        consumerGroupMetaKeeper.processLoadSnapshot(fileInputStream);
+        commitProgressKeeper.processLoadSnapshot(fileInputStream);
+      }
+    } finally {
+      releaseWriteLock();
+    }
+  }
+}
