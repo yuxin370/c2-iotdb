@@ -1,6 +1,6 @@
-# IoTDB + TsFile optimization workspace
+# Confidential CompressIoTDB
 
-本仓库把 Apache IoTDB 与 Apache TsFile 放在同一个 Git 工作区中，用于继续开发压缩列直算、过滤下推和聚合优化。
+本仓库把 Apache IoTDB 与 Apache TsFile 放在同一个 Git 工作区中，作为面向机密计算、压缩列直算、过滤下推和聚合优化的统一开发基础。
 
 ## 目录
 
