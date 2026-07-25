@@ -27,6 +27,7 @@ import org.apache.tsfile.read.common.block.column.ColumnEncoderFactory;
 import org.apache.tsfile.read.common.block.column.DeltaEncodedColumn;
 import org.apache.tsfile.read.common.block.column.DeltaEncodedColumn.SumCalculation;
 import org.apache.tsfile.read.common.block.column.DeltaEncodedColumn.SumSummary;
+import org.apache.tsfile.read.common.block.column.DictionaryColumn;
 import org.apache.tsfile.read.common.block.column.FloatColumn;
 import org.apache.tsfile.read.common.block.column.IntColumn;
 import org.apache.tsfile.utils.BytesUtils;
@@ -52,8 +53,11 @@ public class DeltaEncodedColumnTest {
     Assert.assertEquals(ColumnEncoding.DELTA, region.getEncoding());
     assertValues(region, 104, 109);
 
-    Column selected = column.getPositions(new int[] {3, 1, 2}, 0, 3);
+    int[] positions = new int[] {99, 3, 1, 2};
+    Column selected = column.getPositions(positions, 1, 3);
     Assert.assertEquals(ColumnEncoding.DICTIONARY, selected.getEncoding());
+    Assert.assertSame(positions, ((DictionaryColumn) selected).getRawIds());
+    Assert.assertEquals(1, ((DictionaryColumn) selected).getRawIdsOffset());
     assertValues(selected, 115, 104, 109);
 
     column.reverse();
@@ -180,11 +184,22 @@ public class DeltaEncodedColumnTest {
     DeltaEncodedColumn region = (DeltaEncodedColumn) column.getRegion(1, 2);
     Assert.assertEquals(213, region.getSumSummary().orElseThrow(AssertionError::new).getSum(), 0);
 
+    int[] selectedPositions = new int[] {0, 2};
     SumSummary selected =
-        column.getSumSummary(new int[] {0, 2}, 2).orElseThrow(AssertionError::new);
+        column.getSumSummary(selectedPositions, 2).orElseThrow(AssertionError::new);
     Assert.assertEquals(2, selected.getCount());
     Assert.assertEquals(209, selected.getSum(), 0);
     Assert.assertEquals(SumCalculation.PACK_FORMULA, selected.getCalculation());
+    Assert.assertSame(
+        selected, column.getSumSummary(selectedPositions, 2).orElseThrow(AssertionError::new));
+
+    int[] selectedWindow = new int[] {99, 0, 2, 99};
+    SumSummary selectedFromWindow =
+        column.getSumSummary(selectedWindow, 1, 2).orElseThrow(AssertionError::new);
+    Assert.assertEquals(209, selectedFromWindow.getSum(), 0);
+    Assert.assertSame(
+        selectedFromWindow,
+        column.getSumSummary(selectedWindow, 1, 2).orElseThrow(AssertionError::new));
 
     DeltaEncodedColumn negated =
         ((DeltaEncodedColumn) column.getRegion(1, 2))

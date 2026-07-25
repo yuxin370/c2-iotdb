@@ -66,6 +66,7 @@ public final class DeltaEncodedColumn implements Column {
   private int cachedIntValue;
   private long cachedLongValue;
   private volatile SumSummary cachedSumSummary;
+  private volatile SelectedSumSummary cachedSelectedSumSummary;
 
   private DeltaEncodedColumn(
       TSDataType dataType,
@@ -233,7 +234,7 @@ public final class DeltaEncodedColumn implements Column {
     }
     SumSummary result = cachedSumSummary;
     if (result == null) {
-      result = computeSumSummary(arrayOffset, positionCount, null);
+      result = computeSumSummary(arrayOffset, positionCount, null, 0);
       cachedSumSummary = result;
     }
     return Optional.of(result);
@@ -248,23 +249,40 @@ public final class DeltaEncodedColumn implements Column {
     if (rawFloatingPointBits) {
       return Optional.empty();
     }
-    return Optional.of(computeSumSummary(arrayOffset + positionOffset, length, null));
+    return Optional.of(computeSumSummary(arrayOffset + positionOffset, length, null, 0));
   }
 
   /**
    * Summarizes strictly increasing positions relative to this column's visible view.
    *
    * <p>The selected positions are consumed directly by the weighted-residual formula; bitmap and
-   * filter callers therefore do not have to reconstruct absolute values.
+   * filter callers therefore do not have to reconstruct absolute values. The array may be retained
+   * as a cache identity and must not be modified while this column is in use.
    */
   public Optional<SumSummary> getSumSummary(int[] selectedPositions, int selectedPositionCount) {
+    return getSumSummary(selectedPositions, 0, selectedPositionCount);
+  }
+
+  /**
+   * Summarizes a range of strictly increasing positions without copying the positions array.
+   *
+   * <p>The array may be retained as a cache identity and must not be modified while this column is
+   * in use. Reusing the same array range lets sibling aggregates share the first computed summary
+   * in constant time.
+   */
+  public Optional<SumSummary> getSumSummary(
+      int[] selectedPositions, int selectedPositionsOffset, int selectedPositionCount) {
     requireNonNull(selectedPositions, "selectedPositions is null");
-    if (selectedPositionCount < 0 || selectedPositionCount > selectedPositions.length) {
-      throw new IllegalArgumentException("selectedPositionCount is invalid");
+    checkArrayRange(selectedPositions, selectedPositionsOffset, selectedPositionCount);
+    SelectedSumSummary cached = cachedSelectedSumSummary;
+    if (cached != null
+        && cached.matches(
+            selectedPositions, selectedPositionsOffset, selectedPositionCount)) {
+      return Optional.of(cached.summary);
     }
     int previous = -1;
     for (int i = 0; i < selectedPositionCount; i++) {
-      int position = selectedPositions[i];
+      int position = selectedPositions[selectedPositionsOffset + i];
       if (position <= previous || position >= positionCount) {
         throw new IllegalArgumentException(
             "selected positions must be strictly increasing and inside the column");
@@ -274,7 +292,7 @@ public final class DeltaEncodedColumn implements Column {
     if (selectedPositionCount == positionCount) {
       boolean selectAll = true;
       for (int i = 0; i < selectedPositionCount; i++) {
-        if (selectedPositions[i] != i) {
+        if (selectedPositions[selectedPositionsOffset + i] != i) {
           selectAll = false;
           break;
         }
@@ -286,7 +304,16 @@ public final class DeltaEncodedColumn implements Column {
     if (rawFloatingPointBits && selectedPositionCount > 0) {
       return Optional.empty();
     }
-    return Optional.of(computeSumSummary(arrayOffset, selectedPositionCount, selectedPositions));
+    SumSummary summary =
+        computeSumSummary(
+            arrayOffset,
+            selectedPositionCount,
+            selectedPositions,
+            selectedPositionsOffset);
+    cachedSelectedSumSummary =
+        new SelectedSumSummary(
+            selectedPositions, selectedPositionsOffset, selectedPositionCount, summary);
+    return Optional.of(summary);
   }
 
   private Optional<DeltaEncodedColumn> withTransformedFirstValue(
@@ -588,11 +615,10 @@ public final class DeltaEncodedColumn implements Column {
   @Override
   public Column getPositions(int[] positions, int offset, int length) {
     checkArrayRange(positions, offset, length);
-    int[] ids = Arrays.copyOfRange(positions, offset, offset + length);
-    for (int id : ids) {
-      checkValidPosition(id, positionCount);
+    for (int i = 0; i < length; i++) {
+      checkValidPosition(positions[offset + i], positionCount);
     }
-    return DictionaryColumn.create(length, this, ids);
+    return DictionaryColumn.create(length, this, positions, offset);
   }
 
   @Override
@@ -660,6 +686,7 @@ public final class DeltaEncodedColumn implements Column {
     if (positionCount != count) {
       positionCount = count;
       cachedSumSummary = null;
+      cachedSelectedSumSummary = null;
     }
     if (cachedPosition >= arrayOffset + positionCount) {
       resetCache();
@@ -746,7 +773,10 @@ public final class DeltaEncodedColumn implements Column {
   }
 
   private SumSummary computeSumSummary(
-      int firstSelectedPosition, int selectedPositionCount, int[] selectedPositions) {
+      int firstSelectedPosition,
+      int selectedPositionCount,
+      int[] selectedPositions,
+      int selectedPositionsOffset) {
     if (selectedPositionCount == 0) {
       return new SumSummary(0, 0, SumCalculation.PACK_FORMULA);
     }
@@ -755,18 +785,32 @@ public final class DeltaEncodedColumn implements Column {
           firstSelectedPosition,
           selectedPositionCount,
           selectedPositions,
+          selectedPositionsOffset,
           SumCalculation.FIXED_POINT_VALUE_SCAN);
     }
-    return computeWeightedDeltaSum(firstSelectedPosition, selectedPositionCount, selectedPositions);
+    return computeWeightedDeltaSum(
+        firstSelectedPosition,
+        selectedPositionCount,
+        selectedPositions,
+        selectedPositionsOffset);
   }
 
   private SumSummary computeWeightedDeltaSum(
-      int firstSelectedPosition, int selectedPositionCount, int[] selectedPositions) {
+      int firstSelectedPosition,
+      int selectedPositionCount,
+      int[] selectedPositions,
+      int selectedPositionsOffset) {
     int maximumSelectedPosition =
-        selectedPositionAt(firstSelectedPosition, selectedPositions, selectedPositionCount - 1);
+        selectedPositionAt(
+            firstSelectedPosition,
+            selectedPositions,
+            selectedPositionsOffset,
+            selectedPositionCount - 1);
     long selectedPositionSum = 0;
     for (int i = 0; i < selectedPositionCount; i++) {
-      selectedPositionSum += selectedPositionAt(firstSelectedPosition, selectedPositions, i);
+      selectedPositionSum +=
+          selectedPositionAt(
+              firstSelectedPosition, selectedPositions, selectedPositionsOffset, i);
     }
 
     double weightedResidualSum = 0;
@@ -775,7 +819,11 @@ public final class DeltaEncodedColumn implements Column {
       int current = (int) firstValue;
       for (int residualIndex = 0; residualIndex < maximumSelectedPosition; residualIndex++) {
         while (selectedIndex < selectedPositionCount
-            && selectedPositionAt(firstSelectedPosition, selectedPositions, selectedIndex)
+            && selectedPositionAt(
+                    firstSelectedPosition,
+                    selectedPositions,
+                    selectedPositionsOffset,
+                    selectedIndex)
                 <= residualIndex) {
           selectedIndex++;
         }
@@ -789,6 +837,7 @@ public final class DeltaEncodedColumn implements Column {
               firstSelectedPosition,
               selectedPositionCount,
               selectedPositions,
+              selectedPositionsOffset,
               SumCalculation.OVERFLOW_SAFE_VALUE_SCAN);
         }
         weightedResidualSum += (double) (selectedPositionCount - selectedIndex) * residual;
@@ -803,7 +852,11 @@ public final class DeltaEncodedColumn implements Column {
     long current = firstValue;
     for (int residualIndex = 0; residualIndex < maximumSelectedPosition; residualIndex++) {
       while (selectedIndex < selectedPositionCount
-          && selectedPositionAt(firstSelectedPosition, selectedPositions, selectedIndex)
+          && selectedPositionAt(
+                  firstSelectedPosition,
+                  selectedPositions,
+                  selectedPositionsOffset,
+                  selectedIndex)
               <= residualIndex) {
         selectedIndex++;
       }
@@ -817,6 +870,7 @@ public final class DeltaEncodedColumn implements Column {
             firstSelectedPosition,
             selectedPositionCount,
             selectedPositions,
+            selectedPositionsOffset,
             SumCalculation.OVERFLOW_SAFE_VALUE_SCAN);
       }
       weightedResidualSum += (double) (selectedPositionCount - selectedIndex) * residual;
@@ -831,9 +885,14 @@ public final class DeltaEncodedColumn implements Column {
       int firstSelectedPosition,
       int selectedPositionCount,
       int[] selectedPositions,
+      int selectedPositionsOffset,
       SumCalculation calculation) {
     int maximumSelectedPosition =
-        selectedPositionAt(firstSelectedPosition, selectedPositions, selectedPositionCount - 1);
+        selectedPositionAt(
+            firstSelectedPosition,
+            selectedPositions,
+            selectedPositionsOffset,
+            selectedPositionCount - 1);
     int selectedIndex = 0;
     double sum = 0;
     if (isIntBacked(dataType)) {
@@ -845,7 +904,11 @@ public final class DeltaEncodedColumn implements Column {
           current += deltaMultiplier * ((int) minDeltaBase + residual);
         }
         if (position
-            == selectedPositionAt(firstSelectedPosition, selectedPositions, selectedIndex)) {
+            == selectedPositionAt(
+                firstSelectedPosition,
+                selectedPositions,
+                selectedPositionsOffset,
+                selectedIndex)) {
           sum += dataType == TSDataType.FLOAT ? (float) (current / divisor) : current;
           selectedIndex++;
           if (selectedIndex == selectedPositionCount) {
@@ -862,7 +925,11 @@ public final class DeltaEncodedColumn implements Column {
           current += deltaMultiplier * (minDeltaBase + residual);
         }
         if (position
-            == selectedPositionAt(firstSelectedPosition, selectedPositions, selectedIndex)) {
+            == selectedPositionAt(
+                firstSelectedPosition,
+                selectedPositions,
+                selectedPositionsOffset,
+                selectedIndex)) {
           sum += dataType == TSDataType.DOUBLE ? current / divisor : current;
           selectedIndex++;
           if (selectedIndex == selectedPositionCount) {
@@ -875,10 +942,13 @@ public final class DeltaEncodedColumn implements Column {
   }
 
   private int selectedPositionAt(
-      int firstSelectedPosition, int[] selectedPositions, int selectedIndex) {
+      int firstSelectedPosition,
+      int[] selectedPositions,
+      int selectedPositionsOffset,
+      int selectedIndex) {
     return selectedPositions == null
         ? firstSelectedPosition + selectedIndex
-        : firstSelectedPosition + selectedPositions[selectedIndex];
+        : firstSelectedPosition + selectedPositions[selectedPositionsOffset + selectedIndex];
   }
 
   private void resetCache() {
@@ -927,6 +997,7 @@ public final class DeltaEncodedColumn implements Column {
       BytesUtils.intToBytes(residual, packedResiduals, (i - 1) * Integer.SIZE, Integer.SIZE);
     }
     cachedSumSummary = null;
+    cachedSelectedSumSummary = null;
     resetCache();
   }
 
@@ -944,7 +1015,32 @@ public final class DeltaEncodedColumn implements Column {
       BytesUtils.longToBytes(residual, packedResiduals, (i - 1) * Long.SIZE, Long.SIZE);
     }
     cachedSumSummary = null;
+    cachedSelectedSumSummary = null;
     resetCache();
+  }
+
+  private static final class SelectedSumSummary {
+    private final int[] selectedPositions;
+    private final int selectedPositionsOffset;
+    private final int selectedPositionCount;
+    private final SumSummary summary;
+
+    private SelectedSumSummary(
+        int[] selectedPositions,
+        int selectedPositionsOffset,
+        int selectedPositionCount,
+        SumSummary summary) {
+      this.selectedPositions = selectedPositions;
+      this.selectedPositionsOffset = selectedPositionsOffset;
+      this.selectedPositionCount = selectedPositionCount;
+      this.summary = summary;
+    }
+
+    private boolean matches(int[] positions, int offset, int positionCount) {
+      return positions == selectedPositions
+          && offset == selectedPositionsOffset
+          && positionCount == selectedPositionCount;
+    }
   }
 
   /** Immutable SUM/COUNT metadata computed directly from one TS_2DIFF pack. */

@@ -54,11 +54,23 @@ public final class DictionaryColumn implements Column {
   private volatile int uniqueIds = -1;
   // isSequentialIds is only valid when uniqueIds is computed
   private volatile boolean isSequentialIds;
+  // 0 means unknown, 1 means strictly increasing, -1 means not strictly increasing.
+  private volatile byte strictlyIncreasingIds;
   private final DictionaryId dictionarySourceId;
   private final boolean mayHaveNull;
 
   public static Column create(int positionCount, Column dictionary, int[] ids) {
     return createInternal(0, positionCount, dictionary, ids, randomDictionaryId());
+  }
+
+  /**
+   * Creates a dictionary view over a range of {@code ids} without copying that range.
+   *
+   * <p>The ids array may be retained by the returned column and must not be modified afterwards.
+   */
+  public static Column create(
+      int positionCount, Column dictionary, int[] ids, int idsOffset) {
+    return createInternal(idsOffset, positionCount, dictionary, ids, randomDictionaryId());
   }
 
   /** This should not only be used when creating a projection of another dictionary Column. */
@@ -151,6 +163,26 @@ public final class DictionaryColumn implements Column {
 
   public int getRawIdsOffset() {
     return idsOffset;
+  }
+
+  /** Returns whether this logical view references dictionary entries in strictly increasing order. */
+  public boolean hasStrictlyIncreasingIds() {
+    byte result = strictlyIncreasingIds;
+    if (result != 0) {
+      return result > 0;
+    }
+    boolean increasing = true;
+    int previous = -1;
+    for (int position = 0; position < positionCount; position++) {
+      int id = ids[idsOffset + position];
+      if (id <= previous) {
+        increasing = false;
+        break;
+      }
+      previous = id;
+    }
+    strictlyIncreasingIds = (byte) (increasing ? 1 : -1);
+    return increasing;
   }
 
   /** Creates a projection with a transformed dictionary while reusing this column's logical ids. */
@@ -408,6 +440,7 @@ public final class DictionaryColumn implements Column {
   @Override
   public void setPositionCount(int count) {
     positionCount = count;
+    strictlyIncreasingIds = 0;
   }
 
   @Override

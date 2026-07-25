@@ -110,19 +110,26 @@ public class TsBlockUtil {
             unFilteredBlock, builder, keepCurrentRow, paginationController);
 
     // construct value columns
+    int[] selectedPositions = null;
+    int selectedPositionCount = -1;
     for (int i = 0; i < builder.getValueColumnBuilders().length; i++) {
       ColumnBuilder columnBuilder = builder.getColumnBuilder(i);
       if (columnBuilder instanceof SegmentedColumnBuilder) {
-        int[] selectedPositions = new int[builder.getPositionCount()];
-        int selectedCount = 0;
-        for (int rowIndex = 0; rowIndex < readEndIndex; rowIndex++) {
-          if (keepCurrentRow[rowIndex]) {
-            selectedPositions[selectedCount++] = rowIndex;
+        if (selectedPositions == null) {
+          selectedPositions = new int[builder.getPositionCount()];
+          selectedPositionCount = 0;
+          for (int rowIndex = 0; rowIndex < readEndIndex; rowIndex++) {
+            if (keepCurrentRow[rowIndex]) {
+              selectedPositions[selectedPositionCount++] = rowIndex;
+            }
           }
         }
         ((SegmentedColumnBuilder) columnBuilder)
             .appendPositions(
-                unFilteredBlock.getValueColumns()[i], selectedPositions, 0, selectedCount);
+                unFilteredBlock.getValueColumns()[i],
+                selectedPositions,
+                0,
+                selectedPositionCount);
         continue;
       }
       for (int rowIndex = 0; rowIndex < readEndIndex; rowIndex++) {
