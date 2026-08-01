@@ -22,6 +22,7 @@ package org.apache.tsfile.read.reader.chunk;
 import org.apache.tsfile.compress.IUnCompressor;
 import org.apache.tsfile.encrypt.EncryptParameter;
 import org.apache.tsfile.encrypt.IDecryptor;
+import org.apache.tsfile.encrypt.PageDataCrypto;
 import org.apache.tsfile.file.MetaMarker;
 import org.apache.tsfile.file.header.ChunkHeader;
 import org.apache.tsfile.file.header.PageHeader;
@@ -215,13 +216,13 @@ public class ChunkReader extends AbstractChunkReader {
     int compressedPageBodyLength = pageHeader.getCompressedSize();
     byte[] uncompressedPageData = new byte[pageHeader.getUncompressedSize()];
     try {
-      byte[] decryptedPageData =
-          decryptor.decrypt(
-              compressedPageData.array(),
-              compressedPageData.arrayOffset() + compressedPageData.position(),
-              compressedPageBodyLength);
+      ByteBuffer decryptedPageData = PageDataCrypto.decrypt(compressedPageData, decryptor);
       unCompressor.uncompress(
-          decryptedPageData, 0, compressedPageBodyLength, uncompressedPageData, 0);
+          decryptedPageData.array(),
+          decryptedPageData.arrayOffset() + decryptedPageData.position(),
+          decryptedPageData.remaining(),
+          uncompressedPageData,
+          0);
     } catch (Exception e) {
       throw new IOException(
           Messages.format(

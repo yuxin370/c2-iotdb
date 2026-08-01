@@ -68,8 +68,7 @@ public final class DictionaryColumn implements Column {
    *
    * <p>The ids array may be retained by the returned column and must not be modified afterwards.
    */
-  public static Column create(
-      int positionCount, Column dictionary, int[] ids, int idsOffset) {
+  public static Column create(int positionCount, Column dictionary, int[] ids, int idsOffset) {
     return createInternal(idsOffset, positionCount, dictionary, ids, randomDictionaryId());
   }
 
@@ -165,7 +164,9 @@ public final class DictionaryColumn implements Column {
     return idsOffset;
   }
 
-  /** Returns whether this logical view references dictionary entries in strictly increasing order. */
+  /**
+   * Returns whether this logical view references dictionary entries in strictly increasing order.
+   */
   public boolean hasStrictlyIncreasingIds() {
     byte result = strictlyIncreasingIds;
     if (result != 0) {

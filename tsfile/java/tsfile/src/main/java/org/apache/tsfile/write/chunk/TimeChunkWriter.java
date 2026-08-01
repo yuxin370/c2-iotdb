@@ -36,6 +36,7 @@ import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.utils.PublicBAOS;
 import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
 import org.apache.tsfile.write.page.TimePageWriter;
+import org.apache.tsfile.write.writer.AuthenticatedChunkPageWriter;
 import org.apache.tsfile.write.writer.TsFileIOWriter;
 
 import org.slf4j.Logger;
@@ -313,6 +314,18 @@ public class TimeChunkWriter {
       return;
     }
 
+    AuthenticatedChunkPageWriter.PreparedChunk prepared =
+        writer.prepareChunkPages(
+            measurementId,
+            compressionType,
+            TSDataType.VECTOR,
+            encodingType,
+            statistics,
+            pageBuffer,
+            numOfPages,
+            TsFileConstant.TIME_COLUMN_MASK);
+    int storedChunkSize = prepared == null ? pageBuffer.size() : prepared.size();
+
     // start to write this column chunk
     writer.startFlushChunk(
         measurementId,
@@ -320,19 +333,23 @@ public class TimeChunkWriter {
         TSDataType.VECTOR,
         encodingType,
         statistics,
-        pageBuffer.size(),
+        storedChunkSize,
         numOfPages,
         TsFileConstant.TIME_COLUMN_MASK);
 
     long dataOffset = writer.getPos();
 
     // write all pages of this column
-    writer.writeBytesToStream(pageBuffer);
+    if (prepared == null) {
+      writer.writeBytesToStream(pageBuffer);
+    } else {
+      writer.writePreparedChunk(prepared);
+    }
 
     int dataSize = (int) (writer.getPos() - dataOffset);
-    if (dataSize != pageBuffer.size()) {
+    if (dataSize != storedChunkSize) {
       throw new IOException(
-          Messages.format("error.write.chunk_bytes_inconsistent", dataSize, pageBuffer.size()));
+          Messages.format("error.write.chunk_bytes_inconsistent", dataSize, storedChunkSize));
     }
 
     writer.endCurrentChunk();

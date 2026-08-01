@@ -22,9 +22,8 @@ import org.apache.tsfile.compress.ICompressor;
 import org.apache.tsfile.encoding.encoder.Encoder;
 import org.apache.tsfile.encrypt.EncryptParameter;
 import org.apache.tsfile.encrypt.EncryptUtils;
-import org.apache.tsfile.encrypt.IEncryptor;
+import org.apache.tsfile.encrypt.PageDataCrypto;
 import org.apache.tsfile.file.metadata.enums.CompressionType;
-import org.apache.tsfile.file.metadata.enums.EncryptionType;
 import org.apache.tsfile.file.metadata.statistics.TimeStatistics;
 import org.apache.tsfile.utils.PublicBAOS;
 import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
@@ -137,46 +136,31 @@ public class TimePageWriter {
               pageData.array(), pageData.position(), uncompressedSize, compressedBytes);
     }
 
-    // write the page header to IOWriter
+    ByteBuffer storedPageData =
+        PageDataCrypto.encrypt(
+            compressor.getType().equals(CompressionType.UNCOMPRESSED)
+                ? pageData
+                : ByteBuffer.wrap(compressedBytes, 0, compressedSize),
+            encryptParam);
+    int storedSize = storedPageData.remaining();
+
+    // write the page header to IOWriter. compressedSize is the stored page-body size.
     int sizeWithoutStatistic = 0;
     if (first) {
       sizeWithoutStatistic +=
           ReadWriteForEncodingUtils.writeUnsignedVarInt(uncompressedSize, pageBuffer);
-      sizeWithoutStatistic +=
-          ReadWriteForEncodingUtils.writeUnsignedVarInt(compressedSize, pageBuffer);
+      sizeWithoutStatistic += ReadWriteForEncodingUtils.writeUnsignedVarInt(storedSize, pageBuffer);
     } else {
       ReadWriteForEncodingUtils.writeUnsignedVarInt(uncompressedSize, pageBuffer);
-      ReadWriteForEncodingUtils.writeUnsignedVarInt(compressedSize, pageBuffer);
+      ReadWriteForEncodingUtils.writeUnsignedVarInt(storedSize, pageBuffer);
       statistics.serialize(pageBuffer);
     }
 
     // write page content to temp PBAOS
     logger.trace(
         "start to flush a time page data into buffer, buffer position {} ", pageBuffer.size());
-    IEncryptor encryptor = IEncryptor.getEncryptor(encryptParam);
-    if (compressor.getType().equals(CompressionType.UNCOMPRESSED)) {
-      if (encryptor.getEncryptionType().equals(EncryptionType.UNENCRYPTED)) {
-        try (WritableByteChannel channel = Channels.newChannel(pageBuffer)) {
-          channel.write(pageData);
-        }
-      } else {
-        byte[] encryptedBytes = null;
-        encryptedBytes = encryptor.encrypt(pageData.array(), pageData.position(), uncompressedSize);
-        // data is never a directByteBuffer now, so we can use data.array()
-        int encryptedSize = encryptedBytes.length;
-        pageBuffer.write(encryptedBytes, 0, encryptedSize);
-      }
-
-    } else {
-      if (encryptor.getEncryptionType().equals(EncryptionType.UNENCRYPTED)) {
-        pageBuffer.write(compressedBytes, 0, compressedSize);
-      } else {
-        byte[] encryptedBytes = null;
-        encryptedBytes = encryptor.encrypt(compressedBytes, 0, compressedSize);
-        // data is never a directByteBuffer now, so we can use data.array()
-        int encryptedSize = encryptedBytes.length;
-        pageBuffer.write(encryptedBytes, 0, encryptedSize);
-      }
+    try (WritableByteChannel channel = Channels.newChannel(pageBuffer)) {
+      channel.write(storedPageData);
     }
     logger.trace(
         "finish flushing a time page data into buffer, buffer position {} ", pageBuffer.size());

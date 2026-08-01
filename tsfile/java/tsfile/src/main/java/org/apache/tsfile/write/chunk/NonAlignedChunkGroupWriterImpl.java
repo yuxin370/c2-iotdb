@@ -187,10 +187,13 @@ public class NonAlignedChunkGroupWriterImpl implements IChunkGroupWriter {
     // groupWriter.getCurrentChunkGroupSize().
     sealAllChunks();
     long currentChunkGroupSize = getCurrentChunkGroupSize();
+    long startPosition = fileWriter.getPos();
     for (IChunkWriter seriesWriter : chunkWriters.values()) {
       seriesWriter.writeToFileWriter(fileWriter);
     }
-    return currentChunkGroupSize;
+    return fileWriter.isAuthenticatedSegmentsEnabled()
+        ? fileWriter.getPos() - startPosition
+        : currentChunkGroupSize;
   }
 
   @Override

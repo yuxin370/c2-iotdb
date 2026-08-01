@@ -73,11 +73,12 @@ public class DataSetWithoutTimeGenerator extends QueryDataSet {
 
     for (int i = 0; i < paths.size(); i++) {
       AbstractFileSeriesReader reader = readers.get(i);
-      if (!reader.hasNextBatch()) {
+      BatchData data = nextNonEmptyBatch(reader);
+      if (data == null) {
         batchDataList.add(new BatchData());
         hasDataRemaining.add(false);
       } else {
-        batchDataList.add(reader.nextBatch());
+        batchDataList.add(data);
         hasDataRemaining.add(true);
       }
     }
@@ -115,14 +116,10 @@ public class DataSetWithoutTimeGenerator extends QueryDataSet {
 
         if (!data.hasCurrent()) {
           AbstractFileSeriesReader reader = readers.get(i);
-          if (reader.hasNextBatch()) {
-            data = reader.nextBatch();
-            if (data.hasCurrent()) {
-              batchDataList.set(i, data);
-              timeHeapPut(data.currentTime());
-            } else {
-              hasDataRemaining.set(i, false);
-            }
+          data = nextNonEmptyBatch(reader);
+          if (data != null) {
+            batchDataList.set(i, data);
+            timeHeapPut(data.currentTime());
           } else {
             hasDataRemaining.set(i, false);
           }
@@ -135,6 +132,16 @@ public class DataSetWithoutTimeGenerator extends QueryDataSet {
       }
     }
     return rowRecord;
+  }
+
+  private static BatchData nextNonEmptyBatch(AbstractFileSeriesReader reader) throws IOException {
+    while (reader.hasNextBatch()) {
+      BatchData data = reader.nextBatch();
+      if (data.hasCurrent()) {
+        return data;
+      }
+    }
+    return null;
   }
 
   /** keep heap from storing duplicate time. */

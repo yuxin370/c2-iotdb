@@ -109,6 +109,10 @@ public class ValuePageReader {
     }
   }
 
+  private void prepareColumnBuilderData(ColumnBuilder columnBuilder) throws IOException {
+    uncompressDataIfNecessary();
+  }
+
   /**
    * return a BatchData with the corresponding timeBatch, the BatchData's dataType is same as this
    * sub sensor
@@ -302,7 +306,7 @@ public class ValuePageReader {
   public void writeColumnBuilderWithNextBatch(
       int readEndIndex, ColumnBuilder columnBuilder, boolean[] keepCurrentRow, boolean[] isDeleted)
       throws IOException {
-    uncompressDataIfNecessary();
+    prepareColumnBuilderData(columnBuilder);
     if (valueBuffer == null) {
       for (int i = 0; i < readEndIndex; i++) {
         if (keepCurrentRow[i]) {
@@ -410,7 +414,7 @@ public class ValuePageReader {
 
   public void writeColumnBuilderWithNextBatch(
       int readEndIndex, ColumnBuilder columnBuilder, boolean[] keepCurrentRow) throws IOException {
-    uncompressDataIfNecessary();
+    prepareColumnBuilderData(columnBuilder);
     if (valueBuffer == null) {
       for (int i = 0; i < readEndIndex; i++) {
         if (keepCurrentRow[i]) {
@@ -490,7 +494,7 @@ public class ValuePageReader {
 
   public void writeColumnBuilderWithNextBatch(
       int readStartIndex, int readEndIndex, ColumnBuilder columnBuilder) throws IOException {
-    uncompressDataIfNecessary();
+    prepareColumnBuilderData(columnBuilder);
     if (valueBuffer == null) {
       columnBuilder.appendNull(readEndIndex - readStartIndex);
       return;
@@ -675,7 +679,7 @@ public class ValuePageReader {
           pendingStart = -1;
           pendingLength = 0;
         }
-        currentSegment = valueDecoder.readColumn(valueBuffer, dataType);
+        currentSegment = readNextDirectColumn();
         segmentPosition = 0;
       }
 
@@ -712,7 +716,7 @@ public class ValuePageReader {
       throws IOException {
     int decodedPosition = 0;
     while (decodedPosition < readEndIndex) {
-      Column segment = valueDecoder.readColumn(valueBuffer, dataType);
+      Column segment = readNextDirectColumn();
       int segmentEnd = decodedPosition + segment.getPositionCount();
       int rangeStart = Math.max(readStartIndex, decodedPosition);
       int rangeEnd = Math.min(readEndIndex, segmentEnd);
@@ -721,6 +725,10 @@ public class ValuePageReader {
       }
       decodedPosition = segmentEnd;
     }
+  }
+
+  private Column readNextDirectColumn() throws IOException {
+    return valueDecoder.readColumn(valueBuffer, dataType);
   }
 
   private boolean shouldKeep(int rowIndex, boolean[] keepCurrentRow) {

@@ -126,10 +126,7 @@ public class TsBlockUtil {
         }
         ((SegmentedColumnBuilder) columnBuilder)
             .appendPositions(
-                unFilteredBlock.getValueColumns()[i],
-                selectedPositions,
-                0,
-                selectedPositionCount);
+                unFilteredBlock.getValueColumns()[i], selectedPositions, 0, selectedPositionCount);
         continue;
       }
       for (int rowIndex = 0; rowIndex < readEndIndex; rowIndex++) {

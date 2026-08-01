@@ -276,8 +276,7 @@ public final class DeltaEncodedColumn implements Column {
     checkArrayRange(selectedPositions, selectedPositionsOffset, selectedPositionCount);
     SelectedSumSummary cached = cachedSelectedSumSummary;
     if (cached != null
-        && cached.matches(
-            selectedPositions, selectedPositionsOffset, selectedPositionCount)) {
+        && cached.matches(selectedPositions, selectedPositionsOffset, selectedPositionCount)) {
       return Optional.of(cached.summary);
     }
     int previous = -1;
@@ -306,10 +305,7 @@ public final class DeltaEncodedColumn implements Column {
     }
     SumSummary summary =
         computeSumSummary(
-            arrayOffset,
-            selectedPositionCount,
-            selectedPositions,
-            selectedPositionsOffset);
+            arrayOffset, selectedPositionCount, selectedPositions, selectedPositionsOffset);
     cachedSelectedSumSummary =
         new SelectedSumSummary(
             selectedPositions, selectedPositionsOffset, selectedPositionCount, summary);
@@ -789,10 +785,7 @@ public final class DeltaEncodedColumn implements Column {
           SumCalculation.FIXED_POINT_VALUE_SCAN);
     }
     return computeWeightedDeltaSum(
-        firstSelectedPosition,
-        selectedPositionCount,
-        selectedPositions,
-        selectedPositionsOffset);
+        firstSelectedPosition, selectedPositionCount, selectedPositions, selectedPositionsOffset);
   }
 
   private SumSummary computeWeightedDeltaSum(
@@ -809,8 +802,7 @@ public final class DeltaEncodedColumn implements Column {
     long selectedPositionSum = 0;
     for (int i = 0; i < selectedPositionCount; i++) {
       selectedPositionSum +=
-          selectedPositionAt(
-              firstSelectedPosition, selectedPositions, selectedPositionsOffset, i);
+          selectedPositionAt(firstSelectedPosition, selectedPositions, selectedPositionsOffset, i);
     }
 
     double weightedResidualSum = 0;
@@ -853,10 +845,7 @@ public final class DeltaEncodedColumn implements Column {
     for (int residualIndex = 0; residualIndex < maximumSelectedPosition; residualIndex++) {
       while (selectedIndex < selectedPositionCount
           && selectedPositionAt(
-                  firstSelectedPosition,
-                  selectedPositions,
-                  selectedPositionsOffset,
-                  selectedIndex)
+                  firstSelectedPosition, selectedPositions, selectedPositionsOffset, selectedIndex)
               <= residualIndex) {
         selectedIndex++;
       }
@@ -905,10 +894,7 @@ public final class DeltaEncodedColumn implements Column {
         }
         if (position
             == selectedPositionAt(
-                firstSelectedPosition,
-                selectedPositions,
-                selectedPositionsOffset,
-                selectedIndex)) {
+                firstSelectedPosition, selectedPositions, selectedPositionsOffset, selectedIndex)) {
           sum += dataType == TSDataType.FLOAT ? (float) (current / divisor) : current;
           selectedIndex++;
           if (selectedIndex == selectedPositionCount) {
@@ -926,10 +912,7 @@ public final class DeltaEncodedColumn implements Column {
         }
         if (position
             == selectedPositionAt(
-                firstSelectedPosition,
-                selectedPositions,
-                selectedPositionsOffset,
-                selectedIndex)) {
+                firstSelectedPosition, selectedPositions, selectedPositionsOffset, selectedIndex)) {
           sum += dataType == TSDataType.DOUBLE ? current / divisor : current;
           selectedIndex++;
           if (selectedIndex == selectedPositionCount) {

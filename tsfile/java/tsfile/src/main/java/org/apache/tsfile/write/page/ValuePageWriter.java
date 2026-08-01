@@ -22,10 +22,9 @@ import org.apache.tsfile.compress.ICompressor;
 import org.apache.tsfile.encoding.encoder.Encoder;
 import org.apache.tsfile.encrypt.EncryptParameter;
 import org.apache.tsfile.encrypt.EncryptUtils;
-import org.apache.tsfile.encrypt.IEncryptor;
+import org.apache.tsfile.encrypt.PageDataCrypto;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.file.metadata.enums.CompressionType;
-import org.apache.tsfile.file.metadata.enums.EncryptionType;
 import org.apache.tsfile.file.metadata.statistics.Statistics;
 import org.apache.tsfile.utils.Binary;
 import org.apache.tsfile.utils.PublicBAOS;
@@ -67,6 +66,8 @@ public class ValuePageWriter {
 
   private final PublicBAOS bitmapOut;
 
+  private TSDataType dataType;
+
   private static final int MASK = 1 << 7;
 
   public ValuePageWriter(Encoder valueEncoder, ICompressor compressor, TSDataType dataType) {
@@ -76,6 +77,7 @@ public class ValuePageWriter {
     this.bitmapOut = new PublicBAOS();
     this.valueEncoder = valueEncoder;
     this.statistics = Statistics.getStatsByType(dataType);
+    this.dataType = dataType;
     this.compressor = compressor;
     this.encryptParam = EncryptUtils.getEncryptParameter();
   }
@@ -91,6 +93,7 @@ public class ValuePageWriter {
     this.bitmapOut = new PublicBAOS();
     this.valueEncoder = valueEncoder;
     this.statistics = Statistics.getStatsByType(dataType);
+    this.dataType = dataType;
     this.compressor = compressor;
     this.encryptParam = encryptParam;
   }
@@ -298,44 +301,29 @@ public class ValuePageWriter {
               pageData.array(), pageData.position(), uncompressedSize, compressedBytes);
     }
 
-    // write the page header to IOWriter
+    ByteBuffer storedPageData =
+        PageDataCrypto.encrypt(
+            compressor.getType().equals(CompressionType.UNCOMPRESSED)
+                ? pageData
+                : ByteBuffer.wrap(compressedBytes, 0, compressedSize),
+            encryptParam);
+    int storedSize = storedPageData.remaining();
+
+    // write the page header to IOWriter. compressedSize is the stored page-body size.
     int sizeWithoutStatistic = 0;
     if (first) {
       sizeWithoutStatistic +=
           ReadWriteForEncodingUtils.writeUnsignedVarInt(uncompressedSize, pageBuffer);
-      sizeWithoutStatistic +=
-          ReadWriteForEncodingUtils.writeUnsignedVarInt(compressedSize, pageBuffer);
+      sizeWithoutStatistic += ReadWriteForEncodingUtils.writeUnsignedVarInt(storedSize, pageBuffer);
     } else {
       ReadWriteForEncodingUtils.writeUnsignedVarInt(uncompressedSize, pageBuffer);
-      ReadWriteForEncodingUtils.writeUnsignedVarInt(compressedSize, pageBuffer);
+      ReadWriteForEncodingUtils.writeUnsignedVarInt(storedSize, pageBuffer);
       statistics.serialize(pageBuffer);
     }
-    IEncryptor encryptor = IEncryptor.getEncryptor(encryptParam);
     // write page content to temp PBAOS
     logger.trace("start to flush a page data into buffer, buffer position {} ", pageBuffer.size());
-    if (compressor.getType().equals(CompressionType.UNCOMPRESSED)) {
-      if (encryptor.getEncryptionType().equals(EncryptionType.UNENCRYPTED)) {
-        try (WritableByteChannel channel = Channels.newChannel(pageBuffer)) {
-          channel.write(pageData);
-        }
-      } else {
-        byte[] encryptedBytes = null;
-        encryptedBytes = encryptor.encrypt(pageData.array(), pageData.position(), uncompressedSize);
-        // data is never a directByteBuffer now, so we can use data.array()
-        int encryptedSize = encryptedBytes.length;
-        pageBuffer.write(encryptedBytes, 0, encryptedSize);
-      }
-
-    } else {
-      if (encryptor.getEncryptionType().equals(EncryptionType.UNENCRYPTED)) {
-        pageBuffer.write(compressedBytes, 0, compressedSize);
-      } else {
-        byte[] encryptedBytes = null;
-        encryptedBytes = encryptor.encrypt(compressedBytes, 0, compressedSize);
-        // data is never a directByteBuffer now, so we can use data.array()
-        int encryptedSize = encryptedBytes.length;
-        pageBuffer.write(encryptedBytes, 0, encryptedSize);
-      }
+    try (WritableByteChannel channel = Channels.newChannel(pageBuffer)) {
+      channel.write(storedPageData);
     }
     logger.trace("start to flush a page data into buffer, buffer position {} ", pageBuffer.size());
     return sizeWithoutStatistic;
@@ -358,6 +346,7 @@ public class ValuePageWriter {
     bitmap = 0;
     valueOut.reset();
     statistics = Statistics.getStatsByType(dataType);
+    this.dataType = dataType;
   }
 
   public void setValueEncoder(Encoder encoder) {

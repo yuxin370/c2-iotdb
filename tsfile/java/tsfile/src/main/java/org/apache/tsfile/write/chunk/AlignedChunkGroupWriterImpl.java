@@ -318,11 +318,14 @@ public class AlignedChunkGroupWriterImpl implements IChunkGroupWriter {
     // groupWriter.getCurrentChunkGroupSize().
     sealAllChunks();
     long currentChunkGroupSize = getCurrentChunkGroupSize();
+    long startPosition = tsfileWriter.getPos();
     timeChunkWriter.writeToFileWriter(tsfileWriter);
     for (ValueChunkWriter valueChunkWriter : valueChunkWriterMap.values()) {
       valueChunkWriter.writeToFileWriter(tsfileWriter);
     }
-    return currentChunkGroupSize;
+    return tsfileWriter.isAuthenticatedSegmentsEnabled()
+        ? tsfileWriter.getPos() - startPosition
+        : currentChunkGroupSize;
   }
 
   @Override

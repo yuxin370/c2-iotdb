@@ -23,8 +23,6 @@ import org.apache.tsfile.annotations.TsFileApi;
 import org.apache.tsfile.common.conf.TSFileConfig;
 import org.apache.tsfile.common.conf.TSFileDescriptor;
 import org.apache.tsfile.encrypt.EncryptParameter;
-import org.apache.tsfile.encrypt.EncryptUtils;
-import org.apache.tsfile.encrypt.IEncryptor;
 import org.apache.tsfile.file.metadata.IDeviceID;
 import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.write.chunk.AlignedChunkGroupWriterImpl;
@@ -44,7 +42,6 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.TreeMap;
 
 abstract class AbstractTableModelTsFileWriter implements ITsFileWriter {
@@ -123,21 +120,8 @@ abstract class AbstractTableModelTsFileWriter implements ITsFileWriter {
       LOG.warn(Messages.get("log.write.page_size_warn"), pageSize, chunkGroupSizeThreshold);
     }
 
-    this.secondEncryptParam = EncryptUtils.getEncryptParameter(firstEncryptParam);
-    String encryptLevel;
-    if (firstEncryptParam != null
-        && !Objects.equals(firstEncryptParam.getType(), "UNENCRYPTED")
-        && !Objects.equals(firstEncryptParam.getType(), "org.apache.tsfile.encrypt.UNENCRYPTED")) {
-      encryptLevel = "2";
-      String str =
-          EncryptUtils.getKeyStr(
-              IEncryptor.getEncryptor(firstEncryptParam.getType(), firstEncryptParam.getKey())
-                  .encrypt(secondEncryptParam.getKey()));
-      fileWriter.setEncryptParam(encryptLevel, secondEncryptParam.getType(), str);
-    } else {
-      encryptLevel = "0";
-      fileWriter.setEncryptParam(encryptLevel, "org.apache.tsfile.encrypt.UNENCRYPTED", "");
-    }
+    fileWriter.setEncryptParam(firstEncryptParam);
+    this.secondEncryptParam = fileWriter.getDataEncryptParam();
   }
 
   protected IChunkGroupWriter tryToInitialGroupWriter(

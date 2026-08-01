@@ -23,6 +23,7 @@ import org.apache.tsfile.compress.IUnCompressor;
 import org.apache.tsfile.encrypt.EncryptParameter;
 import org.apache.tsfile.encrypt.EncryptUtils;
 import org.apache.tsfile.encrypt.IDecryptor;
+import org.apache.tsfile.encrypt.PageDataCrypto;
 import org.apache.tsfile.file.header.PageHeader;
 import org.apache.tsfile.i18n.Messages;
 
@@ -38,6 +39,8 @@ public class LazyLoadPageData {
   private final IUnCompressor unCompressor;
 
   private final EncryptParameter encryptParam;
+
+  private IDecryptor decryptor;
 
   public LazyLoadPageData(byte[] data, int offset, IUnCompressor unCompressor) {
     this.chunkData = data;
@@ -55,14 +58,15 @@ public class LazyLoadPageData {
   }
 
   public ByteBuffer uncompressPageData(PageHeader pageHeader) throws IOException {
-    int compressedPageBodyLength = pageHeader.getCompressedSize();
     byte[] uncompressedPageData = new byte[pageHeader.getUncompressedSize()];
-    IDecryptor decryptor = IDecryptor.getDecryptor(encryptParam);
-    byte[] decryptedPageData =
-        decryptor.decrypt(chunkData, pageDataOffset, compressedPageBodyLength);
+    ByteBuffer decryptedPageData = PageDataCrypto.decrypt(pageData(pageHeader), getDecryptor());
     try {
       unCompressor.uncompress(
-          decryptedPageData, 0, compressedPageBodyLength, uncompressedPageData, 0);
+          decryptedPageData.array(),
+          decryptedPageData.arrayOffset() + decryptedPageData.position(),
+          decryptedPageData.remaining(),
+          uncompressedPageData,
+          0);
     } catch (Exception e) {
       throw new IOException(
           Messages.format(
@@ -73,6 +77,17 @@ public class LazyLoadPageData {
               e.getMessage()));
     }
     return ByteBuffer.wrap(uncompressedPageData);
+  }
+
+  private ByteBuffer pageData(PageHeader pageHeader) {
+    return ByteBuffer.wrap(chunkData, pageDataOffset, pageHeader.getCompressedSize());
+  }
+
+  private IDecryptor getDecryptor() {
+    if (decryptor == null) {
+      decryptor = IDecryptor.getDecryptor(encryptParam);
+    }
+    return decryptor;
   }
 
   public IUnCompressor getUnCompressor() {

@@ -34,6 +34,7 @@ import org.apache.tsfile.utils.PublicBAOS;
 import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
 import org.apache.tsfile.write.page.PageWriter;
 import org.apache.tsfile.write.schema.IMeasurementSchema;
+import org.apache.tsfile.write.writer.AuthenticatedChunkPageWriter;
 import org.apache.tsfile.write.writer.TsFileIOWriter;
 
 import org.slf4j.Logger;
@@ -494,28 +495,46 @@ public class ChunkWriterImpl implements IChunkWriter {
       return;
     }
 
-    // start to write this column chunk
-    writer.startFlushChunk(
+    String finalMeasurementName =
         measurementNameRemapper == null
             ? measurementSchema.getMeasurementName()
-            : measurementNameRemapper.apply(measurementSchema.getMeasurementName()),
+            : measurementNameRemapper.apply(measurementSchema.getMeasurementName());
+    AuthenticatedChunkPageWriter.PreparedChunk prepared =
+        writer.prepareChunkPages(
+            finalMeasurementName,
+            compressor.getType(),
+            measurementSchema.getType(),
+            measurementSchema.getEncodingType(),
+            statistics,
+            pageBuffer,
+            numOfPages,
+            0);
+    int storedChunkSize = prepared == null ? pageBuffer.size() : prepared.size();
+
+    // start to write this column chunk
+    writer.startFlushChunk(
+        finalMeasurementName,
         compressor.getType(),
         measurementSchema.getType(),
         measurementSchema.getEncodingType(),
         statistics,
-        pageBuffer.size(),
+        storedChunkSize,
         numOfPages,
         0);
 
     long dataOffset = writer.getPos();
 
     // write all pages of this column
-    writer.writeBytesToStream(pageBuffer);
+    if (prepared == null) {
+      writer.writeBytesToStream(pageBuffer);
+    } else {
+      writer.writePreparedChunk(prepared);
+    }
 
     int dataSize = (int) (writer.getPos() - dataOffset);
-    if (dataSize != pageBuffer.size()) {
+    if (dataSize != storedChunkSize) {
       throw new IOException(
-          Messages.format("error.write.chunk_bytes_inconsistent", dataSize, pageBuffer.size()));
+          Messages.format("error.write.chunk_bytes_inconsistent", dataSize, storedChunkSize));
     }
 
     writer.endCurrentChunk();
