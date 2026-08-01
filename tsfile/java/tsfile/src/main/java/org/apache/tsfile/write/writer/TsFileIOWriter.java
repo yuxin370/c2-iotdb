@@ -24,6 +24,11 @@ import org.apache.tsfile.common.constant.TsFileConstant;
 import org.apache.tsfile.encrypt.EncryptParameter;
 import org.apache.tsfile.encrypt.EncryptUtils;
 import org.apache.tsfile.encrypt.IEncryptor;
+import org.apache.tsfile.encrypt.segment.AuthenticatedFileManifest;
+import org.apache.tsfile.encrypt.segment.AuthenticatedTsFileConfig;
+import org.apache.tsfile.encrypt.segment.AuthenticatedTsFileWriterSession;
+import org.apache.tsfile.encrypt.segment.CryptoHeaderV1;
+import org.apache.tsfile.encrypt.segment.EpochReservationV1;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.external.commons.io.FileUtils;
 import org.apache.tsfile.file.MetaMarker;
@@ -59,7 +64,9 @@ import org.slf4j.LoggerFactory;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.RandomAccessFile;
 import java.io.Serializable;
+import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -135,7 +142,19 @@ public class TsFileIOWriter implements AutoCloseable {
 
   protected String encryptKey;
 
+  /** The independent plaintext data-encryption key used by every page in this TsFile. */
+  protected EncryptParameter dataEncryptParam;
+
+  /** Prevents append writers from replacing the existing file's data-encryption key. */
+  private boolean preserveDataEncryptParam;
+
   private final List<FlushChunkMetadataListener> flushListeners = new ArrayList<>();
+
+  private AuthenticatedTsFileConfig authenticatedTsFileConfig;
+
+  private AuthenticatedTsFileWriterSession authenticatedSession;
+
+  private AuthenticatedChunkPageWriter authenticatedChunkPageWriter;
 
   protected String currentTable;
 
@@ -179,6 +198,24 @@ public class TsFileIOWriter implements AutoCloseable {
       resourceLogger.debug("{} writer is opened.", file.getName());
     }
     setEncryptParam(param);
+    startFile();
+  }
+
+  /** Creates an explicit feature-on TsFile version-5 CCDB-AS-1.0 writer. */
+  public TsFileIOWriter(File file, TSFileConfig conf, AuthenticatedTsFileConfig secureConfig)
+      throws IOException {
+    if (file == null || secureConfig == null) {
+      throw new IllegalArgumentException("file and secureConfig must be non-null");
+    }
+    this.out = FSFactoryProducer.getFileOutputFactory().getTsFileOutput(file.getPath(), false);
+    this.file = file;
+    this.authenticatedTsFileConfig = secureConfig;
+    this.dataEncryptParam = new EncryptParameter("org.apache.tsfile.encrypt.UNENCRYPTED", null);
+    setEncryptParam("0", "org.apache.tsfile.encrypt.UNENCRYPTED", null);
+    preserveDataEncryptParam = true;
+    if (resourceLogger.isDebugEnabled()) {
+      resourceLogger.debug("{} secure writer is opened.", file.getName());
+    }
     startFile();
   }
 
@@ -228,22 +265,47 @@ public class TsFileIOWriter implements AutoCloseable {
   }
 
   public void setEncryptParam(EncryptParameter param) {
+    if (preserveDataEncryptParam) {
+      return;
+    }
     if (param == null) {
+      dataEncryptParam = new EncryptParameter("org.apache.tsfile.encrypt.UNENCRYPTED", null);
       setEncryptParam("0", "org.apache.tsfile.encrypt.UNENCRYPTED", null);
     } else {
       if (!Objects.equals(param.getType(), "UNENCRYPTED")
           && !Objects.equals(param.getType(), "org.apache.tsfile.encrypt.UNENCRYPTED")) {
+        dataEncryptParam = EncryptUtils.generateFileEncryptParameter(param);
         String encryptLevel = "2";
-        String encryptType = param.getType();
+        String encryptType = dataEncryptParam.getType();
         String encryptKey =
             EncryptUtils.getKeyStr(
                 IEncryptor.getEncryptor(param.getType(), param.getKey())
-                    .encrypt(EncryptUtils.getEncryptParameter(param).getKey()));
+                    .encrypt(dataEncryptParam.getKey()));
         setEncryptParam(encryptLevel, encryptType, encryptKey);
       } else {
+        dataEncryptParam = new EncryptParameter("org.apache.tsfile.encrypt.UNENCRYPTED", null);
         setEncryptParam("0", "org.apache.tsfile.encrypt.UNENCRYPTED", null);
       }
     }
+  }
+
+  public EncryptParameter getDataEncryptParam() {
+    return dataEncryptParam;
+  }
+
+  /** Restores the encryption metadata and DEK of a complete TsFile before appending new pages. */
+  protected void restoreEncryptParam(
+      EncryptParameter existingDataEncryptParam,
+      int existingEncryptLevel,
+      String existingEncryptType,
+      byte[] existingWrappedKey) {
+    this.dataEncryptParam = existingDataEncryptParam;
+    String normalizedType =
+        existingEncryptType == null ? "org.apache.tsfile.encrypt.UNENCRYPTED" : existingEncryptType;
+    String wrappedKey =
+        existingWrappedKey == null ? "" : EncryptUtils.getKeyStr(existingWrappedKey);
+    setEncryptParam(String.valueOf(existingEncryptLevel), normalizedType, wrappedKey);
+    preserveDataEncryptParam = true;
   }
 
   public void addFlushListener(FlushChunkMetadataListener listener) {
@@ -263,12 +325,72 @@ public class TsFileIOWriter implements AutoCloseable {
 
   protected void startFile() throws IOException {
     out.write(MAGIC_STRING_BYTES);
-    out.write(VERSION_NUMBER_BYTE);
+    if (authenticatedTsFileConfig == null) {
+      out.write(VERSION_NUMBER_BYTE);
+      return;
+    }
+    out.write(TSFileConfig.VERSION_NUMBER_V5);
+    authenticatedSession =
+        AuthenticatedTsFileWriterSession.create(
+            authenticatedTsFileConfig,
+            authenticatedHeader -> {
+              out.write(toByteArray(authenticatedHeader));
+              AuthenticatedLifecycleTestFailpoint.hit(
+                  AuthenticatedLifecycleTestFailpoint.Point.BEFORE_CRYPTO_HEADER_FORCE);
+              out.force();
+              AuthenticatedLifecycleTestFailpoint.hit(
+                  AuthenticatedLifecycleTestFailpoint.Point.AFTER_CRYPTO_HEADER_FORCE);
+            },
+            authenticatedEpoch -> {
+              out.write(MetaMarker.CRYPTO_EPOCH);
+              out.write(toByteArray(authenticatedEpoch));
+              AuthenticatedLifecycleTestFailpoint.hit(
+                  AuthenticatedLifecycleTestFailpoint.Point.BEFORE_EPOCH_RESERVATION_FORCE);
+              out.force();
+              AuthenticatedLifecycleTestFailpoint.hit(
+                  AuthenticatedLifecycleTestFailpoint.Point.AFTER_EPOCH_RESERVATION_FORCE);
+            });
+    authenticatedChunkPageWriter = new AuthenticatedChunkPageWriter(authenticatedSession);
+  }
+
+  /** Activates a nonce-safe append generation after the old authenticated footer is truncated. */
+  protected final void resumeAuthenticatedSegments(
+      AuthenticatedTsFileConfig secureConfig,
+      CryptoHeaderV1 cryptoHeader,
+      EpochReservationV1 previousEpoch,
+      AuthenticatedFileManifest previousManifest)
+      throws IOException {
+    if (authenticatedSession != null || secureConfig == null) {
+      throw new IllegalStateException("authenticated append session is already active or missing");
+    }
+    authenticatedTsFileConfig = secureConfig;
+    dataEncryptParam = new EncryptParameter("org.apache.tsfile.encrypt.UNENCRYPTED", null);
+    setEncryptParam("0", "org.apache.tsfile.encrypt.UNENCRYPTED", null);
+    preserveDataEncryptParam = true;
+    authenticatedSession =
+        AuthenticatedTsFileWriterSession.resume(
+            secureConfig,
+            cryptoHeader,
+            previousEpoch,
+            previousManifest,
+            authenticatedEpoch -> {
+              out.write(MetaMarker.CRYPTO_EPOCH);
+              out.write(toByteArray(authenticatedEpoch));
+              AuthenticatedLifecycleTestFailpoint.hit(
+                  AuthenticatedLifecycleTestFailpoint.Point.BEFORE_EPOCH_RESERVATION_FORCE);
+              out.force();
+              AuthenticatedLifecycleTestFailpoint.hit(
+                  AuthenticatedLifecycleTestFailpoint.Point.AFTER_EPOCH_RESERVATION_FORCE);
+            });
+    authenticatedChunkPageWriter = new AuthenticatedChunkPageWriter(authenticatedSession);
   }
 
   public int startChunkGroup(IDeviceID deviceId) throws IOException {
     updateTableSize(deviceId);
     this.currentChunkGroupDeviceId = deviceId;
+    if (authenticatedChunkPageWriter != null) {
+      authenticatedChunkPageWriter.startChunkGroup(deviceId);
+    }
     if (logger.isDebugEnabled()) {
       logger.debug(Messages.get("log.write.start_chunk_group"), deviceId, out.getPosition());
     }
@@ -348,6 +470,49 @@ public class TsFileIOWriter implements AutoCloseable {
             numOfPages,
             mask);
     header.serializeTo(out.wrapAsStream());
+  }
+
+  public boolean isAuthenticatedSegmentsEnabled() {
+    return authenticatedSession != null;
+  }
+
+  public AuthenticatedChunkPageWriter.PreparedChunk prepareChunkPages(
+      String measurementId,
+      CompressionType compressionCodecName,
+      TSDataType tsDataType,
+      TSEncoding encodingType,
+      Statistics<? extends Serializable> statistics,
+      PublicBAOS pageBuffer,
+      int numOfPages,
+      int mask)
+      throws IOException {
+    if (authenticatedChunkPageWriter == null) {
+      return null;
+    }
+    return authenticatedChunkPageWriter.prepare(
+        measurementId,
+        compressionCodecName,
+        tsDataType,
+        encodingType,
+        statistics,
+        pageBuffer,
+        numOfPages,
+        mask);
+  }
+
+  public void writePreparedChunk(AuthenticatedChunkPageWriter.PreparedChunk prepared)
+      throws IOException {
+    if (prepared == null || authenticatedChunkPageWriter == null) {
+      throw new IllegalArgumentException("prepared secure chunk is required");
+    }
+    authenticatedChunkPageWriter.write(prepared, out);
+    AuthenticatedLifecycleTestFailpoint.hit(
+        AuthenticatedLifecycleTestFailpoint.Point.BEFORE_PAGE_CONTAINER_FORCE);
+    if (AuthenticatedLifecycleTestFailpoint.pageContainerForceRequired()) {
+      out.force();
+    }
+    AuthenticatedLifecycleTestFailpoint.hit(
+        AuthenticatedLifecycleTestFailpoint.Point.AFTER_PAGE_CONTAINER_FORCE);
   }
 
   /** Write a whole chunk in another file into this file. Providing fast merge for IoTDB. */
@@ -438,20 +603,49 @@ public class TsFileIOWriter implements AutoCloseable {
     updateTableSize(null);
 
     checkInMemoryPathCount();
+    long standardMetadataOffset = out.getPosition();
     readChunkMetadataAndConstructIndexTree();
+    long standardMetadataEnd = out.getPosition();
 
     long footerIndex = out.getPosition();
     if (logger.isDebugEnabled()) {
       logger.debug(Messages.get("log.write.start_flush_footer"), footerIndex);
     }
 
+    if (authenticatedSession != null) {
+      AuthenticatedLifecycleTestFailpoint.hit(
+          AuthenticatedLifecycleTestFailpoint.Point.BEFORE_STANDARD_METADATA_FORCE);
+      out.force();
+      AuthenticatedLifecycleTestFailpoint.hit(
+          AuthenticatedLifecycleTestFailpoint.Point.AFTER_STANDARD_METADATA_FORCE);
+      ByteBuffer exactMetadata =
+          readFileRange(standardMetadataOffset, standardMetadataEnd - standardMetadataOffset);
+      AuthenticatedFileManifest manifest =
+          authenticatedSession.sealManifest(standardMetadataOffset, exactMetadata);
+      ByteBuffer encodedManifest = manifest.getEncoded();
+      int manifestLength = encodedManifest.remaining();
+      out.write(toByteArray(encodedManifest));
+      ReadWriteIOUtils.write(manifestLength, out.wrapAsStream());
+    }
+
     // write magic string
     out.write(MAGIC_STRING_BYTES);
 
     // flush page cache data to disk
+    if (authenticatedSession != null) {
+      AuthenticatedLifecycleTestFailpoint.hit(
+          AuthenticatedLifecycleTestFailpoint.Point.BEFORE_MANIFEST_FORCE);
+    }
     out.force();
+    if (authenticatedSession != null) {
+      AuthenticatedLifecycleTestFailpoint.hit(
+          AuthenticatedLifecycleTestFailpoint.Point.AFTER_MANIFEST_FORCE);
+    }
     // close file
     out.close();
+    if (authenticatedSession != null) {
+      authenticatedSession.close();
+    }
 
     if (resourceLogger.isDebugEnabled() && file != null) {
       resourceLogger.debug("{} writer is closed.", file.getName());
@@ -463,6 +657,25 @@ public class TsFileIOWriter implements AutoCloseable {
       }
     }
     canWrite = false;
+  }
+
+  private static byte[] toByteArray(ByteBuffer source) {
+    ByteBuffer copy = source.duplicate();
+    byte[] bytes = new byte[copy.remaining()];
+    copy.get(bytes);
+    return bytes;
+  }
+
+  private ByteBuffer readFileRange(long offset, long length) throws IOException {
+    if (file == null || offset < 0 || length < 0 || length > Integer.MAX_VALUE) {
+      throw new IOException("authenticated metadata range is unavailable");
+    }
+    byte[] bytes = new byte[(int) length];
+    try (RandomAccessFile input = new RandomAccessFile(file, "r")) {
+      input.seek(offset);
+      input.readFully(bytes);
+    }
+    return ByteBuffer.wrap(bytes).asReadOnlyBuffer();
   }
 
   private void checkInMemoryPathCount() {
