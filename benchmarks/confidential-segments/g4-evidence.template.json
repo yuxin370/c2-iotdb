@@ -1,0 +1,86 @@
+{
+  "format": "CCDB-M8-G4-2",
+  "artifact_identity": "REPLACE_WITH_FINAL_ID_FROM_environment.txt",
+  "completed_utc": "",
+  "warning": "Template only. PENDING is FAIL; never mark PASS without current reviewable evidence and matching hashes.",
+  "checks": [
+    {
+      "id": "aead_known_answer_and_tamper",
+      "status": "PENDING",
+      "evidence": "",
+      "evidence_sha256": ""
+    },
+    {
+      "id": "identity_swap_matrix",
+      "status": "PENDING",
+      "evidence": "",
+      "evidence_sha256": ""
+    },
+    {
+      "id": "structure_delete_duplicate_reorder_truncate_garbage",
+      "status": "PENDING",
+      "evidence": "",
+      "evidence_sha256": ""
+    },
+    {
+      "id": "encoding_metadata_tamper",
+      "status": "PENDING",
+      "evidence": "",
+      "evidence_sha256": ""
+    },
+    {
+      "id": "append_recovery_compaction_nonce_audit",
+      "status": "PENDING",
+      "evidence": "",
+      "evidence_sha256": ""
+    },
+    {
+      "id": "failure_atomicity_no_plaintext_cache_or_fallback",
+      "status": "PENDING",
+      "evidence": "",
+      "evidence_sha256": ""
+    },
+    {
+      "id": "bounded_parser_and_coverage_guided_fuzz",
+      "status": "PENDING",
+      "evidence": "",
+      "evidence_sha256": "",
+      "coverage_guided_fuzz": {
+        "engine": "",
+        "target": "org.apache.tsfile.encrypt.segment.AuthenticatedFormatFuzzTarget",
+        "sanitizers": [],
+        "duration_seconds": 0,
+        "executions": 0,
+        "unresolved_crashes": 0,
+        "corpus_sha256": "",
+        "coverage_report_sha256": "",
+        "crash_reproducer_sha256": []
+      }
+    },
+    {
+      "id": "key_lifecycle_and_secret_redaction",
+      "status": "PENDING",
+      "evidence": "",
+      "evidence_sha256": ""
+    },
+    {
+      "id": "independent_human_security_review",
+      "status": "PENDING",
+      "evidence": "",
+      "evidence_sha256": "",
+      "independent_review": {
+        "reviewer_name": "",
+        "reviewer_affiliation": "",
+        "independence_statement": "",
+        "review_completed_utc": "",
+        "report_sha256": ""
+      }
+    },
+    {
+      "id": "documented_residual_leakage_and_rollback",
+      "status": "PENDING",
+      "evidence": "",
+      "evidence_sha256": ""
+    }
+  ]
+}
