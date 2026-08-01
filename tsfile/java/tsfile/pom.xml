@@ -30,6 +30,7 @@
     <name>TsFile: Java: TsFile</name>
     <description>A columnar file format designed for time-series data</description>
     <properties>
+        <jazzer.version>0.30.0</jazzer.version>
         <tsfile.it.skip>${tsfile.test.skip}</tsfile.it.skip>
         <tsfile.test.skip>false</tsfile.test.skip>
         <tsfile.ut.skip>${tsfile.test.skip}</tsfile.ut.skip>
@@ -77,6 +78,12 @@
         <dependency>
             <groupId>ch.qos.logback</groupId>
             <artifactId>logback-classic</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.code-intelligence</groupId>
+            <artifactId>jazzer</artifactId>
+            <version>${jazzer.version}</version>
             <scope>test</scope>
         </dependency>
     </dependencies>
@@ -145,10 +152,10 @@
                             <goal>shade</goal>
                         </goals>
                         <configuration>
-                            <relocations />
+                            <relocations/>
                             <createDependencyReducedPom>false</createDependencyReducedPom>
                             <transformers>
-                                <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer" />
+                                <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer"/>
                             </transformers>
                         </configuration>
                     </execution>
@@ -185,7 +192,7 @@
                         <Export-Package>org.apache.tsfile.*</Export-Package>
                         <Embed-Dependency>common;inline=true</Embed-Dependency>
                         <Embed-Transitive>false</Embed-Transitive>
-                        <Private-Package />
+                        <Private-Package/>
                         <_removeheaders>Bnd-LastModified,Built-By</_removeheaders>
                         <Bundle-SymbolicName>org.apache.tsfile</Bundle-SymbolicName>
                     </instructions>

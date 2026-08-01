@@ -71,6 +71,9 @@ public class TSFileConfig implements Serializable {
 
   public static final byte VERSION_NUMBER = 0x04;
 
+  /** Integrated CCDB-AS-1.0 authenticated-segment format. */
+  public static final byte VERSION_NUMBER_V5 = 0x05;
+
   /** Bloom filter constrain. */
   public static final double MIN_BLOOM_FILTER_ERROR_RATE = 0.01;
 

@@ -57,6 +57,8 @@ public class EncryptUtils {
   private static final int INT_SIZE = 4;
   private static final int dkLen = 16;
 
+  private static final SecureRandom SECURE_RANDOM = new SecureRandom();
+
   public static String getNormalKeyStr() {
     if (normalKeyStr == null) {
       synchronized (EncryptUtils.class) {
@@ -149,8 +151,20 @@ public class EncryptUtils {
 
   public static byte[] generateSalt() {
     byte[] salt = new byte[SALT_LENGTH];
-    new SecureRandom().nextBytes(salt);
+    SECURE_RANDOM.nextBytes(salt);
     return salt;
+  }
+
+  /** Creates a fresh data-encryption key for one TsFile. */
+  public static EncryptParameter generateFileEncryptParameter(EncryptParameter firstEncryptParam) {
+    if (firstEncryptParam == null
+        || Objects.equals(firstEncryptParam.getType(), "UNENCRYPTED")
+        || Objects.equals(firstEncryptParam.getType(), "org.apache.tsfile.encrypt.UNENCRYPTED")) {
+      return new EncryptParameter("org.apache.tsfile.encrypt.UNENCRYPTED", null);
+    }
+    byte[] dataEncryptKey = new byte[dkLen];
+    SECURE_RANDOM.nextBytes(dataEncryptKey);
+    return new EncryptParameter(firstEncryptParam.getType(), dataEncryptKey);
   }
 
   private static byte[] intToBigEndian(int i) {

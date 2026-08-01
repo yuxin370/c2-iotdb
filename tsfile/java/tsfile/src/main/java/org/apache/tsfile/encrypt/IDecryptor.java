@@ -27,6 +27,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.lang.reflect.InvocationTargetException;
+import java.nio.ByteBuffer;
 
 /** encrypt data according to tsfileconfig. */
 public interface IDecryptor {
@@ -65,6 +66,28 @@ public interface IDecryptor {
   byte[] decrypt(byte[] data);
 
   byte[] decrypt(byte[] data, int offset, int size);
+
+  /**
+   * Decrypts one self-contained encrypted value from {@code source} into {@code destination}.
+   *
+   * <p>The default implementation preserves compatibility with third-party decryptors that only
+   * implement the byte-array API. AEAD implementations override this method to authenticate and
+   * decrypt directly between the supplied buffers.
+   *
+   * @return the number of plaintext bytes written to {@code destination}
+   */
+  default int decrypt(ByteBuffer source, ByteBuffer destination) {
+    byte[] ciphertext = new byte[source.remaining()];
+    source.get(ciphertext);
+    byte[] plaintext = decrypt(ciphertext);
+    destination.put(plaintext);
+    return plaintext.length;
+  }
+
+  /** Returns the plaintext size encoded by the encrypted value at the current buffer position. */
+  default int getDecryptedSize(ByteBuffer encryptedData) {
+    return encryptedData.remaining();
+  }
 
   EncryptionType getEncryptionType();
 }

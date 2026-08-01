@@ -27,6 +27,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.lang.reflect.InvocationTargetException;
+import java.nio.ByteBuffer;
 
 /** encrypt data according to tsfileconfig. */
 public interface IEncryptor {
@@ -65,6 +66,29 @@ public interface IEncryptor {
   byte[] encrypt(byte[] data);
 
   byte[] encrypt(byte[] data, int offset, int size);
+
+  /**
+   * Encrypts the remaining bytes in {@code source} into {@code destination}.
+   *
+   * <p>Implementations should advance both buffer positions by the number of bytes consumed and
+   * produced. The default implementation preserves compatibility with third-party encryptors that
+   * only implement the byte-array API. AEAD implementations override this method to operate on the
+   * supplied buffers directly.
+   *
+   * @return the number of bytes written to {@code destination}
+   */
+  default int encrypt(ByteBuffer source, ByteBuffer destination) {
+    byte[] plaintext = new byte[source.remaining()];
+    source.get(plaintext);
+    byte[] ciphertext = encrypt(plaintext);
+    destination.put(ciphertext);
+    return ciphertext.length;
+  }
+
+  /** Returns the maximum destination bytes needed for the given plaintext length. */
+  default int getEncryptedSize(int plaintextSize) {
+    return plaintextSize;
+  }
 
   EncryptionType getEncryptionType();
 }

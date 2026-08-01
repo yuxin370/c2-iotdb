@@ -30,7 +30,10 @@ public enum EncryptionType {
   AES128("AES128", (byte) 2),
 
   /** NewWay. */
-  NewWay("NewWay", (byte) 3);
+  NewWay("NewWay", (byte) 3),
+
+  /** AES in Galois/Counter Mode with an authentication tag. */
+  AES_GCM("AES_GCM", (byte) 4);
 
   private final String extensionName;
   private final byte index;
@@ -55,6 +58,8 @@ public enum EncryptionType {
         return EncryptionType.SM4128;
       case 2:
         return EncryptionType.AES128;
+      case 4:
+        return EncryptionType.AES_GCM;
       default:
         return EncryptionType.NewWay;
     }

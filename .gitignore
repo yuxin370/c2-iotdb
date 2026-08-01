@@ -2,3 +2,5 @@
 .vscode/
 *.iml
 *.log
+__pycache__/
+*.py[cod]
