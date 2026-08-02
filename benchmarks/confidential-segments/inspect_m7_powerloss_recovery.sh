@@ -103,6 +103,7 @@ for forbidden in \
 done
 
 SOURCE_IDENTITY=$(tr -d '\r\n' < "$CASE_DIRECTORY/source-identity.txt")
+# v2 verification may use this recovery location even if collection used another evidence path.
 PYTHONDONTWRITEBYTECODE=1 python3 "$SOURCE_ANALYZER" verify-source \
   --repository-root "$REPOSITORY_ROOT" \
   --manifest "$CASE_DIRECTORY/source-identity/source-manifest.json" \

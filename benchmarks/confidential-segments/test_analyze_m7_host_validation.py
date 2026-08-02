@@ -28,9 +28,9 @@ class AnalyzeM7HostValidationTest(unittest.TestCase):
     def tearDown(self) -> None:
         self.temporary.cleanup()
 
-    def write_source_identity(self) -> str:
+    def write_source_identity(self, schema: str = analyzer.SOURCE_SCHEMA) -> str:
         root = self.evidence / "source-identity"
-        root.mkdir()
+        root.mkdir(exist_ok=True)
         component_values = {
             "head-commit.txt": ("a" * 40 + "\n").encode(),
             "status-porcelain-v2.txt": b"",
@@ -58,18 +58,22 @@ class AnalyzeM7HostValidationTest(unittest.TestCase):
             ),
         }
         manifest = {
-            "schema": analyzer.SOURCE_SCHEMA,
+            "schema": schema,
             "head_commit": "a" * 40,
             "components": components,
             "files": [],
-            "exclusions": {
+        }
+        if schema == analyzer.SOURCE_SCHEMA_V1:
+            manifest["exclusions"] = {
                 "directory_names": sorted(analyzer.EXCLUDED_DIRECTORY_NAMES),
                 "benchmark_raw_directories": True,
                 "suffixes": [".class", ".log", ".tsfile"],
                 "evidence_output": None,
-            },
-        }
-        identity = analyzer.sha256_bytes(analyzer.canonical_json(manifest))
+            }
+        else:
+            manifest["exclusions"] = analyzer.source_exclusions(schema, None)
+            manifest["collection_metadata"] = {"evidence_output": None}
+        identity = analyzer.source_identity_sha256(manifest)
         manifest["identity_sha256"] = identity
         (root / "source-manifest.json").write_text(
             json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
@@ -206,6 +210,18 @@ class AnalyzeM7HostValidationTest(unittest.TestCase):
         self.assertEqual(12, result["failpoints"])
         self.assertEqual(1000, result["lifecycle_cycles"])
 
+    def test_accepts_complete_legacy_v1_evidence(self) -> None:
+        self.identity = self.write_source_identity(analyzer.SOURCE_SCHEMA_V1)
+        (self.evidence / "source-identity.txt").write_text(self.identity + "\n")
+        for phase in ("before-failpoint", "before-lifecycle", "after-lifecycle"):
+            (self.evidence / f"source-identity-{phase}.txt").write_text(self.identity + "\n")
+        self.rebuild_manifest()
+
+        result = analyzer.validate_run(self.evidence, None)
+
+        self.assertEqual(12, result["failpoints"])
+        self.assertEqual(1000, result["lifecycle_cycles"])
+
     def test_rejects_missing_failpoint(self) -> None:
         self.write_failpoints(self.failpoint_lines()[:-1])
         self.rebuild_manifest()
@@ -316,6 +332,68 @@ class SourceCollectorContractTest(unittest.TestCase):
 
         self.assertEqual(first["identity_sha256"], second["identity_sha256"])
         self.assertTrue(second["exclusions"]["git_standard_excludes"])
+
+    def test_v2_identity_is_invariant_across_internal_and_external_outputs(self) -> None:
+        internal_a = self.repository / "evidence-a"
+        internal_b = self.repository / "nested/evidence-b"
+        external = self.root / "external-evidence"
+
+        first, _ = analyzer.capture_source_snapshot(self.repository, internal_a)
+        second, _ = analyzer.capture_source_snapshot(self.repository, internal_b)
+        third, _ = analyzer.capture_source_snapshot(self.repository, external)
+
+        identities = {
+            first["identity_sha256"],
+            second["identity_sha256"],
+            third["identity_sha256"],
+        }
+        self.assertEqual(1, len(identities))
+        self.assertEqual(analyzer.SOURCE_SCHEMA_V2, first["schema"])
+        self.assertEqual(
+            analyzer.EVIDENCE_OUTPUT_POLICY,
+            first["exclusions"]["evidence_output_policy"],
+        )
+        self.assertNotIn("evidence_output", first["exclusions"])
+        self.assertNotEqual(first["collection_metadata"], second["collection_metadata"])
+
+    def test_v2_manifest_from_output_a_verifies_while_excluding_output_b(self) -> None:
+        internal_a = self.repository / "evidence-a"
+        internal_b = self.repository / "evidence-b"
+        identity_root = self.root / "source-identity-a"
+        identity = analyzer.collect_source_identity(self.repository, identity_root, internal_a)
+        manifest = identity_root / "source-manifest.json"
+
+        self.write("evidence-a/result.json", "{}\n")
+        self.write("evidence-a/run.log", "generated log\n")
+        self.write("evidence-b/result.json", "{}\n")
+        self.write("evidence-b/run.log", "generated log\n")
+
+        self.assertEqual(
+            identity,
+            analyzer.verify_current_source(self.repository, manifest, internal_b),
+        )
+
+    def test_verify_detects_tracked_source_change(self) -> None:
+        evidence = self.root / "tracked-source-identity"
+        analyzer.collect_source_identity(self.repository, evidence, None)
+        manifest = evidence / "source-manifest.json"
+
+        self.write("tracked.txt", "tracked source changed\n")
+
+        with self.assertRaisesRegex(analyzer.EvidenceError, "source identity changed"):
+            analyzer.verify_current_source(self.repository, manifest, None)
+
+    def test_verify_detects_head_change(self) -> None:
+        evidence = self.root / "head-source-identity"
+        analyzer.collect_source_identity(self.repository, evidence, None)
+        manifest = evidence / "source-manifest.json"
+
+        self.write("tracked.txt", "new committed HEAD\n")
+        self.run_git("add", "tracked.txt")
+        self.run_git("commit", "--quiet", "-m", "next head")
+
+        with self.assertRaisesRegex(analyzer.EvidenceError, "source identity changed"):
+            analyzer.verify_current_source(self.repository, manifest, None)
 
     def test_verify_detects_participating_change_and_unexpected_input(self) -> None:
         source = self.write("src/NewInput.java", "final class NewInput {}\n")

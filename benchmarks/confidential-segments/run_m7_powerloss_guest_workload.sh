@@ -109,6 +109,7 @@ cleanup_source_temp() {
   fi
 }
 trap cleanup_source_temp EXIT
+# Source identity v2 uses CASE_DIRECTORY only as an enumeration exclusion, not as hashed content.
 SOURCE_IDENTITY=$(
   PYTHONDONTWRITEBYTECODE=1 python3 "$SOURCE_ANALYZER" collect-source \
     --repository-root "$REPOSITORY_ROOT" \

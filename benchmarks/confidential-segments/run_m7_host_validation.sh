@@ -91,9 +91,9 @@ for required in bash cp df find findmnt git java lscpu mvn mv rm python3 sed sha
   fi
 done
 
-# The identity is captured before the evidence directory exists, avoiding self-reference even when
-# the caller places the output below the repository. The requested output path is nevertheless
-# recorded as an exclusion so later pre-run/post-run identity checks remain stable.
+# The identity is captured before the evidence directory exists. Source identity v2 uses this path
+# only to exclude caller-owned evidence during enumeration; the concrete location is metadata and
+# is not part of the identity hash, so a later equivalent evidence location can verify the tree.
 SOURCE_IDENTITY_TEMP=$(mktemp -d /tmp/ccdb-m7-source-identity.XXXXXX)
 SOURCE_IDENTITY=$(
   PYTHONDONTWRITEBYTECODE=1 python3 "$ANALYZER" collect-source \

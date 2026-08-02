@@ -61,7 +61,7 @@ def write_source_identity(case_directory: Path) -> str:
         "files": "files.csv",
     }
     descriptor = {
-        "schema": ANALYZER.M7.SOURCE_SCHEMA,
+        "schema": ANALYZER.M7.SOURCE_SCHEMA_V1,
         "head_commit": head,
         "components": {
             key: {"path": name, "length": len(values[name]), "sha256": digest(values[name])}

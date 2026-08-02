@@ -21,14 +21,36 @@
 
 # Final evidence impact audit
 
-Status: **FINAL-TREE CANDIDATE AUDITED — USER COMMIT AND HOST REBINDING REQUIRED**  
-Updated: 2026-08-01
+Status: **SOURCE IDENTITY V2 CORRECTION — POST-COMMIT REBIND REQUIRED**
+Updated: 2026-08-02
 
 This audit preserves previously accepted evidence as historical, source-bound results. It does not
 claim that a later worktree has the same identity, and it does not replace a required rerun. A Git
 commit alone is not the source identity: every comparison must include HEAD, porcelain-v2 status,
 staged and unstaged tracked diffs, and the path/length/SHA-256 inventory of every untracked build
 input, while excluding only declared build/evidence outputs.
+
+## Source identity v2 correction
+
+The clean housekeeping tree at `0658451a8eb482b4ce8048c03e246b9024d56515` produced source
+identity `0f09bcabb4acee144b3a1c2c02c9a8f310bfb9a7520ecd705ce202669c0a4de2` only when the
+collector recorded `benchmarks/confidential-segments/artifacts/final_tree_freeze_0658451` as its
+concrete evidence-output exclusion. Repeating collection for the same HEAD, empty porcelain,
+empty tracked diffs and identical empty build-input inventory with another output location produced
+a different identity. The `0f09bc...` value is therefore rejected as the authoritative final-tree
+identity; its evidence remains preserved as a path-dependent harness result.
+
+This is an evidence-harness identity bug, not a production lifecycle, crypto, query, reader or
+writer semantic change. Source identity schema v2 hashes HEAD, tracked status/diffs, participating
+non-ignored untracked inputs and a fixed exclusion policy. The caller's concrete evidence path may
+be used to exclude generated output while collecting or verifying, but it is collection metadata
+and is not part of the identity digest. The strict validator continues to reproduce and analyze
+historical schema-v1 manifests with their original digest algorithm.
+
+After the v2 harness-only commit, a new clean-tree v2 identity must be generated and verified across
+distinct internal and external output locations. The final-tree M7 12-point/1,000-cycle package and
+Frozen B0 11-case package may bind only that post-fix commit and v2 identity; neither may use
+`0f09bc...`.
 
 ## Accepted evidence identities
 

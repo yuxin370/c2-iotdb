@@ -18,6 +18,7 @@ from typing import Any
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 M7_ANALYZER_PATH = SCRIPT_DIR / "analyze_m7_host_validation.py"
+# The shared helper emits output-location-invariant v2 identities and validates historical v1.
 M7_SPEC = importlib.util.spec_from_file_location("m7_identity", M7_ANALYZER_PATH)
 if M7_SPEC is None or M7_SPEC.loader is None:
     raise RuntimeError(f"cannot load source identity helper: {M7_ANALYZER_PATH}")

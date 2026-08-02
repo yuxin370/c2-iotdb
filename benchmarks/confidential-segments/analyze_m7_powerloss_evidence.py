@@ -37,6 +37,7 @@ from typing import Any
 
 SCRIPT_DIRECTORY = Path(__file__).resolve().parent
 M7_ANALYZER_PATH = SCRIPT_DIRECTORY / "analyze_m7_host_validation.py"
+# The shared source validator accepts sealed v1 packages and output-location-invariant v2 packages.
 M7_SPEC = importlib.util.spec_from_file_location("analyze_m7_host_validation", M7_ANALYZER_PATH)
 if M7_SPEC is None or M7_SPEC.loader is None:
     raise RuntimeError(f"cannot load {M7_ANALYZER_PATH}")

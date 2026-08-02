@@ -18,7 +18,11 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 
-SOURCE_SCHEMA = "ccdb-m7-source-identity-v1"
+SOURCE_SCHEMA_V1 = "ccdb-m7-source-identity-v1"
+SOURCE_SCHEMA_V2 = "ccdb-m7-source-identity-v2"
+SOURCE_SCHEMA = SOURCE_SCHEMA_V2
+SUPPORTED_SOURCE_SCHEMAS = {SOURCE_SCHEMA_V1, SOURCE_SCHEMA_V2}
+EVIDENCE_OUTPUT_POLICY = "exclude_caller_output_if_inside_repository"
 RUN_SCHEMA = "ccdb-m7-host-validation-v1"
 EXPECTED_CYCLES = 1000
 EXPECTED_FAILPOINTS = (
@@ -114,10 +118,10 @@ def relative_output(repository: Path, output: Path | None) -> PurePosixPath | No
         return None
 
 
-def excluded_source_path(path: PurePosixPath, output_relative: PurePosixPath | None) -> bool:
-    if output_relative is not None and (
-        path == output_relative or output_relative in path.parents
-    ):
+def excluded_source_path(
+    path: PurePosixPath, output_relatives: tuple[PurePosixPath, ...]
+) -> bool:
+    if any(path == output or output in path.parents for output in output_relatives):
         return True
     if any(part in EXCLUDED_DIRECTORY_NAMES for part in path.parts):
         return True
@@ -128,7 +132,7 @@ def excluded_source_path(path: PurePosixPath, output_relative: PurePosixPath | N
     return False
 
 
-def source_status_pathspecs(output_relative: PurePosixPath | None) -> list[str]:
+def source_status_pathspecs(output_relatives: tuple[PurePosixPath, ...]) -> list[str]:
     patterns = [
         ":(top,exclude,glob)**/target/**",
         ":(top,exclude,glob)**/artifacts/**",
@@ -140,8 +144,10 @@ def source_status_pathspecs(output_relative: PurePosixPath | None) -> list[str]:
         ":(top,exclude,glob)**/*.tsfile",
         ":(top,exclude,glob)**/*.class",
     ]
-    if output_relative is not None:
-        patterns.append(f":(top,exclude,literal){output_relative.as_posix()}")
+    patterns.extend(
+        f":(top,exclude,literal){output_relative.as_posix()}"
+        for output_relative in output_relatives
+    )
     return patterns
 
 
@@ -170,7 +176,7 @@ def content_record(repository: Path, relative: PurePosixPath, category: str) -> 
 
 
 def changed_tracked_paths(
-    repository: Path, output_relative: PurePosixPath | None
+    repository: Path, output_relatives: tuple[PurePosixPath, ...]
 ) -> set[PurePosixPath]:
     encoded = run_git(
         repository,
@@ -180,7 +186,7 @@ def changed_tracked_paths(
         "HEAD",
         "--",
         ".",
-        *source_status_pathspecs(output_relative),
+        *source_status_pathspecs(output_relatives),
     )
     return {
         PurePosixPath(item.decode("utf-8", errors="surrogateescape"))
@@ -190,7 +196,7 @@ def changed_tracked_paths(
 
 
 def untracked_paths(
-    repository: Path, output_relative: PurePosixPath | None
+    repository: Path, output_relatives: tuple[PurePosixPath, ...]
 ) -> set[PurePosixPath]:
     encoded = run_git(
         repository,
@@ -206,7 +212,7 @@ def untracked_paths(
         if not item:
             continue
         relative = PurePosixPath(item.decode("utf-8", errors="surrogateescape"))
-        if not excluded_source_path(relative, output_relative):
+        if not excluded_source_path(relative, output_relatives):
             result.add(relative)
     return result
 
@@ -227,18 +233,90 @@ def artifact_ref_from_bytes(path: str, value: bytes) -> dict[str, Any]:
     return {"path": path, "length": len(value), "sha256": sha256_bytes(value)}
 
 
+def source_exclusions(
+    schema: str, output_relative: PurePosixPath | None
+) -> dict[str, Any]:
+    exclusions: dict[str, Any] = {
+        "directory_names": sorted(EXCLUDED_DIRECTORY_NAMES),
+        "benchmark_raw_directories": True,
+        "suffixes": [".class", ".log", ".tsfile"],
+        "git_standard_excludes": True,
+    }
+    if schema == SOURCE_SCHEMA_V1:
+        exclusions["evidence_output"] = (
+            output_relative.as_posix() if output_relative is not None else None
+        )
+    elif schema == SOURCE_SCHEMA_V2:
+        exclusions["evidence_output_policy"] = EVIDENCE_OUTPUT_POLICY
+    else:
+        raise EvidenceError(f"unsupported source manifest schema: {schema}")
+    return exclusions
+
+
+def source_identity_payload(manifest: dict[str, Any]) -> dict[str, Any]:
+    schema = manifest.get("schema")
+    if schema == SOURCE_SCHEMA_V1:
+        payload = dict(manifest)
+        payload.pop("identity_sha256", None)
+        return payload
+    if schema == SOURCE_SCHEMA_V2:
+        required = ("schema", "head_commit", "components", "files", "exclusions")
+        if any(name not in manifest for name in required):
+            raise EvidenceError("source identity payload is incomplete")
+        return {name: manifest[name] for name in required}
+    raise EvidenceError("unsupported source manifest schema")
+
+
+def source_identity_sha256(manifest: dict[str, Any]) -> str:
+    return sha256_bytes(canonical_json(source_identity_payload(manifest)))
+
+
+def collection_output_relative(manifest: dict[str, Any]) -> PurePosixPath | None:
+    if manifest.get("schema") != SOURCE_SCHEMA_V2:
+        return None
+    metadata = manifest.get("collection_metadata")
+    if not isinstance(metadata, dict) or set(metadata) != {"evidence_output"}:
+        raise EvidenceError("source collection metadata mismatch")
+    value = metadata["evidence_output"]
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise EvidenceError("source collection evidence output is invalid")
+    relative = PurePosixPath(value)
+    if relative.is_absolute() or ".." in relative.parts or not relative.parts:
+        raise EvidenceError("source collection evidence output is unsafe")
+    return relative
+
+
 def capture_source_snapshot(
-    repository: Path, output_to_exclude: Path | None
+    repository: Path,
+    output_to_exclude: Path | None,
+    *,
+    schema: str = SOURCE_SCHEMA,
+    additional_outputs_to_exclude: tuple[Path, ...] = (),
 ) -> tuple[dict[str, Any], dict[str, bytes]]:
     repository = repository.resolve()
     if not (repository / ".git").exists():
         raise EvidenceError(f"not a Git worktree: {repository}")
     output_relative = relative_output(repository, output_to_exclude)
+    output_relatives = tuple(
+        sorted(
+            {
+                relative
+                for relative in (
+                    output_relative,
+                    *(relative_output(repository, path) for path in additional_outputs_to_exclude),
+                )
+                if relative is not None
+            },
+            key=lambda path: path.as_posix(),
+        )
+    )
     head_commit = run_git(repository, "rev-parse", "HEAD").decode("ascii").strip()
     if not re.fullmatch(r"[0-9a-f]{40,64}", head_commit):
         raise EvidenceError("invalid HEAD commit identity")
 
-    source_pathspecs = [".", *source_status_pathspecs(output_relative)]
+    source_pathspecs = [".", *source_status_pathspecs(output_relatives)]
     status_arguments = ["status", "--porcelain=v2", "--untracked-files=all", "--"]
     status_arguments.extend(source_pathspecs)
     components = {
@@ -265,12 +343,14 @@ def capture_source_snapshot(
     files = [
         content_record(repository, path, "tracked_changed")
         for path in sorted(
-            changed_tracked_paths(repository, output_relative), key=lambda item: item.as_posix()
+            changed_tracked_paths(repository, output_relatives), key=lambda item: item.as_posix()
         )
     ]
     files.extend(
         content_record(repository, path, "untracked_build_input")
-        for path in sorted(untracked_paths(repository, output_relative), key=lambda item: item.as_posix())
+        for path in sorted(
+            untracked_paths(repository, output_relatives), key=lambda item: item.as_posix()
+        )
     )
     components["files.csv"] = files_csv_bytes(files)
     component_refs = {
@@ -283,19 +363,17 @@ def capture_source_snapshot(
         "files": artifact_ref_from_bytes("files.csv", components["files.csv"]),
     }
     descriptor = {
-        "schema": SOURCE_SCHEMA,
+        "schema": schema,
         "head_commit": head_commit,
         "components": component_refs,
         "files": files,
-        "exclusions": {
-            "directory_names": sorted(EXCLUDED_DIRECTORY_NAMES),
-            "benchmark_raw_directories": True,
-            "suffixes": [".class", ".log", ".tsfile"],
-            "git_standard_excludes": True,
-            "evidence_output": output_relative.as_posix() if output_relative else None,
-        },
+        "exclusions": source_exclusions(schema, output_relative),
     }
-    descriptor["identity_sha256"] = sha256_bytes(canonical_json(descriptor))
+    if schema == SOURCE_SCHEMA_V2:
+        descriptor["collection_metadata"] = {
+            "evidence_output": output_relative.as_posix() if output_relative else None
+        }
+    descriptor["identity_sha256"] = source_identity_sha256(descriptor)
     return descriptor, components
 
 
@@ -365,15 +443,29 @@ def load_json(path: Path) -> dict[str, Any]:
 
 def validate_source_manifest(path: Path) -> dict[str, Any]:
     manifest = load_json(path)
-    if manifest.get("schema") != SOURCE_SCHEMA:
+    schema = manifest.get("schema")
+    if schema not in SUPPORTED_SOURCE_SCHEMAS:
         raise EvidenceError("unsupported source manifest schema")
     identity = str(manifest.get("identity_sha256", ""))
     if not SHA256_PATTERN.fullmatch(identity):
         raise EvidenceError("invalid source identity SHA-256")
-    unsigned = dict(manifest)
-    unsigned.pop("identity_sha256", None)
-    if sha256_bytes(canonical_json(unsigned)) != identity:
+    if source_identity_sha256(manifest) != identity:
         raise EvidenceError("source identity is not reproducible")
+    if schema == SOURCE_SCHEMA_V2:
+        expected_fields = {
+            "schema",
+            "head_commit",
+            "components",
+            "files",
+            "exclusions",
+            "collection_metadata",
+            "identity_sha256",
+        }
+        if set(manifest) != expected_fields:
+            raise EvidenceError("source manifest v2 field set mismatch")
+        if manifest.get("exclusions") != source_exclusions(SOURCE_SCHEMA_V2, None):
+            raise EvidenceError("source manifest v2 exclusion policy mismatch")
+        collection_output_relative(manifest)
     components = manifest.get("components")
     if not isinstance(components, dict) or set(components) != set(SOURCE_COMPONENTS):
         raise EvidenceError("source component set mismatch")
@@ -431,7 +523,16 @@ def verify_current_source(
     repository: Path, manifest_path: Path, exclude_output: Path | None
 ) -> str:
     stored = validate_source_manifest(manifest_path)
-    current, _ = capture_source_snapshot(repository, exclude_output)
+    additional_outputs: tuple[Path, ...] = ()
+    stored_output = collection_output_relative(stored)
+    if stored_output is not None:
+        additional_outputs = (repository.resolve() / stored_output,)
+    current, _ = capture_source_snapshot(
+        repository,
+        exclude_output,
+        schema=str(stored["schema"]),
+        additional_outputs_to_exclude=additional_outputs,
+    )
     if current["identity_sha256"] != stored["identity_sha256"]:
         raise EvidenceError(
             f"source identity changed: expected {stored['identity_sha256']}, "

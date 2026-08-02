@@ -184,6 +184,7 @@ verify_source() {
 
 MATRIX_SHA256=$(sha256sum "$MATRIX" | sed 's/[[:space:]].*//')
 if [[ "$NEW_RUN" == true ]]; then
+  # Source identity v2 excludes this run directory during enumeration without hashing its path.
   IDENTITY_TEMP=$(mktemp -d /tmp/ccdb-m6-source-identity.XXXXXX)
   SOURCE_IDENTITY=$(
     PYTHONDONTWRITEBYTECODE=1 python3 "$IDENTITY_ANALYZER" collect-source \
