@@ -126,7 +126,9 @@ coverage-guided fuzzer, exploit chain or external-target tool.
 - [ ] **LATER EVIDENCE** Implemented attack matrix and nonce audit.
 - [ ] **LATER EVIDENCE** Crash/process recovery, append, compaction, rewrite and rewrap executions.
 - [ ] **LATER EVIDENCE** Final P0 correctness/query coverage.
-- [ ] **LATER EVIDENCE** Ten-repeat controlled G1/G2/G3 measurements and G4 implementation review.
+- [ ] **LATER EVIDENCE** Ten-repeat controlled G1/G2/G3 measurements. The later project-owner scope
+  decision records `INDEPENDENT HUMAN SECURITY REVIEW: OUT OF SCOPE — NOT EVALUATED` and
+  `G4 FINAL GATE: OUT OF SCOPE — NOT EVALUATED`; neither is a pending M1 claim or PASS.
 
 | Review role | M1 decision | Name/date |
 | --- | --- | --- |

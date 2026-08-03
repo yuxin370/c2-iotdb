@@ -2,7 +2,7 @@
 
 > 类型：可独立执行的 Goal Prompt  
 > 基线：`main` / `7894a9a`，上游导入基线为 `upstream-baseline` / `62a8a75`  
-> 目标：在零回归验收约束下，实现面向 RLE、Dictionary、TS_2DIFF 的统一认证分段、查询感知选择性解密和压缩列直接计算
+> 目标：在 G1/G2/G3 零回归验收约束下，实现面向 RLE、Dictionary、TS_2DIFF 的统一认证分段、查询感知选择性解密和压缩列直接计算
 
 ---
 
@@ -15,7 +15,7 @@
 
 任务产出仅限于安全格式设计、fail-closed 校验、缺陷修复、有限的本地负向测试和性能测量。
 
-你需要在当前 Confidential CompressIoTDB 仓库中完成本目标。本文件是完整、独立的任务说明；执行时先核验仓库事实，再严格按照“统一设计、评审冻结、公共基础设施、三编码验证、查询集成、四门槛验收”的顺序推进。不得依赖未在本文件中定义的前置目标，也不得以当前 TS_2DIFF 原型替代统一设计。
+你需要在当前 Confidential CompressIoTDB 仓库中完成本目标。本文件是完整、独立的任务说明；执行时先核验仓库事实，再严格按照“统一设计、评审冻结、公共基础设施、三编码验证、查询集成、三门槛验收”的顺序推进。不得依赖未在本文件中定义的前置目标，也不得以当前 TS_2DIFF 原型替代统一设计。
 
 ## 0. 可行性结论
 
@@ -23,7 +23,7 @@
 
 实施顺序必须是：**先完成覆盖 RLE、Dictionary、TS_2DIFF 的统一设计并冻结公共合同，再修改或新增任何单编码 feature 实现。** 当前 TS_2DIFF/PGCM 修改只证明部分技术路径可运行，不构成正式实现基线，也不能反向决定统一格式。若它与冻结后的 descriptor、AAD、nonce、directory、manifest、adapter 或查询合同冲突，必须重构、迁移或删除，而不是为了保留现有代码牺牲统一性。
 
-但是，“查询吞吐不降低、压缩率不降低、内存占用率不提高、安全性保障”四项同时成立，不应被当作无需验证的设计承诺。AES-GCM 的认证、tag、目录和索引具有不可消除的 CPU 与存储成本；只有当选择性读取、少解密、少物化和元数据压缩节省的成本覆盖这些开销时，前三项才可能在指定工作负载上同时通过。因此，本目标将四项设为**不可互相抵消的结束门槛**：任何一项未通过，项目都不能宣称完成。
+但是，“查询吞吐不降低、压缩率不降低、内存占用率不提高”三项同时成立，不应被当作无需验证的设计承诺。AES-GCM 的认证、tag、目录和索引具有不可消除的 CPU 与存储成本；只有当选择性读取、少解密、少物化和元数据压缩节省的成本覆盖这些开销时，三项才可能在指定工作负载上同时通过。因此，本目标将 G1/G2/G3 设为**不可互相抵消的结束门槛**：任何一项未通过，项目都不能宣称完成。确定性认证、nonce、parser 和 publication-barrier 回归仍是强制正确性条件，但不产生 G4 final gate。
 
 可行性分级如下。
 
@@ -66,7 +66,7 @@ S_secure >= S_base + 16N + directory_overhead
 4. `QueryRequirement -> SegmentSelection -> EncryptedSegment -> VerifiedCompressedSegment -> Column` 的端到端合同；
 5. RLE、Dictionary、TS_2DIFF 各自到公共合同的完整映射，包括 fallback；
 6. format version、feature flag、新旧 reader/writer compatibility；
-7. 四项结束指标的基线、公式、workload 和 PASS/FAIL 规则；
+7. G1/G2/G3 结束指标的基线、公式、workload 和 PASS/FAIL 规则；
 8. 当前 AGCM/PGCM/TS_2DIFF 工作区代码的逐文件处置表：保留、重构、替换或删除。
 
 在上述设计通过评审前：
@@ -77,7 +77,7 @@ S_secure >= S_base + 16N + directory_overhead
 - 不以“后续再抽象”为由提交新的单编码安全逻辑；
 - 只允许做只读分析、基线记录、实验性验证和设计文档工作。
 
-设计冻结后允许修改任何现有 TS_2DIFF 加密代码。判断标准是公共合同和四项结束指标，而不是最小化当前原型 diff。
+设计冻结后允许修改任何现有 TS_2DIFF 加密代码。判断标准是公共合同和 G1/G2/G3 结束指标，而不是最小化当前原型 diff。
 
 ---
 
@@ -90,7 +90,7 @@ S_secure >= S_base + 16N + directory_overhead
 - **B0：** `7894a9a`，即当前已提交的 Confidential CompressIoTDB，安全功能关闭；
 - **Boff：** 最终实现编译进代码、但安全 feature flag 关闭的路径。
 
-`Boff` 必须先与 `B0` 等价，防止仅仅引入抽象就让非加密模式退化。`upstream-baseline` 只用于说明本项目相对 Apache 上游新增了什么，不作为四项结束门槛的直接性能对照。
+`Boff` 必须先与 `B0` 等价，防止仅仅引入抽象就让非加密模式退化。`upstream-baseline` 只用于说明本项目相对 Apache 上游新增了什么，不作为 G1/G2/G3 结束门槛的直接性能对照。
 
 ### 1.2 已提交的压缩直接计算基础
 
@@ -149,7 +149,7 @@ IoTDB 侧已经在 scan、join、filter、aggregation 和部分 expression 路�
 - 正式交付采用 versioned integrated format；sidecar 只允许用于一次性格式实验，不算里程碑交付；
 - 查询支持按 P0/P1 分级，先覆盖真实 page/scan/filter/pagination/aggregation，再扩展 window halo；
 - 仅有独立 AEAD frame 不算完整安全设计，position/dependency directory 和 file manifest 必须认证；
-- 四项结束指标独立、统计化并逐 workload 判断，不允许相互抵消；
+- G1/G2/G3 结束指标独立、统计化并逐 workload 判断，不允许相互抵消；
 - 统一密码学实现、编码感知分段、查询自动选择、认证后压缩直算、认证失败 fail closed、不引入 TEE。
 
 设计与实现的关系固定为：
@@ -160,7 +160,7 @@ IoTDB 侧已经在 scan、join、filter、aggregation 和部分 expression 路�
   -> 设计评审与冻结
   -> 当前 TS_2DIFF 原型处置/公共基础设施实现
   -> TS_2DIFF、RLE、Dictionary 依次验证同一合同
-  -> 查询集成与四门槛优化
+  -> 查询集成与三门槛优化
 ```
 
 “TS_2DIFF 先实现再抽象”的路线明确禁止。
@@ -180,7 +180,7 @@ IoTDB 侧已经在 scan、join、filter、aggregation 和部分 expression 路�
 5. position、依赖、顺序和关键统计信息都处于认证覆盖内；
 6. 解密后的自然编码单元继续表示为 `DeltaEncodedColumn`、`RunLengthEncodedColumn`、`DictionaryColumn` 或其 `SegmentedColumn` 组合；
 7. feature 关闭时保持旧格式和旧路径；
-8. feature 开启时通过第 5 节四项结束门槛。
+8. feature 开启时通过第 5 节 G1/G2/G3 结束门槛。
 
 ### 3.1 非目标
 
@@ -239,11 +239,11 @@ manifest 可阻止文件内部拼接、删除和重排，但攻击者把整份�
 
 ---
 
-## 5. 四项硬结束门槛
+## 5. G1/G2/G3 三项硬结束门槛
 
 ### 5.1 统一测量协议
 
-四项门槛共享同一实验合同：
+三项门槛共享同一实验合同：
 
 - 固定 B0 commit、最终 commit、编译参数、CPU、NUMA、内存、磁盘、OS、JDK 和 JCE provider；
 - 禁止用不同 page size、encoding 参数或 cache 状态做不对称比较；
@@ -333,9 +333,13 @@ M_ratio(metric, w) = median(metric_secure(w)) / median(metric_B0(w))
 
 为满足该门槛，实现必须采用 bounded directory、复用 buffer、slice/duplicate、流式 AEAD、及时释放与 key zeroization；禁止长期同时保留 ciphertext、decrypted encoded bytes 和 fully materialized values 三份数据。
 
-### 5.5 G4：安全性保障
+### 5.5 确定性安全回归与 G4 范围
 
-G4 是绝对门槛，不使用性能式容差。全部条件必须满足：
+**G4 FINAL GATE: OUT OF SCOPE — NOT EVALUATED**
+
+coverage-guided campaign 和独立人工安全审查不属于本论文原型完成条件。以下确定性安全、
+nonce、authentication、parser mutation 和 publication-barrier 回归仍必须保留并通过，但
+只能作为功能/正确性证据，不能产生 G4 PASS：
 
 - AES-GCM known-answer、wrong-key、bit flip、tag flip、nonce/length/version 篡改测试通过；
 - 跨文件、ChunkGroup、Chunk、Page、列、编码、data type、segment ordinal 的替换测试全部失败关闭；
@@ -343,14 +347,21 @@ G4 是绝对门槛，不使用性能式容差。全部条件必须满足：
 - position index、statistics、dictionary directory、dictionary content、TS_2DIFF restart、RLE bit width 篡改均被检测；
 - append/recovery/compaction 压测中不存在同 key nonce 重复；
 - 认证失败不返回成功结果，不缓存失败明文，不触发未加密 fallback；
-- parser 对畸形长度、整数溢出、OOM 诱导和 fuzz 输入有界失败；
+- parser 对畸形长度、整数溢出、OOM 诱导和确定性 mutation 输入有界失败；
 - key 不写日志，不通过异常泄露；DEK 有明确创建、封装、轮换、销毁和 append 规则；
-- format 与 threat model 经独立人工安全审查；
 - 明确记录未保护的 JVM 内存、访问模式和无外部见证时的整文件回滚。
+
+统一范围状态：
+
+```text
+COVERAGE-GUIDED FUZZ: OUT OF SCOPE — NOT EVALUATED
+INDEPENDENT HUMAN SECURITY REVIEW: OUT OF SCOPE — NOT EVALUATED
+G4 FINAL GATE: OUT OF SCOPE — NOT EVALUATED
+```
 
 ### 5.6 结束判定规则
 
-G1、G2、G3、G4 必须分别给出 PASS/FAIL 和原始证据。没有数据等同于 FAIL；平均值抵消、仅报告最佳配置、只跑微基准或把安全失败当作缺失值，均不能结束目标。
+G1、G2、G3 必须分别给出 PASS/FAIL 和原始证据。没有数据等同于 FAIL；平均值抵消、仅报告最佳配置、只跑微基准或把错误结果当作缺失值，均不能结束目标。历史 artifact 中的 G4 状态字段必须保留为 `OUT OF SCOPE — NOT EVALUATED`，不得输出 G4 PASS。
 
 ---
 
@@ -724,7 +735,7 @@ AuthenticatedFileManifest(directory roots, counts, logical end, generation, comp
 - RLE 完整 run/bit-packed run、Dictionary values/IDs 依赖、TS_2DIFF restart pack 到公共模型的逐字段映射；
 - aligned bitmap、time/value 对齐、outer compression、statistics 和 fallback 的统一决策；
 - 格式黄金向量、parser negative case 和 attack matrix 设计；
-- G1/G2/G3/G4 的 benchmark/test specification；
+- G1/G2/G3 的 benchmark/test specification；
 - 当前工作区逐文件处置表，至少覆盖 `AES_GCM`、`AesGcmEnvelope`、`PageDataCrypto`、`Ts2DiffPackAead`、writer 和 reader 修改；
 - 设计评审记录，所有 blocking question 必须得到明确答案。
 
@@ -765,7 +776,7 @@ AuthenticatedFileManifest(directory roots, counts, logical end, generation, comp
 - `DeltaEncodedColumn`、SUM/AVG 端到端证据；
 - v1 prototype migration/拒绝策略。
 
-退出条件：TS_2DIFF 不再拥有一套独立 AES/AAD/index 逻辑；查询只解密 cover range 所需 pack；正确性和 G4 子集通过。
+退出条件：TS_2DIFF 不再拥有一套独立 AES/AAD/index 逻辑；查询只解密 cover range 所需 pack；正确性和确定性安全回归子集通过。
 
 M3 的目的只是用 TS_2DIFF 验证已经冻结的统一设计，不允许把新发现的 TS_2DIFF 特例直接塞进公共格式。若发现公共设计缺陷，必须暂停实现，提交 design amendment，并重新检查 RLE 与 Dictionary 映射后才能继续。
 
@@ -819,7 +830,7 @@ M3 的目的只是用 TS_2DIFF 验证已经冻结的统一设计，不允许把�
 failpoint 与长周期 lifecycle/nonce audit 通过；旧 reader 明确拒绝新 feature；新 reader
 保持旧文件可读。真实 OS/power-loss、设备缓存丢失和文件系统崩溃一致性不属于退出条件。
 
-### M8：四门槛优化闭环
+### M8：G1/G2/G3 三门槛优化闭环
 
 交付：
 
@@ -828,9 +839,9 @@ failpoint 与长周期 lifecycle/nonce audit 通过；旧 reader 明确拒绝新
 - directory parse cache 与 batched AEAD；
 - buffer pool、zero-copy slice、bounded plaintext lifetime；
 - B0/Boff/whole-page/segment-selective/materialize/direct-column 消融；
-- G1/G2/G3/G4 最终 dashboard。
+- G1/G2/G3 最终 dashboard，并保留状态固定为 `OUT OF SCOPE — NOT EVALUATED` 的历史 G4 字段。
 
-退出条件：四项全部 PASS。任何门槛 FAIL 就继续优化或缩减明确支持范围，不能进入“完成”。
+退出条件：G1/G2/G3 全部 PASS。任何一项 FAIL 就继续优化或缩减明确支持范围，不能进入“完成”；G4 不参与 overall completion。
 
 ### M9：Artifact 与论文证据
 
@@ -840,13 +851,13 @@ failpoint 与长周期 lifecycle/nonce audit 通过；旧 reader 明确拒绝新
 - raw CSV、环境 manifest、commit hash、配置；
 - 格式、安全分析、实现和限制说明；
 - break-even model 与消融图；
-- 匿名 artifact 包和复现说明。
+- 匿名 artifact 包和作者复现说明。
 
-退出条件：第三方可以从 B0 和 final commit 重现实验结论；论文中的每个量化结论都能追溯到原始数据。
+退出条件：作者可以从 B0 和 final commit 一键重现实验结论；论文中的每个量化结论都能追溯到原始数据。第三方复现不是本论文原型退出条件。
 
 ### 11.1 时间估计
 
-不得通过压缩 M1 或一边写 TS_2DIFF 一边补设计来追赶进度。四项零回归门槛具有研究不确定性，不能用固定时间替代 PASS 数据。若物理 `C_file` 也要求不下降，周期和失败风险都会显著增加。
+不得通过压缩 M1 或一边写 TS_2DIFF 一边补设计来追赶进度。G1/G2/G3 零回归门槛具有研究不确定性，不能用固定时间替代 PASS 数据。若物理 `C_file` 也要求不下降，周期和失败风险都会显著增加。
 
 ---
 
@@ -870,7 +881,7 @@ failpoint 与长周期 lifecycle/nonce audit 通过；旧 reader 明确拒绝新
 - dictionary/restart/bitmap/statistics/directory/manifest 攻击；
 - wrong key、wrong key id、unknown version；
 - nonce audit、counter overflow、append crash；
-- coverage-guided fuzz：envelope、varint、length、directory、manifest；
+- deterministic mutation regression：envelope、varint、length、directory、manifest；coverage-guided campaign 为 `OUT OF SCOPE — NOT EVALUATED`；
 - 受控内存上限下验证畸形文件不能诱导无界分配。
 
 ### 12.3 性能消融
@@ -913,7 +924,7 @@ failpoint 与长周期 lifecycle/nonce audit 通过；旧 reader 明确拒绝新
 - **RQ5：** 在严格安全绑定下，能否同时达到吞吐、编码压缩率和内存零回归？
 - **RQ6：** append、recovery 和 compaction 如何维持 nonce 与 manifest 不变量？
 
-预期贡献只有在实验和审查完成后才能写成结果：
+预期贡献只有在 G1/G2/G3 实验和确定性验证完成后才能写成结果：
 
 1. dependency-aware authenticated segment abstraction；
 2. 三种编码的自然边界与独立性规则；
@@ -929,12 +940,12 @@ failpoint 与长周期 lifecycle/nonce audit 通过；旧 reader 明确拒绝新
 
 - 可编译、可测试的 TsFile + IoTDB 代码；
 - versioned crypto/segment/directory/manifest format specification；
-- threat model 与独立安全审查记录；
+- threat model、安全边界与确定性安全回归记录；
 - RLE、Dictionary、TS_2DIFF adapter 及 contract tests；
 - query requirement/selector 与 fallback telemetry；
-- correctness、attack、fuzz、compatibility、recovery 测试；
+- correctness、attack、deterministic mutation、compatibility、recovery 测试；
 - benchmark harness、数据生成器、raw CSV、分析脚本；
-- G1/G2/G3/G4 dashboard；
+- G1/G2/G3 dashboard，以及为历史兼容保留且固定为 `OUT OF SCOPE — NOT EVALUATED` 的 G4 字段；
 - architecture、migration、configuration、key lifecycle 文档；
 - 论文技术报告和可复现 artifact。
 
@@ -947,6 +958,15 @@ failpoint 与长周期 lifecycle/nonce audit 通过；旧 reader 明确拒绝新
 范围说明：**OS/POWER-LOSS: OUT OF SCOPE — NOT EVALUATED**。真实掉电、设备缓存丢失和
 文件系统崩溃一致性不属于以下完成条件；论文必须把这一限制与已经完成的进程级十二点
 failpoint、1000-cycle lifecycle/nonce audit 区分陈述。
+
+其余缩减范围统一为：
+
+```text
+COVERAGE-GUIDED FUZZ: OUT OF SCOPE — NOT EVALUATED
+INDEPENDENT HUMAN SECURITY REVIEW: OUT OF SCOPE — NOT EVALUATED
+THIRD-PARTY REPRODUCTION: OUT OF SCOPE — NOT EVALUATED
+G4 FINAL GATE: OUT OF SCOPE — NOT EVALUATED
+```
 
 ### 15.1 功能与正确性
 
@@ -963,12 +983,11 @@ failpoint、1000-cycle lifecycle/nonce audit 区分陈述。
 - [ ] feature-off 和旧 TsFile 保持可用；
 - [ ] append、recovery、compaction 和 rewrite 正确。
 
-### 15.2 四项结束指标
+### 15.2 G1/G2/G3 三项结束指标
 
 - [ ] **G1 查询吞吐不降低：** 每个 P0 workload 的 secure/B0 median QPS `>= 1.00`，置信区间满足第 5.2 节；
 - [ ] **G2 压缩率不降低：** 每个数据集/编码的 `C_payload_secure >= C_payload_B0`，并完整报告 `C_file` 与 storage amplification；
 - [ ] **G3 内存占用率不提高：** 每个 P0 workload 的 peak RSS、live heap、allocation 和 direct-buffer 指标满足第 5.4 节；
-- [ ] **G4 安全性保障：** 第 5.5 节全部攻击、nonce、key、parser、manifest 与失败语义检查通过。
 
 若“压缩率”被定义为最终物理文件压缩率，还必须增加：
 
@@ -976,10 +995,10 @@ failpoint、1000-cycle lifecycle/nonce audit 区分陈述。
 
 ### 15.3 证据与可复现性
 
-- [ ] 所有相关 unit/integration/regression/fuzz 测试全绿；
-- [ ] 四项指标均有原始 CSV、环境信息、commit 和配置；
+- [ ] 所有相关 unit/integration/regression 和确定性 mutation 测试全绿；
+- [ ] G1/G2/G3 均有原始 CSV、环境信息、commit 和配置；
 - [ ] 不隐藏失败 workload，不以平均值替代逐项门槛；
-- [ ] 第三方可一键复现主要图表和 PASS/FAIL；
+- [ ] 仓库 artifact 命令可从冻结 B0/final identity 一键复现主要图表和 PASS/FAIL；
 - [ ] 文档明确系统边界、泄漏和未保护项。
 
 ---
@@ -989,12 +1008,11 @@ failpoint、1000-cycle lifecycle/nonce audit 区分陈述。
 - M1 设计评审通过前，不得继续修改 `Ts2DiffPackAead` 或新增 RLE/Dictionary 加密实现；
 - 若 M1 无法为三编码定义共同安全合同，停止实现并重做格式，不允许继续堆三套 AEAD；
 - 若当前 TS_2DIFF 原型与冻结设计冲突，修改原型而不是修改统一设计来迁就原型；
-- 若实现阶段确实发现统一设计缺陷，必须先形成 design amendment，并重新验证三编码映射与四门槛定义，之后才能恢复编码实现；
-- 若 G4 失败，任何性能结果均无效；
+- 若实现阶段确实发现统一设计缺陷，必须先形成 design amendment，并重新验证三编码映射与 G1/G2/G3 定义，之后才能恢复编码实现；
 - 若 G1 或 G3 仅在删减结果、降低并发或改变语义后通过，视为失败；
 - 若 G2 payload 下降，优先修复分段对编码的影响，不允许把下降归为“加密开销”；
 - 若 G2b 被要求但无法通过，应如实把系统定位为“编码压缩率保持、物理存储有受控认证开销”，而不能宣称总文件压缩率不降低；
 - 若某类 query 只能 whole-page fallback，应在 capability matrix 中明确，不得计入 selective-decryption 支持；
 - 任一里程碑都不得以“接口已建但实现为空”“只能编译不能读写”或“测试被跳过”结束。
 
-本目标的完成标准不是代码量，而是：统一设计真实落到当前仓库，三种编码和完整查询链路正确，安全不变量可攻击验证，并且四项结束指标都有可复现的 PASS 证据。
+本目标的完成标准不是代码量，而是：统一设计真实落到当前仓库，三种编码和完整查询链路正确，确定性安全不变量可攻击验证，并且 G1/G2/G3 都有可复现的 PASS 证据。G4 final gate 不在本论文原型范围内。

@@ -8,7 +8,7 @@ Updated: 2026-08-01
 From the repository root:
 
 ```bash
-M8_G4_EVIDENCE=/home/tangyuxin/iotdb-homo/confidential-compressiotdb/benchmarks/confidential-segments/artifacts/reviewed-g4.json \
+M8_REAL_SENSOR_CSV=/home/tangyuxin/iotdb-homo/datasets/NAB-ea702d75cc2258d9d7dd35ca8e5e2539d71f3140/data/realKnownCause/machine_temperature_system_failure.csv \
   benchmarks/confidential-segments/run_m8_system.sh
 ```
 
@@ -57,22 +57,26 @@ evidence files from the recorded artifact identity.
 `fsync` plus `POSIX_FADV_DONTNEED`; it never writes global kernel cache controls. A cold-cache run
 fails if eviction fails. Warm-cache readers perform independent untimed warm-ups.
 
-## G4 evidence
+## Revised evaluation scope
 
-Use the `CCDB-M8-G4-2` `g4-evidence.template.json` as a checklist, but do not change a row to `PASS`
-until its evidence is current, reviewable, hashed and bound to the exact final-tree identity. The
-analyzer requires structured campaign metadata for coverage-guided fuzz and structured reviewer,
-affiliation, independence, time and report metadata for the human review. In particular, an author
-self-review is not an independent human security review. `AuthenticatedFormatFuzzTarget` provides
-the coverage-guided entry point and a deterministic mutation regression, but that regression is not
-a completed coverage-guided fuzz campaign. Missing, unbound or structurally incomplete evidence is
-G4 failure.
+```text
+COVERAGE-GUIDED FUZZ: OUT OF SCOPE — NOT EVALUATED
+INDEPENDENT HUMAN SECURITY REVIEW: OUT OF SCOPE — NOT EVALUATED
+THIRD-PARTY REPRODUCTION: OUT OF SCOPE — NOT EVALUATED
+G4 FINAL GATE: OUT OF SCOPE — NOT EVALUATED
+```
+
+The `CCDB-M8-G4-2` template and analyzer CLI option remain only for historical artifact
+compatibility. They are not M8 inputs under the revised scope and cannot create G4 PASS. Existing
+deterministic authentication, nonce, tamper, parser mutation and publication-barrier tests remain
+mandatory preflight checks.
 
 ## Remaining M9 exit work
 
 - generate the final ten-repeat raw artifact and plots/break-even figures;
 - produce an anonymous package from a committed final tree;
-- have a third party follow these instructions and record discrepancies;
 - link every paper number to one dashboard/raw-CSV row.
 
-Consequently the current scripts are a reproducible harness, not yet a completed research artifact.
+Third-party reproduction is not an exit condition, but M9 is not complete until the ten-repeat raw
+artifact and paper quantitative traceability are finished. Consequently the current scripts are a
+reproducible harness, not yet a completed research artifact.

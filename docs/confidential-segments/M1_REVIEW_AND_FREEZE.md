@@ -36,8 +36,11 @@ crash-atomic metadata-only rewrap; no segment or adapter layout change).
 
 This is the required design gate before additional encoding-specific encryption code. The review
 checks architecture, format, security identity/dependencies, lifecycle, query coverage,
-compatibility and evidence rules together. A separate independent review of the implemented bytes
-and code remains mandatory for G4; it is not replaced by this design freeze.
+compatibility and evidence rules together. At the time of this M1 review, a separate independent
+review was planned for G4 and was not replaced by the design freeze. The project-owner decision of
+2026-08-03 later superseded that final-admission requirement without changing this frozen design:
+`INDEPENDENT HUMAN SECURITY REVIEW: OUT OF SCOPE — NOT EVALUATED` and
+`G4 FINAL GATE: OUT OF SCOPE — NOT EVALUATED`. Neither status is PASS.
 
 This record reviews M1 design only. Existing M2--M9 code/evidence in the dirty workspace is outside
 this gate and neither strengthens nor weakens an M1 result. No Java feature, production writer,

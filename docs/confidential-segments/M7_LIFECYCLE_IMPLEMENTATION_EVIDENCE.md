@@ -21,9 +21,15 @@
 
 # M7 lifecycle and compatibility implementation evidence
 
-Status: TARGET-HOST SUBPROCESS VALIDATION — **HOST VALIDATION PASS**; LONG LIFECYCLE/NONCE AUDIT — **HOST VALIDATION PASS**; FROZEN B0 COMPATIBILITY — **HOST VALIDATION PASS**; M7 **NOT COMPLETE**
+Status: TARGET-HOST SUBPROCESS VALIDATION — **HOST VALIDATION PASS**; LONG LIFECYCLE/NONCE AUDIT — **HOST VALIDATION PASS**; FROZEN B0 COMPATIBILITY — **HOST VALIDATION PASS**; **M7 COMPLETE WITHIN REVISED PROTOTYPE SCOPE**
 
 OS/POWER-LOSS: **OUT OF SCOPE — NOT EVALUATED**
+
+COVERAGE-GUIDED FUZZ: **OUT OF SCOPE — NOT EVALUATED**
+
+INDEPENDENT HUMAN SECURITY REVIEW: **OUT OF SCOPE — NOT EVALUATED**
+
+G4 FINAL GATE: **OUT OF SCOPE — NOT EVALUATED**
 
 Format: `CCDB-AS-1.0` plus approved DA-001/DA-003  
 Updated: 2026-08-03
@@ -120,8 +126,9 @@ has `nonce_unique=true`, `page_ciphertext_preserved=true` and `result_verified=t
 **LONG LIFECYCLE/NONCE AUDIT: HOST VALIDATION PASS**.
 
 These two target-host results establish only the recorded process-level lifecycle behavior. Real
-operating-system/power-loss behavior is outside the prototype evaluation scope; independent review,
-M8 readiness and every G1/G2/G3/G4 gate decision remain separate. Frozen B0 is evaluated below.
+operating-system/power-loss behavior is outside the prototype evaluation scope; M8 readiness and
+every G1/G2/G3 gate decision remain separate. Coverage-guided fuzz, independent human security
+review and the G4 final gate are also outside scope. Frozen B0 is evaluated below.
 
 The final-tree rerun at
 `benchmarks/confidential-segments/artifacts/m7_host_final_217c44b_20260802` is bound to HEAD
@@ -168,8 +175,8 @@ neither is recognized as formal CCDB-AS-1.0. All six fixture digests and all 36 
 evidence-file digests verify with complete, duplicate-free checksum coverage.
 
 Therefore **FROZEN B0 COMPATIBILITY: HOST VALIDATION PASS**. This result does not establish
-real operating-system/power-loss behavior, which is outside scope; it also does not establish an
-independent review, M8 readiness or a gate result. The final-tree rerun at
+real operating-system/power-loss behavior, coverage-guided fuzz or independent review, all of which
+are outside scope; it also does not establish M8 readiness or a G1/G2/G3 gate result. The final-tree rerun at
 `benchmarks/confidential-segments/artifacts/b0_compat_final_217c44b_20260802` accepted the same
 eleven-case matrix against frozen B0 and the authoritative final-tree identity.
 
@@ -210,12 +217,15 @@ and explicitly prohibits executing the former experiment for this paper.
 The project-owner scope decision changes documentation and full source-content identity only. It
 does not change the test-only failpoint hook, lifecycle implementation or accepted runtime evidence.
 
-## M7 exit items still open
+## M7 revised-scope completion
 
-- after this documentation-only scope commit, generate a new source identity v2 and freeze record
-  without overwriting the historical `217c44b` freeze record;
-- complete an independent lifecycle/security review after the final query and benchmark changes.
+The required process-level lifecycle, 1000-cycle nonce audit and Frozen B0 compatibility evidence
+are accepted. Real OS/power-loss, coverage-guided fuzz and independent human security review are
+explicitly not evaluated and are not M7 exit conditions. Therefore:
 
-M7 therefore remains **NOT COMPLETE** for the open items above. The accepted M6, M7 and Frozen B0
-runtime packages do not require rerun for this documentation/scope-only change, and they do not
-establish any M8 or G1/G2/G3/G4 gate result.
+**M7 COMPLETE WITHIN REVISED PROTOTYPE SCOPE**
+
+The accepted M6, M7 and Frozen B0 runtime packages do not require rerun for this scope/admission
+change, and they do not establish M8 or any G1/G2/G3 result. After the admission-contract commit,
+a new source identity and non-overwriting freeze record remain required for the subsequent M8
+full-profile binding.

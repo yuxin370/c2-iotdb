@@ -21,7 +21,7 @@
 
 # Final-tree freeze checklist
 
-Status: **FINAL-TREE EVIDENCE ACCEPTED — DOCUMENTATION/SCOPE-ONLY REBIND PENDING**
+Status: **M6/M7/B0 EVIDENCE ACCEPTED — G1/G2/G3 ADMISSION CONTRACT REBIND PENDING**
 Updated: 2026-08-03
 
 Checking an item requires direct evidence; a planned command or local simulation is not enough.
@@ -35,6 +35,11 @@ accepted final tree is HEAD `217c44bb50acedc0f478e357bbca2013d06ae34b`, source i
 `2a44b66a6a3a53c6c47fb6c8d0a04b47aec20c6017d95985ecada4f9ffd652f2`, with freeze record
 `final_tree_freeze_217c44b_20260802`. This correction was harness-only and did not change lifecycle,
 crypto, query, reader or writer semantics.
+
+The later OS/power-loss scope commit is HEAD `d7f41f1af37ddd19bfaabbbdbd05e69f369883df`,
+source identity `22da204cb932b09decf1aeb5b158e92948dd84006a47e669d3f887b672878c88`,
+with `final_tree_scope_freeze_d7f41f1_20260803`. The current G1/G2/G3 admission-contract change
+must receive its own commit, identity and non-overwriting freeze record before M8 full-profile.
 
 - [x] All 33 tracked changes, 160 non-ignored untracked build inputs and excluded generated
   artifact locations have been inventoried as the 193-path v3 candidate. The rejected v2 inventory
@@ -77,24 +82,35 @@ crypto, query, reader or writer semantics.
   real host interruption from completion conditions; this checked item records scope, not a test
   result. The paper must disclose that device-cache loss and filesystem crash consistency were not
   evaluated.
+- [x] **COVERAGE-GUIDED FUZZ: OUT OF SCOPE — NOT EVALUATED.** Deterministic parser mutation and
+  authentication regressions remain required; this checked item is not a campaign PASS.
+- [x] **INDEPENDENT HUMAN SECURITY REVIEW: OUT OF SCOPE — NOT EVALUATED.** This checked item records
+  the revised scope and is not a review PASS.
+- [x] **THIRD-PARTY REPRODUCTION: OUT OF SCOPE — NOT EVALUATED.** M9 remains in progress for final
+  raw-artifact and paper quantitative closure.
+- [x] **G4 FINAL GATE: OUT OF SCOPE — NOT EVALUATED.** Historical dashboard compatibility is
+  retained, but G4 cannot be PASS and does not affect overall completion.
 - [x] A post-commit complete correctness/security reactor has passed with its Maven console log and
   raw Surefire evidence retained in `final_tree_local_217c44b`.
-- [x] The M8 schema/admission contract is implemented and locally passing: nine Python analyzer
-  tests and one Java schema test. This is not M8 full-run readiness or a gate result.
+- [x] The revised G1/G2/G3 M8 admission contract and documentation suite passes 12 Python tests;
+  the Java raw-schema contract passes 1 test. This is not M8 full-run readiness or a gate result.
 - [x] The final post-fix commit and authoritative schema-v2 source-content identity are recorded
   together in the freeze record. The rejected path-dependent `0f09bc...` value is not reused.
-- [ ] After the approved documentation/scope-only commit, generate a new authoritative schema-v2
-  identity and a new freeze record without overwriting `final_tree_freeze_217c44b_20260802`.
-- [ ] G4 campaign evidence, independent review and the M8 full-profile are configured to bind the
-  same final commit and source-content identity; commands refuse a changed tree.
+- [x] The approved OS/power-loss documentation/scope-only commit has authoritative identity
+  `22da20...78c88` and a non-overwriting scope freeze record.
+- [ ] After the G1/G2/G3 admission-contract commit, generate a new authoritative schema-v2 identity
+  and freeze record without overwriting either historical freeze record.
+- [ ] The M8 full-profile is configured to bind that final commit and source-content identity;
+  commands refuse a changed tree.
 
 ## Freeze stop conditions
 
-The 2026-08-03 changes are documentation/scope-only. They do not alter production code, tests,
-runner/analyzer contracts, persisted bytes or runtime acceptance semantics. Therefore the accepted
-M6 P0, final-tree M7 and Frozen B0 packages do not require rerun. After user approval and a precise
-documentation commit, generate a new source identity v2 and a new freeze record; do not overwrite
-the historical `217c44b` record.
+The current 2026-08-03 revision changes the benchmark analyzer, runner admission semantics,
+contracts and documentation, but no production Java, crypto, lifecycle, query, reader/writer or
+persisted format semantics. Therefore M8 focused admission contracts must rerun, while accepted M6
+P0, final-tree M7 and Frozen B0 packages remain valid under the impact audit. After user approval
+and commit, generate a new source identity v2 and freeze record; do not overwrite historical
+records.
 
 Stop and return to impact review if any production, test, schema, matrix, analyzer, runner or
 normative acceptance file changes after the source manifest is generated. Documentation-only
@@ -102,5 +118,5 @@ clarifications must be logged; command/schema/status changes are evidence-affect
 prior checksum manifest for a changed tree.
 
 When every box is checked, record the timestamp, final commit, source-content identity, evidence
-package paths and approver. `READY` then means only that later G4/review/M8 campaigns may start; it
-does not mean that any gate passed.
+package paths and approver. `READY` then means only that the M8 ten-repeat profile may start; it
+does not mean that G1/G2/G3 passed.

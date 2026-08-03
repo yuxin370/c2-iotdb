@@ -53,8 +53,8 @@ behavior, or filesystem crash consistency.
 ## Status discipline
 
 The OS/power-loss item uses only the scope status below. It is not an M7 completion condition, an
-M8 admission prerequisite or a G1/G2/G3/G4 result. Paper and artifact limitations must use the
-exact status:
+M8 admission prerequisite or a G1/G2/G3 result. G4 is separately out of scope. Paper and artifact
+limitations must use the exact status:
 
 ```text
 OS/POWER-LOSS: OUT OF SCOPE — NOT EVALUATED

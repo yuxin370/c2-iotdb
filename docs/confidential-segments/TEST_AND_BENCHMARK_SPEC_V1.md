@@ -91,7 +91,11 @@ narrowing, excessive count/length, overlap, gap where forbidden, duplicate ordin
 cycle, trailing byte, unknown version/flag and out-of-bounds ID. Under a controlled heap they must
 fail within bounded allocation and time.
 
-## 6. Attack matrix (G4)
+## 6. Deterministic attack and robustness matrix
+
+**G4 FINAL GATE: OUT OF SCOPE — NOT EVALUATED.** This matrix remains a mandatory deterministic
+correctness/security preflight, but it does not produce a G4 decision. Coverage-guided fuzz and
+independent human security review are outside the revised paper-prototype scope.
 
 All of these must fail closed:
 
@@ -113,9 +117,9 @@ All of these must fail closed:
 12. authentication failure followed by attempted legacy/unencrypted fallback, cache lookup or
     partial result publication.
 
-Fuzz targets are header, epoch record, directory, descriptor reconstruction, container, manifest,
-RLE varints, Dictionary entry lengths and TS_2DIFF pack headers. Corpus and crash reproducer hashes
-are retained.
+Deterministic mutation targets are header, epoch record, directory, descriptor reconstruction,
+container, manifest, RLE varints, Dictionary entry lengths and TS_2DIFF pack headers. Existing
+target/regression tests remain enabled; no coverage-guided campaign evidence is required or claimed.
 
 ## 7. P0 query workloads
 
@@ -178,7 +182,8 @@ identical. GC pause and time are reported and may not hide retained-memory growt
 
 The final repository provides one command for build/data generation/correctness/security and one
 command for randomized experiments plus analysis. Analysis reads raw CSV only and emits a machine
-readable dashboard with a PASS/FAIL row for every workload and gate. It refuses missing rows,
+readable dashboard with PASS/FAIL rows for every G1/G2/G3 workload. The historical G4 status field
+is retained as `OUT OF SCOPE — NOT EVALUATED` and cannot affect overall completion. It refuses missing rows,
 duplicate run IDs, invalid result hashes, fewer than ten repetitions or epsilon above 1%.
 
 The M0 `B0EncodingBaselineTest` and `b0_micro_20260728.csv` are orientation artifacts. They do not

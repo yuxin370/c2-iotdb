@@ -2,47 +2,47 @@
   "format": "CCDB-M8-G4-2",
   "artifact_identity": "REPLACE_WITH_FINAL_ID_FROM_environment.txt",
   "completed_utc": "",
-  "warning": "Template only. PENDING is FAIL; never mark PASS without current reviewable evidence and matching hashes.",
+  "warning": "Historical CCDB-M8-G4-2 compatibility template only. G4 is outside the revised prototype scope; never change any status to PASS.",
   "checks": [
     {
       "id": "aead_known_answer_and_tamper",
-      "status": "PENDING",
+      "status": "OUT OF SCOPE — NOT EVALUATED",
       "evidence": "",
       "evidence_sha256": ""
     },
     {
       "id": "identity_swap_matrix",
-      "status": "PENDING",
+      "status": "OUT OF SCOPE — NOT EVALUATED",
       "evidence": "",
       "evidence_sha256": ""
     },
     {
       "id": "structure_delete_duplicate_reorder_truncate_garbage",
-      "status": "PENDING",
+      "status": "OUT OF SCOPE — NOT EVALUATED",
       "evidence": "",
       "evidence_sha256": ""
     },
     {
       "id": "encoding_metadata_tamper",
-      "status": "PENDING",
+      "status": "OUT OF SCOPE — NOT EVALUATED",
       "evidence": "",
       "evidence_sha256": ""
     },
     {
       "id": "append_recovery_compaction_nonce_audit",
-      "status": "PENDING",
+      "status": "OUT OF SCOPE — NOT EVALUATED",
       "evidence": "",
       "evidence_sha256": ""
     },
     {
       "id": "failure_atomicity_no_plaintext_cache_or_fallback",
-      "status": "PENDING",
+      "status": "OUT OF SCOPE — NOT EVALUATED",
       "evidence": "",
       "evidence_sha256": ""
     },
     {
       "id": "bounded_parser_and_coverage_guided_fuzz",
-      "status": "PENDING",
+      "status": "OUT OF SCOPE — NOT EVALUATED",
       "evidence": "",
       "evidence_sha256": "",
       "coverage_guided_fuzz": {
@@ -59,13 +59,13 @@
     },
     {
       "id": "key_lifecycle_and_secret_redaction",
-      "status": "PENDING",
+      "status": "OUT OF SCOPE — NOT EVALUATED",
       "evidence": "",
       "evidence_sha256": ""
     },
     {
       "id": "independent_human_security_review",
-      "status": "PENDING",
+      "status": "OUT OF SCOPE — NOT EVALUATED",
       "evidence": "",
       "evidence_sha256": "",
       "independent_review": {
@@ -78,7 +78,7 @@
     },
     {
       "id": "documented_residual_leakage_and_rollback",
-      "status": "PENDING",
+      "status": "OUT OF SCOPE — NOT EVALUATED",
       "evidence": "",
       "evidence_sha256": ""
     }

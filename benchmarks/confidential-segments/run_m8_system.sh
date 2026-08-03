@@ -219,8 +219,8 @@ measure_variant() {
     "${REAL_SENSOR_ARGUMENTS[@]}"
 }
 
-# Correctness/security tests run before any performance result is admitted. This is automated
-# evidence only; the analyzer still requires the separate G4 review/fuzz manifest.
+# Deterministic correctness/security tests run before any performance result is admitted. They
+# remain mandatory even though the coverage-guided G4 campaign and final G4 gate are out of scope.
 maven_test "$REPOSITORY_ROOT" \
   AesGcmTest,AuthenticatedSegmentCodecTest,AuthenticatedSegmentContainerCodecTest,AuthenticatedFormatFuzzTest,CryptoHeaderCodecTest,EpochReservationCodecTest,FileManifestCodecTest,AuthenticatedPageQueryExecutorTest,AuthenticatedSegmentCostModelTest,DictionarySegmentAdapterTest,RleSegmentAdapterTest,Ts2DiffSegmentAdapterTest,AuthenticatedTsFileReadWriteTest,EncryptedTsFileReadWriteTest
 
@@ -269,18 +269,14 @@ tail -n +2 "$SCHEDULE" | while IFS=, read -r variant repetition cache_mode; do
   measure_variant "$variant" "$repetition" "$cache_mode"
 done
 
-G4_ARGUMENTS=()
-if [[ -n "${M8_G4_EVIDENCE:-}" ]]; then
-  G4_ARGUMENTS=(--g4-json "$M8_G4_EVIDENCE")
-fi
-if (( REPETITIONS < 10 )); then
+if [[ "$PROFILE" == "smoke" ]]; then
   {
     echo "# CCDB M8 smoke run"
     echo
     echo "Overall: **NOT EVALUATED**"
     echo
-    echo "Only $REPETITIONS repetition(s) were requested. Raw evidence is retained, but the frozen"
-    echo "minimum is ten, so G1--G4 analysis was intentionally not run."
+    echo "Smoke profile was requested with $REPETITIONS repetition(s). Raw evidence is retained,"
+    echo "but smoke never produces a G1/G2/G3 decision."
   } > "$OUTPUT_DIRECTORY/dashboard.md"
   exit 0
 fi
@@ -288,7 +284,6 @@ python3 "$SCRIPT_DIR/analyze_m8.py" \
   --system-csv "$SYSTEM_CSV" \
   --payload-b0 "$PAYLOAD_B0_CSV" \
   --payload-secure "$PAYLOAD_SECURE_CSV" \
-  "${G4_ARGUMENTS[@]}" \
   --output-csv "$OUTPUT_DIRECTORY/dashboard.csv" \
   --output-md "$OUTPUT_DIRECTORY/dashboard.md" \
   --min-repetitions 10 \

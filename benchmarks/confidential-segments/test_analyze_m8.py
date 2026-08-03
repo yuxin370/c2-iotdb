@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import csv
 import importlib.util
 import json
 import tempfile
@@ -327,12 +328,15 @@ class M8AnalyzerContractTest(unittest.TestCase):
         with self.assertRaisesRegex(ANALYZER.EvidenceError, "NOT EVALUATED"):
             ANALYZER.validate_system([smoke], 1)
 
-    def test_missing_g4_evidence_cannot_pass(self) -> None:
+    def test_g4_is_out_of_scope_without_evidence(self) -> None:
         rows = ANALYZER.g4_rows(None, "final-tree")
         self.assertEqual(len(ANALYZER.G4_REQUIRED), len(rows))
-        self.assertTrue(all(row["status"] == "FAIL" for row in rows))
+        self.assertTrue(
+            all(row["status"] == ANALYZER.OUT_OF_SCOPE_STATUS for row in rows)
+        )
+        self.assertFalse(any(row["status"] == "PASS" for row in rows))
 
-    def test_g4_manifest_is_bound_and_structured(self) -> None:
+    def test_historical_g4_manifest_cannot_create_pass(self) -> None:
         artifact_identity = "final-tree-identity"
         manifest = complete_g4(artifact_identity)
         with tempfile.TemporaryDirectory() as directory:
@@ -340,23 +344,147 @@ class M8AnalyzerContractTest(unittest.TestCase):
             path.write_text(json.dumps(manifest), encoding="utf-8")
             rows = ANALYZER.g4_rows(path, artifact_identity)
             self.assertEqual(10, len(rows))
-            self.assertTrue(all(row["status"] == "PASS" for row in rows))
-
-            mismatched = ANALYZER.g4_rows(path, "different-tree")
-            self.assertTrue(all(row["status"] == "FAIL" for row in mismatched))
-
-            review = next(
-                item
-                for item in manifest["checks"]
-                if item["id"] == "independent_human_security_review"
+            self.assertTrue(
+                all(row["status"] == ANALYZER.OUT_OF_SCOPE_STATUS for row in rows)
             )
-            del review["independent_review"]["reviewer_affiliation"]
-            path.write_text(json.dumps(manifest), encoding="utf-8")
-            rows = ANALYZER.g4_rows(path, artifact_identity)
-            review_row = next(
-                row for row in rows if row["scope"] == "independent_human_security_review"
+
+    def test_overall_completion_uses_only_g1_g2_g3(self) -> None:
+        rows = [
+            ANALYZER.dashboard_row(
+                gate, "scope", "SECURE/B0", "metric", "1", "", "", "", True, ""
             )
-            self.assertEqual("FAIL", review_row["status"])
+            for gate in ANALYZER.FINAL_GATES
+        ]
+        rows.extend(ANALYZER.g4_rows(None, "final-tree"))
+        with tempfile.TemporaryDirectory() as directory:
+            csv_path = Path(directory) / "dashboard.csv"
+            md_path = Path(directory) / "dashboard.md"
+            self.assertTrue(ANALYZER.write_dashboard(rows, csv_path, md_path))
+            dashboard = md_path.read_text(encoding="utf-8")
+            self.assertIn("Overall: **PASS**", dashboard)
+            self.assertIn(
+                f"| G4 | {ANALYZER.OUT_OF_SCOPE_STATUS} |", dashboard
+            )
+
+            without_g3 = [row for row in rows if row["gate"] != "G3"]
+            self.assertFalse(
+                ANALYZER.write_dashboard(
+                    without_g3,
+                    Path(directory) / "missing-gate.csv",
+                    Path(directory) / "missing-gate.md",
+                )
+            )
+
+    def test_dashboard_rejects_g4_pass(self) -> None:
+        rows = [
+            ANALYZER.dashboard_row(
+                gate, "scope", "SECURE/B0", "metric", "1", "", "", "", True, ""
+            )
+            for gate in (*ANALYZER.FINAL_GATES, "G4")
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            csv_path = Path(directory) / "dashboard.csv"
+            with self.assertRaisesRegex(ANALYZER.EvidenceError, "G4 PASS/FAIL"):
+                ANALYZER.write_dashboard(
+                    rows,
+                    csv_path,
+                    Path(directory) / "dashboard.md",
+                )
+            self.assertFalse(csv_path.exists())
+
+    def test_revised_scope_documents_are_consistent(self) -> None:
+        repository = ANALYZER_PATH.parents[2]
+        status_lines = (
+            "COVERAGE-GUIDED FUZZ: OUT OF SCOPE — NOT EVALUATED",
+            "INDEPENDENT HUMAN SECURITY REVIEW: OUT OF SCOPE — NOT EVALUATED",
+            "THIRD-PARTY REPRODUCTION: OUT OF SCOPE — NOT EVALUATED",
+            "G4 FINAL GATE: OUT OF SCOPE — NOT EVALUATED",
+        )
+        narrative_files = (
+            repository / "goal.md",
+            repository / "docs/confidential-segments/M9_ARTIFACT.md",
+            repository / "docs/confidential-segments/FINAL_TREE_FREEZE_CHECKLIST.md",
+            repository / "docs/confidential-segments/FINAL_EVIDENCE_IMPACT_AUDIT.md",
+        )
+        for path in narrative_files:
+            contents = path.read_text(encoding="utf-8")
+            for status in status_lines:
+                self.assertIn(status, contents, f"{path} is missing {status}")
+
+        readiness = (
+            repository / "docs/confidential-segments/M8_READINESS_REPORT.md"
+        ).read_text(encoding="utf-8")
+        for item in (
+            "Coverage-guided fuzz",
+            "Independent human security review",
+            "Third-party reproduction",
+            "G4 final gate",
+        ):
+            self.assertIn(f"| {item} | {ANALYZER.OUT_OF_SCOPE_STATUS} |", readiness)
+
+        with (
+            repository / "docs/confidential-segments/M8_READINESS_CHECKS.csv"
+        ).open(newline="", encoding="utf-8") as source:
+            checks = {row["item"]: row["status"] for row in csv.DictReader(source)}
+        for item in (
+            "Coverage-guided fuzz",
+            "Independent human security review",
+            "Third-party reproduction",
+            "G4 final gate",
+        ):
+            self.assertEqual(ANALYZER.OUT_OF_SCOPE_STATUS, checks[item])
+
+        lifecycle = (
+            repository
+            / "docs/confidential-segments/M7_LIFECYCLE_IMPLEMENTATION_EVIDENCE.md"
+        ).read_text(encoding="utf-8")
+        self.assertIn("M7 COMPLETE WITHIN REVISED PROTOTYPE SCOPE", lifecycle)
+        self.assertNotIn("M7 **NOT COMPLETE**", lifecycle)
+        readme = (
+            repository / "docs/confidential-segments/README.md"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            "M7 lifecycle/compatibility | complete within revised prototype scope",
+            readme,
+        )
+
+        runner = (repository / "benchmarks/confidential-segments/run_m8_system.sh").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn("M8_G4_EVIDENCE", runner)
+        self.assertIn('if [[ "$PROFILE" == "smoke" ]]; then', runner)
+        self.assertIn("smoke never produces a G1/G2/G3 decision", runner)
+
+        template = json.loads(
+            (
+                repository / "benchmarks/confidential-segments/g4-evidence.template.json"
+            ).read_text(encoding="utf-8")
+        )
+        self.assertTrue(template["checks"])
+        self.assertTrue(
+            all(
+                item["status"] == ANALYZER.OUT_OF_SCOPE_STATUS
+                for item in template["checks"]
+            )
+        )
+
+        m1_review = (
+            repository / "docs/confidential-segments/M1_REVIEW_AND_FREEZE.md"
+        ).read_text(encoding="utf-8")
+        m1_checklist = (
+            repository / "docs/confidential-segments/M1_REVIEW_CHECKLIST.md"
+        ).read_text(encoding="utf-8")
+        m2_evidence = (
+            repository / "docs/confidential-segments/M2_IMPLEMENTATION_EVIDENCE.md"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn("remains mandatory for G4", m1_review)
+        self.assertNotIn("G4 implementation review.", m1_checklist)
+        self.assertNotIn(
+            "full end-to-end G4 matrix remains mandatory before final acceptance",
+            m2_evidence,
+        )
+        for contents in (m1_review, m1_checklist, m2_evidence):
+            self.assertIn("G4 FINAL GATE: OUT OF SCOPE — NOT EVALUATED", contents)
 
 
 if __name__ == "__main__":

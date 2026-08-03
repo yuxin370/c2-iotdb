@@ -49,8 +49,17 @@ column construction remain outside the common package.
 | Prototype downgrade/fallback | default production guard test plus migration-mode regression isolation | PASS |
 | Storage/verified/execution type boundary | neither `EncryptedSegment` nor `VerifiedCompressedSegment` is assignable to `Column`; the verified constructor is package-private | PASS |
 
-These are the common M2 rows. Natural-boundary attacks for RLE, Dictionary and TS_2DIFF remain
-mandatory in M3--M5, and the full end-to-end G4 matrix remains mandatory before final acceptance.
+These are the common M2 rows. Natural-boundary attacks for RLE, Dictionary and TS_2DIFF and all
+deterministic authentication/nonce/publication-barrier regressions remain mandatory in M3--M7.
+The later project-owner scope decision records:
+
+```text
+COVERAGE-GUIDED FUZZ: OUT OF SCOPE — NOT EVALUATED
+INDEPENDENT HUMAN SECURITY REVIEW: OUT OF SCOPE — NOT EVALUATED
+G4 FINAL GATE: OUT OF SCOPE — NOT EVALUATED
+```
+
+None is a PASS or a final-admission requirement.
 
 ## 3. Reproducible commands and results
 

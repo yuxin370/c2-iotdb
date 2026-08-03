@@ -21,7 +21,7 @@
 
 # Final evidence impact audit
 
-Status: **FINAL-TREE EVIDENCE ACCEPTED — DOCUMENTATION/SCOPE-ONLY REBIND PENDING**
+Status: **M6/M7/B0 EVIDENCE RETAINED — G1/G2/G3 ADMISSION CONTRACT REBIND PENDING**
 Updated: 2026-08-03
 
 This audit preserves previously accepted evidence as historical, source-bound results. It does not
@@ -73,6 +73,26 @@ After the documentation commit, a new source identity v2 and a new freeze record
 because normative documents participate in source identity. The historical `217c44b` record must
 remain intact.
 
+## 2026-08-03 G1/G2/G3-only admission disposition
+
+The project owner further narrowed final paper-prototype admission to the pinned real-sensor
+validation, M8 ten-repeat full profile, G1/G2/G3 statistical decisions and final
+commit/source-identity/freeze documentation. The uniform excluded states are:
+
+```text
+COVERAGE-GUIDED FUZZ: OUT OF SCOPE — NOT EVALUATED
+INDEPENDENT HUMAN SECURITY REVIEW: OUT OF SCOPE — NOT EVALUATED
+THIRD-PARTY REPRODUCTION: OUT OF SCOPE — NOT EVALUATED
+G4 FINAL GATE: OUT OF SCOPE — NOT EVALUATED
+```
+
+This revision changes `analyze_m8.py`, its contract tests, `run_m8_system.sh` admission behavior and
+normative status documents. It changes no production Java, authenticated format, crypto,
+lifecycle, query, reader/writer, aggregation, deletion or persisted-byte semantics. Therefore M8
+focused admission contracts must rerun, while accepted M6, M7 and Frozen B0 runtime packages do
+not. M7 is `COMPLETE WITHIN REVISED PROTOTYPE SCOPE`. After approval and commit, a new source
+identity and non-overwriting freeze record are required before M8 full-profile.
+
 ## Accepted evidence identities
 
 | Evidence | Accepted status | Bound source identity | Evidence directory |
@@ -80,7 +100,7 @@ remain intact.
 | M6 P0 8,352-key public-entry matrix | HOST VALIDATION PASS | `1e47288e2ea77c1cef6f9a2cdb514fda650a765c08fbfd394a2d8c35710e438a` | `m6_p0_evidence_fixed_20260731_154608` |
 | M7 12-point subprocess plus 1000-cycle audit | HOST VALIDATION PASS | `2a44b66a6a3a53c6c47fb6c8d0a04b47aec20c6017d95985ecada4f9ffd652f2` | `m7_host_final_217c44b_20260802` |
 | Frozen B0 compatibility | HOST VALIDATION PASS | frozen B0 `7894a9a484148a7678db86776efa661add3fbdc1`; final HEAD `217c44bb50acedc0f478e357bbca2013d06ae34b`, cross-bound to schema-v2 identity `2a44b6...652f2` | `b0_compat_final_217c44b_20260802` |
-| M8 schema/admission | LOCAL TEST PASS | local contract result; no host performance identity | analyzer/schema contract only |
+| M8 schema/admission | LOCAL TEST PASS | revised 12-test Python contract and 1-test Java raw-schema contract; no host performance identity | analyzer/schema/document focused contracts only |
 
 ## Evidence-impact path inventory
 
@@ -199,10 +219,14 @@ version-dispatch/read paths with the source-bound Frozen B0 package.
 | Evidence | Candidate delta and impact | Final-commit disposition |
 | --- | --- | --- |
 | M6 P0 8,352-key | The final-tree freeze record accepted the historical package under the recorded non-semantic rationale: runtime query/reader/writer/aggregation/deletion behavior was unchanged and the final correctness/security reactor passed. The 2026-08-03 delta changes only documentation/scope. | Retain the accepted package and rationale. A repeat 8,352-key host run is not required unless later review finds a semantic M6-path delta. |
-| M7 12-point plus 1,000-cycle | The final-tree package at `m7_host_final_217c44b_20260802` passed the strict analyzer with 12 failpoints and cycles 0–999 at source identity `2a44b6...652f2`. The 2026-08-03 delta changes only documentation/scope. | Retain the accepted final-tree package. No rerun is required because process-level lifecycle code, tests, runner, analyzer and acceptance semantics are unchanged. Do not describe M7 as complete. |
+| M7 12-point plus 1,000-cycle | The final-tree package at `m7_host_final_217c44b_20260802` passed the strict analyzer with 12 failpoints and cycles 0–999 at source identity `2a44b6...652f2`. The current delta does not change lifecycle semantics. | Retain the accepted final-tree package. No rerun is required. **M7 COMPLETE WITHIN REVISED PROTOTYPE SCOPE**, with all excluded lifecycle/security limits disclosed. |
 | Frozen B0 compatibility | The final-tree package at `b0_compat_final_217c44b_20260802` accepted 11 cases against unchanged frozen B0 and HEAD `217c44b`; the 2026-08-03 delta does not affect version dispatch or the harness. | Retain the accepted final-tree package. No rerun is required for this documentation/scope-only change. |
 | M7 OS/power-loss | The tree retains a guarded local external-wait/recovery harness and analyzer contracts; no independently interrupted host package exists. | **OS/POWER-LOSS: OUT OF SCOPE — NOT EVALUATED.** No host execution is required or planned, and this row is not a readiness blocker. |
-| M8 admission | Schema, 4,176-key definition and analyzer contracts are present; the final-tree local binding reran nine Python admission tests and one Java schema test. The 2026-08-03 delta changes no schema, matrix, analyzer or runner. | Retain only `LOCAL TEST PASS`; no rerun is required for this documentation-only change. No M8 full-profile or gate result exists. |
+| M8 admission | Raw schema and 4,176-key definition are unchanged; analyzer/runner semantics now exclude G4 from admission and overall completion while retaining its historical status field. The revised focused suite passes 12 Python tests and 1 Java schema test. | Retain `LOCAL TEST PASS`. Do not run M8 full-profile in this change round. |
+| Coverage-guided fuzz | Deterministic parser/security regressions remain present and unchanged; no coverage-guided campaign exists. | **COVERAGE-GUIDED FUZZ: OUT OF SCOPE — NOT EVALUATED.** Never convert deterministic regression PASS into campaign PASS. |
+| Independent human security review | No independent report exists. | **INDEPENDENT HUMAN SECURITY REVIEW: OUT OF SCOPE — NOT EVALUATED.** Not a blocker and not PASS. |
+| Third-party reproduction | The one-command artifact workflow remains, but no third-party execution is required. | **THIRD-PARTY REPRODUCTION: OUT OF SCOPE — NOT EVALUATED.** M9 remains open for quantitative closure. |
+| G4 final gate | Historical dashboard/CLI compatibility remains. | **G4 FINAL GATE: OUT OF SCOPE — NOT EVALUATED.** Overall completion uses only G1/G2/G3. |
 
 ## Historical candidate-local validation
 
@@ -228,8 +252,10 @@ attempt is retained in the command record and is not reported as a source failur
 
 Documentation-only clarification does not automatically invalidate runtime evidence, but it
 changes the source-content identity when documents are build inputs. A command, schema, expected
-runtime result or code acceptance-rule change is evidence-affecting. This scope decision changes
-only normative documentation and explicitly narrows the paper's evaluation boundary; it does not
-reinterpret any stored runtime result. After user approval, commit only the reviewed documentation,
-generate a new schema-v2 source identity and create a new freeze record. Do not overwrite
-`final_tree_freeze_217c44b_20260802`. The accepted M6, M7 and Frozen B0 packages require no rerun.
+runtime result or code acceptance-rule change is evidence-affecting. This revision deliberately
+changes only M8 admission semantics plus scope documents; it does not reinterpret stored M6/M7/B0
+runtime results. After focused admission contracts pass and the user approves the complete diff,
+commit the reviewed files, generate a new schema-v2 source identity and create a new freeze record.
+Do not overwrite `final_tree_freeze_217c44b_20260802` or
+`final_tree_scope_freeze_d7f41f1_20260803`. The accepted M6, M7 and Frozen B0 packages require no
+rerun.

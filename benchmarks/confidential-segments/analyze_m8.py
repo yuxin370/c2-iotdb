@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Validate CCDB M8 raw evidence and emit per-workload four-gate dashboards."""
+"""Validate CCDB M8 raw evidence and emit per-workload G1/G2/G3 dashboards."""
 
 from __future__ import annotations
 
 import argparse
 import csv
 import hashlib
-import json
 import math
 import random
 import statistics
@@ -274,6 +273,8 @@ G4_REQUIRED = (
     "independent_human_security_review",
     "documented_residual_leakage_and_rollback",
 )
+FINAL_GATES = ("G1", "G2", "G3")
+OUT_OF_SCOPE_STATUS = "OUT OF SCOPE — NOT EVALUATED"
 
 
 class EvidenceError(Exception):
@@ -285,7 +286,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--system-csv", required=True, type=Path)
     parser.add_argument("--payload-b0", required=True, type=Path)
     parser.add_argument("--payload-secure", required=True, type=Path)
-    parser.add_argument("--g4-json", type=Path)
+    parser.add_argument(
+        "--g4-json",
+        type=Path,
+        help="retained for historical artifact CLI compatibility; ignored under revised scope",
+    )
     parser.add_argument("--output-csv", required=True, type=Path)
     parser.add_argument("--output-md", required=True, type=Path)
     parser.add_argument("--min-repetitions", type=int, default=10)
@@ -1135,106 +1140,32 @@ def is_sha256(value: object) -> bool:
 
 
 def g4_rows(path: Path | None, expected_artifact_identity: str) -> list[dict[str, str]]:
-    evidence: dict[str, dict[str, str]] = {}
-    manifest_failures: list[str] = []
-    if path is not None and path.is_file():
-        try:
-            value = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as error:
-            raise EvidenceError(f"invalid G4 evidence JSON: {error}") from error
-        if value.get("format") != "CCDB-M8-G4-2":
-            manifest_failures.append("G4 evidence format must be CCDB-M8-G4-2")
-        if value.get("artifact_identity") != expected_artifact_identity:
-            manifest_failures.append("G4 evidence is not bound to the measured final artifact")
-        completed_utc = value.get("completed_utc")
-        if not isinstance(completed_utc, str) or not completed_utc.endswith("Z"):
-            manifest_failures.append("G4 evidence requires a UTC completion timestamp")
-        checks = value.get("checks")
-        if not isinstance(checks, list):
-            raise EvidenceError("G4 evidence checks must be an array")
-        for item in checks:
-            if not isinstance(item, dict) or not isinstance(item.get("id"), str):
-                raise EvidenceError("malformed G4 evidence check")
-            identifier = item["id"]
-            if identifier not in G4_REQUIRED:
-                raise EvidenceError(f"unknown G4 evidence check: {identifier}")
-            if identifier in evidence:
-                raise EvidenceError(f"duplicate G4 evidence check: {identifier}")
-            evidence[identifier] = item
+    # Keep both arguments and the historical G4 scopes so stored artifacts and callers retain a
+    # stable dashboard shape.  The project-owner scope decision deliberately makes G4 evidence
+    # non-admissible: even a historical manifest containing PASS must never create a current G4
+    # gate decision.
+    del path, expected_artifact_identity
     rows: list[dict[str, str]] = []
     for check in G4_REQUIRED:
-        item = evidence.get(check)
-        failures = list(manifest_failures)
-        if item is None:
-            failures.append("missing G4 evidence")
-        else:
-            if item.get("status") != "PASS":
-                failures.append("status is not PASS")
-            if not isinstance(item.get("evidence"), str) or not item["evidence"].strip():
-                failures.append("missing reviewable evidence location")
-            if not is_sha256(item.get("evidence_sha256")):
-                failures.append("missing or invalid evidence SHA-256")
-            if check == "bounded_parser_and_coverage_guided_fuzz":
-                fuzz = item.get("coverage_guided_fuzz")
-                if not isinstance(fuzz, dict):
-                    failures.append("missing coverage-guided fuzz campaign metadata")
-                else:
-                    for name in ("engine", "target"):
-                        if not isinstance(fuzz.get(name), str) or not fuzz[name].strip():
-                            failures.append(f"missing fuzz {name}")
-                    sanitizers = fuzz.get("sanitizers")
-                    if not isinstance(sanitizers, list) or not sanitizers or not all(
-                        isinstance(value, str) and value.strip() for value in sanitizers
-                    ):
-                        failures.append("missing fuzz sanitizer list")
-                    for name in ("duration_seconds", "executions"):
-                        value = fuzz.get(name)
-                        if not isinstance(value, (int, float)) or isinstance(value, bool) or value <= 0:
-                            failures.append(f"fuzz {name} must be positive")
-                    if fuzz.get("unresolved_crashes") != 0:
-                        failures.append("coverage-guided fuzz has unresolved crashes")
-                    for name in ("corpus_sha256", "coverage_report_sha256"):
-                        if not is_sha256(fuzz.get(name)):
-                            failures.append(f"missing or invalid fuzz {name}")
-                    reproducers = fuzz.get("crash_reproducer_sha256")
-                    if not isinstance(reproducers, list) or not all(
-                        is_sha256(value) for value in reproducers
-                    ):
-                        failures.append("invalid fuzz crash reproducer hashes")
-            if check == "independent_human_security_review":
-                review = item.get("independent_review")
-                if not isinstance(review, dict):
-                    failures.append("missing independent-review metadata")
-                else:
-                    for name in (
-                        "reviewer_name",
-                        "reviewer_affiliation",
-                        "independence_statement",
-                        "review_completed_utc",
-                    ):
-                        if not isinstance(review.get(name), str) or not review[name].strip():
-                            failures.append(f"missing independent review {name}")
-                    if not is_sha256(review.get("report_sha256")):
-                        failures.append("missing or invalid independent review report SHA-256")
-        passed = not failures
-        rows.append(
-            dashboard_row(
-                "G4",
-                check,
-                "SECURE",
-                "absolute_security_check",
-                "",
-                "",
-                "",
-                "0",
-                passed,
-                item["evidence"] if passed else "; ".join(failures),
-            )
+        row = dashboard_row(
+            "G4",
+            check,
+            "SECURE",
+            "historical_g4_compatibility_status",
+            "",
+            "",
+            "",
+            "",
+            False,
+            "G4 FINAL GATE: OUT OF SCOPE — NOT EVALUATED; deterministic security "
+            "regressions remain mandatory but do not create a G4 decision",
         )
+        row["status"] = OUT_OF_SCOPE_STATUS
+        rows.append(row)
     return rows
 
 
-def write_dashboard(rows: list[dict[str, str]], csv_path: Path, markdown_path: Path) -> None:
+def write_dashboard(rows: list[dict[str, str]], csv_path: Path, markdown_path: Path) -> bool:
     fields = (
         "gate",
         "scope",
@@ -1247,6 +1178,10 @@ def write_dashboard(rows: list[dict[str, str]], csv_path: Path, markdown_path: P
         "status",
         "reason",
     )
+    if any(
+        row["gate"] == "G4" and row["status"] != OUT_OF_SCOPE_STATUS for row in rows
+    ):
+        raise EvidenceError("G4 PASS/FAIL decisions are forbidden under revised scope")
     csv_path.parent.mkdir(parents=True, exist_ok=True)
     with csv_path.open("w", newline="", encoding="utf-8") as output:
         writer = csv.DictWriter(output, fieldnames=fields)
@@ -1258,13 +1193,17 @@ def write_dashboard(rows: list[dict[str, str]], csv_path: Path, markdown_path: P
         selected = [row for row in rows if row["gate"] == gate]
         failures = sum(row["status"] != "PASS" for row in selected)
         status = "PASS" if selected and failures == 0 else "FAIL"
-        if gate in ("ABLATION", "STORAGE"):
+        if gate == "G4":
+            status = OUT_OF_SCOPE_STATUS
+            failures = 0
+        elif gate in ("ABLATION", "STORAGE"):
             status = "REPORTED"
             failures = 0
         summaries.append((gate, status, len(selected), failures))
-    overall = "PASS" if all(status == "PASS" for gate, status, _, _ in summaries if gate not in ("ABLATION", "STORAGE")) else "FAIL"
+    final_statuses = {gate: status for gate, status, _, _ in summaries if gate in FINAL_GATES}
+    overall = "PASS" if all(final_statuses.get(gate) == "PASS" for gate in FINAL_GATES) else "FAIL"
     lines = [
-        "# CCDB M8 four-gate dashboard",
+        "# CCDB M8 G1/G2/G3 dashboard",
         "",
         f"Overall: **{overall}**",
         "",
@@ -1276,13 +1215,16 @@ def write_dashboard(rows: list[dict[str, str]], csv_path: Path, markdown_path: P
         [
             "",
             "Every detailed workload row, confidence interval, storage ratio and failure reason is in "
-            f"`{csv_path.name}`. Missing evidence is FAIL. ABLATION is report-only. STORAGE is "
-            "report-only unless G2b is explicitly activated.",
+            f"`{csv_path.name}`. Missing G1/G2/G3 evidence is FAIL. Overall completion depends "
+            "only on G1/G2/G3. G4 is retained as a historical compatibility field and is always "
+            f"{OUT_OF_SCOPE_STATUS}. ABLATION is report-only. STORAGE is report-only unless G2b "
+            "is explicitly activated.",
             "",
         ]
     )
     markdown_path.parent.mkdir(parents=True, exist_ok=True)
     markdown_path.write_text("\n".join(lines), encoding="utf-8")
+    return overall == "PASS"
 
 
 def main() -> int:
@@ -1314,9 +1256,8 @@ def main() -> int:
     if len(final_identities) != 1:
         raise EvidenceError(f"expected one final artifact identity, found {sorted(final_identities)}")
     dashboard.extend(g4_rows(arguments.g4_json, next(iter(final_identities))))
-    write_dashboard(dashboard, arguments.output_csv, arguments.output_md)
-    failed = any(row["status"] == "FAIL" for row in dashboard)
-    return 0 if arguments.allow_fail or not failed else 2
+    final_gates_pass = write_dashboard(dashboard, arguments.output_csv, arguments.output_md)
+    return 0 if arguments.allow_fail or final_gates_pass else 2
 
 
 if __name__ == "__main__":

@@ -1,12 +1,13 @@
-# M8 four-gate optimization and evidence ledger
+# M8 G1/G2/G3 optimization and evidence ledger
 
 Status: IN PROGRESS — NOT AN EXIT DECLARATION  
 Format: `CCDB-AS-1.0`  
-Updated: 2026-08-01
+Updated: 2026-08-03
 
-No G1/G2/G3/G4 result is considered PASS without a complete full-profile run, at least ten paired
-repetitions, valid B0-repeat noise, and all required G4 evidence. Smoke and synthetic analyzer runs
-are mechanics checks only.
+No G1/G2/G3 result is considered PASS without a complete full-profile run, at least ten paired
+repetitions and valid B0-repeat noise. Smoke and synthetic analyzer runs are mechanics checks only.
+The historical G4 dashboard field is retained but must be `OUT OF SCOPE — NOT EVALUATED`; it cannot
+be PASS and does not participate in overall completion.
 
 ## Implemented optimization controls
 
@@ -44,8 +45,8 @@ evidence.
 the crypto header, epoch reservation, compact directory, authenticated container and manifest
 parsers. It starts from valid deep-parser seeds, accepts raw input, mutates/truncates/appends, and
 exercises heap/direct guarded buffers. Its deterministic 10,000-input regression passes 2/2 tests.
-This is fuzz-target readiness and bounded rejection evidence, not a completed coverage-guided fuzz
-campaign.
+This is deterministic bounded-rejection evidence. **COVERAGE-GUIDED FUZZ: OUT OF SCOPE — NOT
+EVALUATED.**
 
 ## Controlled variants
 
@@ -95,14 +96,20 @@ both BOFF/B0 and SECURE/B0.
 G2 keys every row by
 encoding/data-type/distribution and requires exact value count, logical bytes, encoded-byte length,
 SHA-256 identity and non-decreasing `C_payload`. Storage amplification is always reported.
-Ablations are report-only and cannot offset a failed gate. Missing G4 rows are FAIL.
+Ablations are report-only and cannot offset a failed G1/G2/G3 gate. Missing columns, rows,
+repetitions or identity bindings remain hard failures.
 
-G4 evidence uses `CCDB-M8-G4-2` and is bound to the exact measured final-tree identity. A PASS row
-requires a reviewable evidence location and digest. Coverage-guided fuzz evidence additionally
-requires campaign engine/target, sanitizers, positive duration/execution counts, corpus and coverage
-digests, reproducer hashes and zero unresolved crashes. Independent-review evidence requires named
-reviewer/affiliation, an independence statement, completion time and report digest. A hand-edited
-`status: PASS` without those fields is rejected.
+`CCDB-M8-G4-2` and `--g4-json` are retained only so historical artifacts and command lines remain
+readable. The current analyzer does not require or admit G4 evidence and always emits:
+
+```text
+COVERAGE-GUIDED FUZZ: OUT OF SCOPE — NOT EVALUATED
+INDEPENDENT HUMAN SECURITY REVIEW: OUT OF SCOPE — NOT EVALUATED
+G4 FINAL GATE: OUT OF SCOPE — NOT EVALUATED
+```
+
+Existing deterministic authentication, nonce, tamper, parser mutation and publication-barrier
+tests remain mandatory and are not converted into a G4 PASS.
 
 The focused frozen-B0/current-secure G2 run covers all twelve full-profile payload combinations:
 three INT32/TS_2DIFF distributions, three INT64/RLE distributions, FLOAT/RLE, DOUBLE/RLE, three
@@ -125,8 +132,8 @@ The current M8 system CSV has the complete admission schema. Final-tree aggregat
 production `TsFileReader.aggregate` operator and must report `ENGINE`; frozen B0 aggregation is
 retained only as `HARNESS_REFERENCE` oracle evidence and cannot satisfy an M6 engine-aggregation
 row. The analyzer enforces these distinctions and the exact 4,176-key profile. A smoke profile can
-only return `NOT EVALUATED`; no ten-repeat full-profile has been run, and no G4 campaign/review
-evidence has been supplied. Therefore no gate decision is available.
+only return `NOT EVALUATED`; no ten-repeat full-profile has been run. Therefore no G1/G2/G3 decision
+is available.
 
 The dirty-tree identity explicitly inventories the full worktree pathspec, including untracked
 implementation/evidence files. This avoids repository configurations that otherwise hide
@@ -140,8 +147,8 @@ trees appear to have the same artifact identity.
 | G1 | FAIL (missing final evidence) | no complete randomized ten-repeat full-profile dashboard |
 | G2 | provisional full-payload evidence | all 12 encoding/data-type/distribution payload rows match frozen B0 exactly; the final one-command full-profile artifact is not complete |
 | G3 | FAIL (missing final evidence) | no complete randomized ten-repeat full-profile dashboard |
-| G4 | FAIL | deterministic parser mutation and the coverage-guided target pass, but an actual coverage-guided campaign and independent human security review are absent |
+| G4 | OUT OF SCOPE — NOT EVALUATED | historical field retained; coverage-guided campaign, independent review and the final G4 gate are outside the revised prototype scope |
 | G2b | FAIL when required | prior smoke observed physical secure-file amplification; no evidence shows `C_file_secure >= C_file_B0` |
 
-The observed storage increase is not hidden or relabeled as payload compression. Until every row of
-the generated dashboard passes, M8 remains in progress.
+The observed storage increase is not hidden or relabeled as payload compression. Until every
+G1/G2/G3 row of the generated dashboard passes, M8 remains in progress.

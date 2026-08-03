@@ -25,7 +25,7 @@ The normative design set is:
 
 - `M0_BASELINE.md` — repository facts, physical call chains and first B0 evidence;
 - `AUTHENTICATED_SEGMENT_FORMAT_V1.md` — frozen `CCDB-AS-1.0` format/security/query contract;
-- `TEST_AND_BENCHMARK_SPEC_V1.md` — frozen correctness, attack and four-gate protocol;
+- `TEST_AND_BENCHMARK_SPEC_V1.md` — frozen correctness, deterministic attack and G1/G2/G3 protocol;
 - `M1_REVIEW_AND_FREEZE.md` — review decisions, blocking-question answers and prototype disposition.
 - `M1_REVIEW_CHECKLIST.md` — requirement-by-requirement M1 completeness and fail-closed review list.
 - `DA-001_HEADER_REWRAP_NONCE.md` — nonce-safe metadata-only header rewrap correction.
@@ -38,7 +38,7 @@ The normative design set is:
 - `M6_QUERY_INTEGRATION_EVIDENCE.md` — production selective-query coverage and explicit open items.
 - `M7_LIFECYCLE_IMPLEMENTATION_EVIDENCE.md` — lifecycle, repair, rewrite and nonce-audit evidence.
 - `KEY_LIFECYCLE_OPERATIONS.md` — master-key rewrap and full-rewrite data-key rotation runbook.
-- `M8_FOUR_GATE_EVIDENCE.md` — cost model, controlled ablations and current four-gate status.
+- `M8_FOUR_GATE_EVIDENCE.md` — cost model, controlled ablations, G1/G2/G3 status and the historical out-of-scope G4 field.
 - `M9_ARTIFACT.md` — one-command artifact workflow, raw evidence contract and reproduction limits.
 - `REAL_SENSOR_DATASET.md` — licensed, commit-pinned NAB machine-temperature input manifest.
 
@@ -53,9 +53,9 @@ Phase ledger:
 | M4 RLE adapter | adapter and v5 writer integration complete; final M6/M8 evidence pending |
 | M5 Dictionary adapter | whole-map v1 adapter and v5 writer integration complete; final M6/M8 evidence pending |
 | M6 query integration | in progress; aligned projection/global-time, pagination, null bitmap and query-level abort work; remaining P0 modes are explicit fallbacks |
-| M7 lifecycle/compatibility | in progress; append/rewrap/rewrite/repair, nonce audit and partial-write simulations pass; process crash and frozen-B0 artifact runs remain open |
-| M8 four-gate optimization | in progress; cost model, allocation reductions, seven-way harness and strict analyzer exist; no final 10-repeat PASS dashboard exists |
-| M9 reproducible artifact/report | in progress; one-command runner records commits/environment/raw CSV and emits a dashboard; plots, anonymous package and third-party reproduction remain open |
+| M7 lifecycle/compatibility | complete within revised prototype scope; target-host 12-point subprocess, 1000-cycle lifecycle/nonce audit and Frozen B0 compatibility are HOST VALIDATION PASS; excluded OS/power-loss/review work is not evaluated |
+| M8 G1/G2/G3 optimization | in progress; cost model, allocation reductions, seven-way harness and strict analyzer exist; no final 10-repeat PASS dashboard exists; G4 is out of scope |
+| M9 reproducible artifact/report | in progress; one-command runner records commits/environment/raw CSV and emits a dashboard; plots, anonymous package and paper quantitative closure remain open; third-party reproduction is out of scope |
 
 The project cannot claim completion until every Definition of Done item in `goal.md` has direct,
-current evidence and G1/G2/G3/G4 all pass independently.
+current evidence and G1/G2/G3 all pass independently. The historical G4 field cannot be PASS.

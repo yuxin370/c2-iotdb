@@ -26,8 +26,8 @@ Status: **REMAINING USER ACTIONS — NO OS/POWER-LOSS EXECUTION**
 Updated: 2026-08-03
 
 Run only in a disposable experiment directory on an authorized host. The commands below do not
-authorize production-data use. M8 full-profile, G4 campaign and independent review must wait until
-their prerequisites are met. The three accepted M7/B0 packages and accepted M6 P0 package do not
+authorize production-data use. M8 full-profile must wait until its real-sensor and admission
+prerequisites are met. The three accepted M7/B0 packages and accepted M6 P0 package do not
 need to be repeated unless `FINAL_EVIDENCE_IMPACT_AUDIT.md` says a later source-content change
 affects them.
 
@@ -118,8 +118,8 @@ PASS、FAIL 或待执行验证。
 
 ```bash
 python3 benchmarks/confidential-segments/verify_real_sensor_dataset.py \
-  --input /absolute/input/machine_temperature_system_failure.csv \
-  --output /absolute/output/real-sensor-validation
+  --input /home/tangyuxin/iotdb-homo/datasets/NAB-ea702d75cc2258d9d7dd35ca8e5e2539d71f3140/data/realKnownCause/machine_temperature_system_failure.csv \
+  --output /home/tangyuxin/iotdb-homo/confidential-compressiotdb/benchmarks/confidential-segments/artifacts/real_sensor_validation
 ```
 
 工具不下载数据。成功要求 SHA-256、`timestamp,value` header、22,695 行、22,695 个 value、
@@ -131,8 +131,8 @@ python3 benchmarks/confidential-segments/verify_real_sensor_dataset.py \
 
 按 `FINAL_TREE_FREEZE_CHECKLIST.md` 逐项完成。冻结依据是 full source-content identity，
 不能只记录 `HEAD`。生产/测试/analyzer/script 的后续变化必须通过
-`FINAL_EVIDENCE_IMPACT_AUDIT.md` 判断需要重跑哪些证据；最终 G4、独立审查和 M8
-full-profile 必须绑定同一冻结身份。
+`FINAL_EVIDENCE_IMPACT_AUDIT.md` 判断需要重跑哪些证据；最终 M8 full-profile 必须绑定
+提交后的 G1/G2/G3 admission contract 身份。
 
 ## Frozen B0 compatibility
 
@@ -158,18 +158,30 @@ v4；B0 明确拒绝 v5；missing/wrong/unknown-version 和 AGCM/PGCM 分类与�
 失败时需要保留：失败 fixture、双方 reader 日志和提交身份。  
 回传给代理：完整兼容证据包。
 
-## Deferred M8 and G4 work
+## Deferred M8 full-profile
 
-任务：M8 full-profile、coverage-guided fuzz campaign 与独立人工安全审查。  
+任务：M8 ten-repeat full-profile 与 G1/G2/G3 最终统计判定。
 原因：`M8_READINESS_REPORT.md` 当前为 `NOT READY`，本轮明确禁止执行。  
 前置条件：完整 M6 P0 raw evidence 通过，M8 admission 缺口关闭，最终树冻结；已接受的 M7
-十二点/1000-cycle/B0 compatibility 不需重跑，独立审查仍是未完成项。
+十二点/1000-cycle/B0 compatibility 不需重跑，并且 pinned real-sensor manifest 为 PASS。
 
 **OS/POWER-LOSS: OUT OF SCOPE — NOT EVALUATED**，不再是 prerequisite 或 blocker。
+**COVERAGE-GUIDED FUZZ: OUT OF SCOPE — NOT EVALUATED**。
+
+**INDEPENDENT HUMAN SECURITY REVIEW: OUT OF SCOPE — NOT EVALUATED**。
+
+**THIRD-PARTY REPRODUCTION: OUT OF SCOPE — NOT EVALUATED**。
+
+**G4 FINAL GATE: OUT OF SCOPE — NOT EVALUATED**。
+
 命令：`DO NOT RUN YET`。  
-预计时长：数小时至数天，人工审查另计。  
-预计资源：固定 CPU/NUMA/JVM/存储实验主机、fuzz 资源、独立 reviewer。  
+预计时长：数小时至数天。
+
+预计资源：固定 CPU/NUMA/JVM/存储实验主机。
+
 成功判据：由 `TEST_AND_BENCHMARK_SPEC_V1.md` 和 `M9_ARTIFACT.md` 判定；READY 不等于 gate PASS。  
-输出文件：完整 raw artifact、dashboard、campaign evidence 和独立审查报告。  
-失败时需要保留：所有 raw rows、日志、crash/reproducer 和环境身份。  
+输出文件：完整 raw artifact、G1/G2/G3 dashboard、环境和 source identity。
+
+失败时需要保留：所有 raw rows、日志和环境身份。
+
 回传给代理：完整原始证据，不能只回传摘要。
