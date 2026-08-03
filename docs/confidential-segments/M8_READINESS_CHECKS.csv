@@ -8,12 +8,12 @@ Non-aligned,HOST VALIDATION PASS,"4176 non-aligned rows; authenticated fallback 
 Null/deletion matrix,HOST VALIDATION PASS,"five null densities; five deletion shapes; 6680 nonempty official .mods2 files and 1672 no-deletion files",None
 M8 raw schema,LOCAL TEST PASS,"CCDB-M8-SYSTEM-2; Java contract; 27-row smoke CSV with 96 columns",Smoke is NOT EVALUATED
 M8 analyzer admission,LOCAL TEST PASS,"2026-07-31 dedicated analyzer rerun: 9 tests pass; exact 4176-key contract and hard failures for missing/duplicate/mismatch/fallback/identity/repetition/G4",No full-profile evidence was analyzed
-M8 full-run readiness,NOT READY,"M8_READINESS_REPORT.md; M6 P0 host evidence accepted","M7 OS/power-loss; pinned local real-sensor input and manifest; final-tree freeze; final-tree-bound coverage-guided campaign and independent review remain open"
-M7 target-host subprocess lifecycle,HOST VALIDATION PASS,accepted m7_host_complete_20260730_151847,OS/power-loss remains separate
-M7 long lifecycle nonce audit,HOST VALIDATION PASS,accepted m7_host_complete_20260730_151847,M7 is not COMPLETE
-Frozen B0 compatibility,HOST VALIDATION PASS,accepted b0_compat_20260730_154738,M7 is not COMPLETE
-OS/power-loss validation,HOST VALIDATION REQUIRED,"guest workload/recovery inspector/strict analyzer/procedure are LOCAL TEST PASS","Twelve approved dedicated-host interruption/recovery cases and accepted evidence are absent"
+M8 full-run readiness,NOT READY,"M8_READINESS_REPORT.md; M6 P0 and final-tree M7/B0 evidence accepted","Pinned local real-sensor input and manifest; post-documentation identity/freeze record; final-tree-bound coverage-guided campaign; independent review; ten-run full-profile remain open"
+M7 target-host subprocess lifecycle,HOST VALIDATION PASS,accepted m7_host_final_217c44b_20260802,Process-level evidence accepted; it does not admit M8
+M7 long lifecycle nonce audit,HOST VALIDATION PASS,accepted m7_host_final_217c44b_20260802,M7 is not COMPLETE
+Frozen B0 compatibility,HOST VALIDATION PASS,accepted b0_compat_final_217c44b_20260802,M7 is not COMPLETE
+OS/power-loss validation,OUT OF SCOPE — NOT EVALUATED,"OS/POWER-LOSS: OUT OF SCOPE — NOT EVALUATED; project-owner scope decision dated 2026-08-03; retained harness contracts do not evaluate host interruption","Not a blocker; real power loss, device-cache loss and filesystem crash consistency are not evaluated"
 Real-sensor dataset manifest,HOST VALIDATION REQUIRED,"offline pinned SHA-256/header/row/value-count verifier is LOCAL TEST PASS",Pinned CSV and generated real-sensor-manifest.json are absent
-Final-tree freeze,NOT READY,"FINAL_EVIDENCE_IMPACT_AUDIT.md and FINAL_TREE_FREEZE_CHECKLIST.md","Tree is dirty; final source-content identity and impact-driven reruns are absent"
+Final-tree freeze,FINAL-TREE LOCAL VALIDATION PASS,"HEAD 217c44b; source identity 2a44b6...652f2; final_tree_freeze_217c44b_20260802","Documentation-only scope commit requires a new v2 identity and non-overwriting freeze record"
 Independent lifecycle/security review,HOST VALIDATION REQUIRED,None,Independent report absent
 G1/G2/G3/G4 gate decision,NOT EVALUATED,None,No gate PASS is permitted by readiness work

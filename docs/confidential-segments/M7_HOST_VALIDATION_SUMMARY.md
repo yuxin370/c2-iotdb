@@ -22,7 +22,7 @@
 # M7 host validation summary
 
 Decision: **HISTORICAL INSUFFICIENT PACKAGE — SUPERSEDED**  
-Updated: 2026-08-01
+Updated: 2026-08-03
 
 This document preserves the audit of the incomplete historical package
 `m7_host_20260729_170939`; its rows and failures remain unchanged. It was superseded by the
@@ -30,8 +30,9 @@ accepted package `m7_host_complete_20260730_151847`, bound to source-content ide
 `3a2a848d309f6dbe9fc7f6d9183c1f74c04bac8659cfe5b70f54f8c3555ac6b9`. The replacement package
 passed the strict 12-point subprocess and 1,000-cycle analyzers and is recorded as
 `HOST VALIDATION PASS` in `M7_LIFECYCLE_IMPLEMENTATION_EVIDENCE.md` and
-`FINAL_EVIDENCE_IMPACT_AUDIT.md`. That acceptance is source-bound, supplies no OS/power-loss host
-evidence, and does not make M7 complete or establish an M8/G1/G2/G3/G4 result.
+`FINAL_EVIDENCE_IMPACT_AUDIT.md`. That acceptance is source-bound and does not make M7 complete or
+establish an M8/G1/G2/G3/G4 result. **OS/POWER-LOSS: OUT OF SCOPE — NOT EVALUATED**; the paper
+does not evaluate real power loss, device-cache loss or filesystem crash consistency.
 
 ## Historical package inspection
 
@@ -78,6 +79,8 @@ manifest binding those untracked files to both test invocations. The full Maven 
   lifecycle CSV.
 
 Those items were absent from this historical package. The superseding package named above supplied
-and passed them for its recorded source identity. M7 remains incomplete because OS/power-loss host
-evidence is still absent, and neither package establishes an M8 or G1/G2/G3/G4 gate status.
-Detailed historical criteria and source locations are in `M7_HOST_VALIDATION_CHECKS.csv`.
+and passed them for its recorded source identity, and the later final-tree package
+`m7_host_final_217c44b_20260802` passed against source identity `2a44b6...652f2`. M7 remains
+incomplete pending the separately recorded review and experiment blockers; real OS/power-loss is
+not one of them. Neither package establishes an M8 or G1/G2/G3/G4 gate status. Detailed historical
+criteria and source locations are in `M7_HOST_VALIDATION_CHECKS.csv`.

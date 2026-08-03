@@ -21,8 +21,8 @@
 
 # Final evidence impact audit
 
-Status: **SOURCE IDENTITY V2 CORRECTION — POST-COMMIT REBIND REQUIRED**
-Updated: 2026-08-02
+Status: **FINAL-TREE EVIDENCE ACCEPTED — DOCUMENTATION/SCOPE-ONLY REBIND PENDING**
+Updated: 2026-08-03
 
 This audit preserves previously accepted evidence as historical, source-bound results. It does not
 claim that a later worktree has the same identity, and it does not replace a required rerun. A Git
@@ -52,13 +52,34 @@ distinct internal and external output locations. The final-tree M7 12-point/1,00
 Frozen B0 11-case package may bind only that post-fix commit and v2 identity; neither may use
 `0f09bc...`.
 
+That correction is complete. HEAD `217c44bb50acedc0f478e357bbca2013d06ae34b` produced schema-v2
+source identity `2a44b66a6a3a53c6c47fb6c8d0a04b47aec20c6017d95985ecada4f9ffd652f2`
+at two repository-internal output locations and one external location. The final-tree local package,
+M7 12-point/1,000-cycle package and Frozen B0 package were accepted against that binding and are
+sealed by `final_tree_freeze_217c44b_20260802`.
+
+## 2026-08-03 scope disposition
+
+**OS/POWER-LOSS: OUT OF SCOPE — NOT EVALUATED**
+
+The project owner removed real OS/power-loss and device-failure validation from the paper prototype
+scope. Existing evidence covers the independent-JVM twelve-point failpoint matrix and the
+1000-cycle lifecycle/nonce audit; it does not evaluate real power loss, device-cache loss or
+filesystem crash consistency. This is a documentation/scope-only decision. It changes no
+production, test, runner, analyzer, crypto, query, reader, writer or lifecycle semantics.
+
+Consequently, accepted M6 P0, final-tree M7 and Frozen B0 runtime evidence does not require rerun.
+After the documentation commit, a new source identity v2 and a new freeze record are required
+because normative documents participate in source identity. The historical `217c44b` record must
+remain intact.
+
 ## Accepted evidence identities
 
 | Evidence | Accepted status | Bound source identity | Evidence directory |
 | --- | --- | --- | --- |
 | M6 P0 8,352-key public-entry matrix | HOST VALIDATION PASS | `1e47288e2ea77c1cef6f9a2cdb514fda650a765c08fbfd394a2d8c35710e438a` | `m6_p0_evidence_fixed_20260731_154608` |
-| M7 12-point subprocess plus 1000-cycle audit | HOST VALIDATION PASS | `3a2a848d309f6dbe9fc7f6d9183c1f74c04bac8659cfe5b70f54f8c3555ac6b9` | `m7_host_complete_20260730_151847` |
-| Frozen B0 compatibility | HOST VALIDATION PASS | frozen B0 `7894a9a484148a7678db86776efa661add3fbdc1`; final tree `7894a9a484148a7678db86776efa661add3fbdc1-tree-45a7afe732df613343d71026f6585a1cca9693df7dbe1b577868f291feecf458` | `b0_compat_20260730_154738` |
+| M7 12-point subprocess plus 1000-cycle audit | HOST VALIDATION PASS | `2a44b66a6a3a53c6c47fb6c8d0a04b47aec20c6017d95985ecada4f9ffd652f2` | `m7_host_final_217c44b_20260802` |
+| Frozen B0 compatibility | HOST VALIDATION PASS | frozen B0 `7894a9a484148a7678db86776efa661add3fbdc1`; final HEAD `217c44bb50acedc0f478e357bbca2013d06ae34b`, cross-bound to schema-v2 identity `2a44b6...652f2` | `b0_compat_final_217c44b_20260802` |
 | M8 schema/admission | LOCAL TEST PASS | local contract result; no host performance identity | analyzer/schema contract only |
 
 ## Evidence-impact path inventory
@@ -80,7 +101,7 @@ Any query, reader, writer, aggregation, deletion, null, ordering, OFFSET/LIMIT, 
 execution-mode or telemetry change requires an M6 impact review. If the changed code can reach a
 frozen row, rerun the affected focused tests and normally the complete 8,352-key host matrix.
 
-### M7 lifecycle and OS/power-loss
+### M7 lifecycle and retained OS/power-loss harness
 
 - Production: authenticated crypto/header/epoch/manifest codecs, nonce derivation/audit,
   `TsFileIOWriter`, `ForceAppendTsFileWriter`, rewrap/rewrite/repair, inspector and recovery paths.
@@ -97,6 +118,9 @@ atomic replacement, inspector or failpoint-boundary change requires an M7 impact
 that can affect persisted bytes or recovery decisions requires the corresponding M7 host evidence
 to be rerun. Test-only hook changes do not erase accepted historical results, but they change the
 source-content identity and must be exercised and rebound before final-tree freeze.
+
+The 2026-08-03 scope decision does not change any path above. The harness remains in the tree for
+historical/local-contract reproducibility, but no real host interruption is a completion condition.
 
 ### Frozen B0 compatibility
 
@@ -174,13 +198,13 @@ version-dispatch/read paths with the source-bound Frozen B0 package.
 
 | Evidence | Candidate delta and impact | Final-commit disposition |
 | --- | --- | --- |
-| M6 P0 8,352-key | Full-manifest comparison reports 10 added and 22 content-changed paths. Additions are the guarded power-loss harness/analyzer/scripts, M8 real-sensor verifier/contracts and freeze documents. The lifecycle failpoint change is test-only and default-off; M6-reachable Java hash changes are the recorded one-file-at-a-time Spotless transformations. Runtime query/reader/writer/aggregation/deletion behavior is unchanged, and the focused/current reactor tests pass. | The accepted package remains valid for its recorded identity. After the final commit, M6 may be retained for the committed tree by recording this non-semantic rationale and the final source manifest; a repeat 8,352-key host run is not required unless user review finds a semantic M6-path delta. |
-| M7 12-point plus 1,000-cycle | Full-manifest comparison reports 22 added and 28 content-changed paths. Query/read result verification, M6/M8 integration inputs, the lifecycle test hook and harness sources changed. Even where changes are test-only or formatting-only, they alter the code and test bundle that produces the evidence. | Keep the accepted package as historical evidence for its identity. Rerun the 12-point subprocess and 1,000-cycle host package after the final commit and bind it to the committed source manifest. Do not describe M7 as complete. |
-| Frozen B0 compatibility | The frozen baseline commit is unchanged, but final-tree public reader/query and v4/v5-reachable source content differs from the final tree used by the accepted 11-case package. | Keep the accepted package for its recorded final-tree identity. Rerun the 11-case compatibility harness after the final commit against the unchanged frozen B0. |
-| M7 OS/power-loss | Only a guarded local external-wait/recovery contract and strict analyzer contracts exist. No independently interrupted host package exists. | This needs its first approved host execution after commit; it is not a rerun and is not supplied by the local harness result. |
-| M8 admission | Schema, 4,176-key definition and analyzer contracts are present. The current candidate reran the local admission contracts. | Retain only `LOCAL TEST PASS`. Rerun admission if schema/matrix/analyzer/runner changes during user review. No M8 full-profile or gate result exists. |
+| M6 P0 8,352-key | The final-tree freeze record accepted the historical package under the recorded non-semantic rationale: runtime query/reader/writer/aggregation/deletion behavior was unchanged and the final correctness/security reactor passed. The 2026-08-03 delta changes only documentation/scope. | Retain the accepted package and rationale. A repeat 8,352-key host run is not required unless later review finds a semantic M6-path delta. |
+| M7 12-point plus 1,000-cycle | The final-tree package at `m7_host_final_217c44b_20260802` passed the strict analyzer with 12 failpoints and cycles 0–999 at source identity `2a44b6...652f2`. The 2026-08-03 delta changes only documentation/scope. | Retain the accepted final-tree package. No rerun is required because process-level lifecycle code, tests, runner, analyzer and acceptance semantics are unchanged. Do not describe M7 as complete. |
+| Frozen B0 compatibility | The final-tree package at `b0_compat_final_217c44b_20260802` accepted 11 cases against unchanged frozen B0 and HEAD `217c44b`; the 2026-08-03 delta does not affect version dispatch or the harness. | Retain the accepted final-tree package. No rerun is required for this documentation/scope-only change. |
+| M7 OS/power-loss | The tree retains a guarded local external-wait/recovery harness and analyzer contracts; no independently interrupted host package exists. | **OS/POWER-LOSS: OUT OF SCOPE — NOT EVALUATED.** No host execution is required or planned, and this row is not a readiness blocker. |
+| M8 admission | Schema, 4,176-key definition and analyzer contracts are present; the final-tree local binding reran nine Python admission tests and one Java schema test. The 2026-08-03 delta changes no schema, matrix, analyzer or runner. | Retain only `LOCAL TEST PASS`; no rerun is required for this documentation-only change. No M8 full-profile or gate result exists. |
 
-## Candidate-local validation
+## Historical candidate-local validation
 
 All results below are local candidate checks. None is host validation or a gate decision.
 
@@ -204,7 +228,8 @@ attempt is retained in the command record and is not reported as a source failur
 
 Documentation-only clarification does not automatically invalidate runtime evidence, but it
 changes the source-content identity when documents are build inputs. A command, schema, expected
-status or acceptance-rule change is evidence-affecting. The candidate source manifest must be
-regenerated if user review changes any production, test, schema, matrix, analyzer, runner or
-normative document. The actual freeze record can be written only after the user commits the exact
-reviewed source set and reruns the M7 and Frozen B0 packages named above.
+runtime result or code acceptance-rule change is evidence-affecting. This scope decision changes
+only normative documentation and explicitly narrows the paper's evaluation boundary; it does not
+reinterpret any stored runtime result. After user approval, commit only the reviewed documentation,
+generate a new schema-v2 source identity and create a new freeze record. Do not overwrite
+`final_tree_freeze_217c44b_20260802`. The accepted M6, M7 and Frozen B0 packages require no rerun.

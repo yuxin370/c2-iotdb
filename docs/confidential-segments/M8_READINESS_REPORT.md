@@ -21,8 +21,9 @@
 
 # M8 readiness report
 
-Status: **NOT READY — M6 P0 HOST VALIDATION PASS; M7/G4 PREREQUISITES OPEN**  
-Updated: 2026-07-31
+Status: **NOT READY — M6/M7/B0 EVIDENCE ACCEPTED; REAL-SENSOR/G4/REVIEW/FULL-PROFILE OPEN**
+
+Updated: 2026-08-03
 
 This report separates local mechanics from admission evidence. `READY` would mean that a campaign
 may start; it would not mean that G1, G2, G3 or G4 passed. No gate is declared PASS here.
@@ -36,15 +37,15 @@ may start; it would not mean that G1, G2, G3 or G4 passed. No gate is declared P
 | Descending | HOST VALIDATION PASS | 4,176 descending public-entry rows with matching ordered result digests | None for M6 P0 descending execution |
 | Non-aligned | HOST VALIDATION PASS | 4,176 non-aligned rows; secure fallback mode/reason matches the frozen definition | None for M6 P0 non-aligned execution |
 | Null/deletion matrix | HOST VALIDATION PASS | all five null densities and five deletion shapes; 6,680 nonempty official `.mods2` files plus 1,672 no-deletion files | None for M6 P0 null/deletion correctness |
-| M7 target-host subprocess lifecycle | HOST VALIDATION PASS | accepted `m7_host_complete_20260730_151847`; full Maven log/exit; Surefire XML/TXT; 12-row failpoint matrix; complete source/run identity | This item is accepted; approved OS/power-loss validation remains a separate M7 blocker |
-| M7 long lifecycle/nonce audit | HOST VALIDATION PASS | accepted `m7_host_complete_20260730_151847`; full Maven log/exit; Surefire XML/TXT; 1000-row lifecycle CSV; complete source/run identity | This item is accepted; it does not close M7 or admit M8 |
-| Frozen B0 compatibility | HOST VALIDATION PASS | accepted `b0_compat_20260730_154738`; strict analyzer; 11 Maven/Surefire cases; fixture and logical digests; detached B0 classpath proof | This item is accepted; it does not close M7 or admit M8 |
-| M7 OS/power-loss harness | LOCAL TEST PASS / HOST VALIDATION REQUIRED | exact twelve-boundary guest workload, recovery inspector and strict evidence analyzer; Java 1/0/0/0 and Python contract suite 6/0/0/0 | Twelve user-approved dedicated-host interruption/recovery cases have not been executed or accepted |
+| M7 target-host subprocess lifecycle | HOST VALIDATION PASS | final-tree package `m7_host_final_217c44b_20260802`; full Maven log/exit; Surefire XML/TXT; 12-row failpoint matrix; source identity `2a44b6...652f2` | Accepted process-level evidence; it does not admit M8 |
+| M7 long lifecycle/nonce audit | HOST VALIDATION PASS | final-tree package `m7_host_final_217c44b_20260802`; 1000 cycles, seed 20260729, strict analyzer and checksums | Accepted process-level evidence; it does not admit M8 |
+| Frozen B0 compatibility | HOST VALIDATION PASS | final-tree package `b0_compat_final_217c44b_20260802`; strict analyzer; 11 Maven/Surefire cases; detached B0 proof | Accepted compatibility evidence; it does not admit M8 |
+| M7 OS/power-loss | OUT OF SCOPE — NOT EVALUATED | Project-owner scope decision dated 2026-08-03; retained harness contracts do not constitute evaluation | Not a readiness blocker; no host interruption will be performed for this paper prototype |
 | Real-sensor offline verifier | LOCAL TEST PASS / HOST VALIDATION REQUIRED | pinned SHA-256/header/22,695-row/value-count validator; no download path; Python contract tests pass | Pinned CSV and generated `real-sensor-manifest.json` are absent |
-| Final-tree freeze | NOT READY | `FINAL_EVIDENCE_IMPACT_AUDIT.md` and `FINAL_TREE_FREEZE_CHECKLIST.md` | Dirty uncommitted tree; final full source identity, impact dispositions and affected reruns remain open |
+| Final-tree freeze | FINAL-TREE LOCAL VALIDATION PASS | HEAD `217c44b`, source identity `2a44b6...652f2`, `final_tree_freeze_217c44b_20260802`, accepted M7/B0 reruns | This documentation-only scope commit requires a new v2 identity and freeze record before later campaigns |
 | M8 raw schema | LOCAL TEST PASS | `CCDB-M8-SYSTEM-2`; Java schema contract and 27-row smoke CSV | Smoke is `NOT EVALUATED`, never a gate decision |
 | M8 analyzer admission | LOCAL TEST PASS | exact 4,176-key contract; dedicated 9-test analyzer contract rerun on 2026-07-31 | This admits schema only, not a campaign |
-| M8 full-run readiness | NOT READY | this report and `M8_FOUR_GATE_EVIDENCE.md` | M7 OS/power-loss validation, pinned local real-sensor input/manifest, final-tree freeze, final-tree-bound G4 campaign and independent review remain absent |
+| M8 full-run readiness | NOT READY | this report and `M8_FOUR_GATE_EVIDENCE.md` | Pinned local real-sensor input/manifest, post-documentation identity/freeze record, final-tree-bound G4 campaign, independent review and ten-run full-profile remain absent |
 | G4 campaign readiness | HOST VALIDATION REQUIRED | deterministic local parser tests are not campaign evidence | Real coverage-guided campaign not run |
 | Independent review readiness | HOST VALIDATION REQUIRED | review requirements in `M9_ARTIFACT.md` | Independent reviewer and signed report absent |
 
@@ -59,13 +60,16 @@ benchmark Python contract suite returned **24 tests, 0 failures, 0 errors, 0 ski
 The subsequent bounded offline TsFile reactor, excluding accepted M7/B0 long tests and all M8
 benchmark/profile classes, returned **949 tests, 0 failures, 0 errors, 6 skips**.
 
-This round added only preparation tooling for the remaining destructive-host prerequisite. The
-safe local workload/recovery contract returned **1 test, 0 failures, 0 errors, 0 skips**, and the
-strict power-loss analyzer plus offline real-sensor verifier returned **6 tests, 0 failures, 0
-errors, 0 skips**. No operating-system interruption or device action was executed. These results
-are harness **LOCAL TEST PASS**, not OS/power-loss evidence. The source-content impact audit and
-freeze checklist are present, but the tree is not frozen and the pinned real-sensor manifest has
-not been produced.
+The retained preparation tooling includes a safe local workload/recovery contract, which returned
+**1 test, 0 failures, 0 errors, 0 skips**, and the strict power-loss analyzer plus offline
+real-sensor verifier returned **6 tests, 0 failures, 0 errors, 0 skips**. No operating-system
+interruption or device action was executed. These results cover harness mechanics only and are not
+an OS/power-loss evaluation. The final tree was later frozen at HEAD `217c44b` and source identity
+`2a44b6...652f2`; the pinned real-sensor manifest has not been produced.
+
+**OS/POWER-LOSS: OUT OF SCOPE — NOT EVALUATED.** The paper evaluates the twelve-point independent
+JVM failpoint matrix and the 1000-cycle lifecycle/nonce audit, but it does not evaluate real power
+loss, device-cache loss or filesystem crash consistency.
 
 The complete M6 P0 package
 `benchmarks/confidential-segments/artifacts/m6_p0_evidence_fixed_20260731_154608` passed the strict
@@ -107,8 +111,9 @@ digests verify. Both real Maven exits are zero, and both Surefire reports record
 failures, 0 errors, 0 skips**. The exact twelve-point subprocess matrix and the exact 1000-cycle
 lifecycle/nonce audit are therefore each **HOST VALIDATION PASS**.
 
-This target-host package is limited to those two M7 results and is not OS/power-loss evidence or
-an independent lifecycle/security review. Frozen B0 is evaluated from its separate package below.
+This target-host package is limited to those two process-level M7 results and is not an independent
+lifecycle/security review. Real OS/power-loss behavior is outside the paper prototype scope. Frozen
+B0 is evaluated from its separate package below.
 
 The complete Frozen B0 evidence at
 `benchmarks/confidential-segments/artifacts/b0_compat_20260730_154738` was accepted by the strict
@@ -119,15 +124,14 @@ logical result digest verify. Stable rejection classifications cover missing key
 unknown secure version and explicit B0 rejection of v5; AGCM/PGCM are rejected as unsupported
 prototypes. Therefore **FROZEN B0 COMPATIBILITY: HOST VALIDATION PASS**.
 
-This acceptance does not establish OS/power-loss behavior and is not an independent
-lifecycle/security review.
+This acceptance is not an independent lifecycle/security review and does not extend the evaluation
+to real power loss, device-cache loss or filesystem crash consistency.
 
 ## Admission decision
 
-M8 remains **NOT READY**. The M6 P0 blocker is closed, but the accepted target-host subprocess,
-long lifecycle/nonce, Frozen B0 and M6 P0 results do not substitute for approved OS/power-loss
-behavior. The guest harness is ready only for a user-approved dedicated host. A full run also
-requires the pinned real-sensor CSV and manifest, a clean frozen final source-content identity,
-impact-driven evidence reruns, and accepted OS/power-loss evidence. A final-tree-bound
-coverage-guided campaign and independent human review remain absent. M7 is not COMPLETE, no M8
-full-profile was run here, and no G1/G2/G3/G4 gate is PASS.
+M8 remains **NOT READY**. The M6 P0 blocker is closed and the final-tree process-level M7 and Frozen
+B0 packages are accepted. **OS/POWER-LOSS: OUT OF SCOPE — NOT EVALUATED** and is not an admission
+blocker. A full run still requires the pinned real-sensor CSV and manifest, the new source identity
+and freeze record after this documentation-only commit, a final-tree-bound coverage-guided campaign
+and independent human review. M7 is not COMPLETE, no M8 full-profile was run here, and no
+G1/G2/G3/G4 gate is PASS.

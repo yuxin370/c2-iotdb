@@ -21,8 +21,9 @@
 
 # User actions for M6, M7 and M8
 
-Status: **HOST VALIDATION REQUIRED**  
-Updated: 2026-07-31
+Status: **REMAINING USER ACTIONS — NO OS/POWER-LOSS EXECUTION**
+
+Updated: 2026-08-03
 
 Run only in a disposable experiment directory on an authorized host. The commands below do not
 authorize production-data use. M8 full-profile, G4 campaign and independent review must wait until
@@ -97,41 +98,19 @@ benchmarks/confidential-segments/run_m7_host_validation.sh \
 失败时需要保留：整个输出目录，不得只回传摘要或覆盖后重跑。  
 回传给代理：完整 `/home/tangyuxin/iotdb-homo/confidential-compressiotdb/benchmarks/confidential-segments/artifacts/new_m7_host_evidence` 目录。
 
-## Operating-system/power-loss validation
+## Operating-system/power-loss scope
 
-任务：按 `M7_OS_POWERLOSS_USER_PROCEDURE.md` 在项目负责人批准的专用、可丢弃 VM 或实验
-主机上执行十二个独立真实中断/恢复 case。当前 agent 不执行 host interruption。  
-前置条件：书面批准、每 case 的干净 snapshot、新的实验目录、明确 hypervisor/host、guest
-OS、文件系统/挂载、虚拟磁盘/缓存模式，以及由用户确认的 host-side interruption 方法。
-不得使用共享主机、生产数据或重要磁盘。
+**OS/POWER-LOSS: OUT OF SCOPE — NOT EVALUATED**
 
-每个 case 的 guest workload 命令形态：
+项目负责人于 2026-08-03 决定停止真实 OS/power-loss 与设备故障实验准备。本论文原型不执行
+任何 host interruption，也不要求用户准备专用 VM、snapshot、磁盘克隆或 host attestation。
+不得运行 `run_m7_powerloss_guest_workload.sh` 或把任何 host/device interruption 作为本论文
+验收动作。
 
-```bash
-benchmarks/confidential-segments/run_m7_powerloss_guest_workload.sh \
-  --case-dir /absolute/disposable/evidence/cases/<case-id> \
-  --boundary <FROZEN_FORCE_BOUNDARY> \
-  --acknowledge-disposable
-```
-
-等待 guest 的 `boundary-reached.json` 已 force，且 host console 已观察到同一 case/boundary
-后，才由用户在 host 侧执行审批方案中的显式占位动作。本仓库不提供也不自动执行 host
-掉电命令。恢复后先保存失败磁盘副本/host console，再在 guest 内运行：
-
-```bash
-benchmarks/confidential-segments/inspect_m7_powerloss_recovery.sh \
-  --case-dir /absolute/disposable/evidence/cases/<case-id> \
-  --host-attestation /absolute/external/host-attestation.json \
-  --host-console /absolute/external/host-console.log
-```
-
-十二个 case 都完成后，按 procedure 使用 `analyze_m7_powerloss_evidence.py seal` 和
-`analyze`；不得以少于十二个 case 或本地正常返回的 workload 声称 PASS。预计每 case
-20–60 分钟，总计约 4–12 小时；需要专用 VM/主机、snapshot/磁盘克隆空间和 host 管理员
-配合，但 guest 命令只需普通用户权限。成功判据：只恢复最后完整 authenticated
-generation，未提交行不可见，文件仍为 v5，无 legacy downgrade，结果摘要一致，nonce
-duplicate 为 0，十二点 evidence/manifests/checksums 全部通过。回传完整 evidence 根目录，
-失败 case 的磁盘副本、host/guest 日志和 attestation 均不得丢弃。
+论文限制必须明确：已有十二点进程级独立 JVM failpoint 和 1000-cycle
+append/rewrap/reopen lifecycle/nonce audit，但未评估真实掉电、设备缓存丢失或文件系统崩溃
+一致性。保留的 guest/recovery/analyzer 文件只是历史 harness 与本地合同，不表示该范围的
+PASS、FAIL 或待执行验证。
 
 ## Real-sensor offline validation
 
@@ -184,7 +163,9 @@ v4；B0 明确拒绝 v5；missing/wrong/unknown-version 和 AGCM/PGCM 分类与�
 任务：M8 full-profile、coverage-guided fuzz campaign 与独立人工安全审查。  
 原因：`M8_READINESS_REPORT.md` 当前为 `NOT READY`，本轮明确禁止执行。  
 前置条件：完整 M6 P0 raw evidence 通过，M8 admission 缺口关闭，最终树冻结；已接受的 M7
-十二点/1000-cycle/B0 compatibility 不需重跑，但 OS/power-loss 与独立审查仍是各自未完成项。  
+十二点/1000-cycle/B0 compatibility 不需重跑，独立审查仍是未完成项。
+
+**OS/POWER-LOSS: OUT OF SCOPE — NOT EVALUATED**，不再是 prerequisite 或 blocker。
 命令：`DO NOT RUN YET`。  
 预计时长：数小时至数天，人工审查另计。  
 预计资源：固定 CPU/NUMA/JVM/存储实验主机、fuzz 资源、独立 reviewer。  

@@ -21,9 +21,12 @@
 
 # M7 lifecycle and compatibility implementation evidence
 
-Status: TARGET-HOST SUBPROCESS VALIDATION — **HOST VALIDATION PASS**; LONG LIFECYCLE/NONCE AUDIT — **HOST VALIDATION PASS**; FROZEN B0 COMPATIBILITY — **HOST VALIDATION PASS**; OS/POWER-LOSS HARNESS — **LOCAL TEST PASS / HOST VALIDATION REQUIRED**; M7 **NOT COMPLETE**  
+Status: TARGET-HOST SUBPROCESS VALIDATION — **HOST VALIDATION PASS**; LONG LIFECYCLE/NONCE AUDIT — **HOST VALIDATION PASS**; FROZEN B0 COMPATIBILITY — **HOST VALIDATION PASS**; M7 **NOT COMPLETE**
+
+OS/POWER-LOSS: **OUT OF SCOPE — NOT EVALUATED**
+
 Format: `CCDB-AS-1.0` plus approved DA-001/DA-003  
-Updated: 2026-07-31
+Updated: 2026-08-03
 
 ## Implemented lifecycle behavior
 
@@ -77,8 +80,8 @@ independent JVM and verifies all twelve before/after points around crypto-header
 reservation force, page-container force, standard-metadata force, manifest force and atomic
 replacement. The child halts with a dedicated exit code; reopening the target accepts only the
 last complete authenticated generation, preserves the exact committed row count, remains v5 and
-passes the nonce audit. This is local subprocess crash-path evidence, not an operating-system
-power-loss result.
+passes the nonce audit. This is local subprocess crash-path evidence. It does not evaluate real
+power loss, device-cache loss or filesystem crash consistency.
 
 The 2026-07-29 offline focused run compiled the current tree and executed 21 authenticated
 read/write/query/lifecycle methods plus the one twelve-point subprocess matrix: **22 tests, 0
@@ -116,8 +119,16 @@ and key epoch increase from 3 to 2001, reservation count increases from 2 to 100
 has `nonce_unique=true`, `page_ciphertext_preserved=true` and `result_verified=true`. Therefore
 **LONG LIFECYCLE/NONCE AUDIT: HOST VALIDATION PASS**.
 
-These two target-host results do not establish operating-system/power-loss behavior, an independent
-review, M8 readiness or any G1/G2/G3/G4 gate result. Frozen B0 is evaluated separately below.
+These two target-host results establish only the recorded process-level lifecycle behavior. Real
+operating-system/power-loss behavior is outside the prototype evaluation scope; independent review,
+M8 readiness and every G1/G2/G3/G4 gate decision remain separate. Frozen B0 is evaluated below.
+
+The final-tree rerun at
+`benchmarks/confidential-segments/artifacts/m7_host_final_217c44b_20260802` is bound to HEAD
+`217c44bb50acedc0f478e357bbca2013d06ae34b` and source identity
+`2a44b66a6a3a53c6c47fb6c8d0a04b47aec20c6017d95985ecada4f9ffd652f2`. Its strict analyzer
+accepted the same twelve subprocess points and cycles 0–999, both Maven exits are zero, and its
+checksum manifest verifies. This is the authoritative final-tree M7 lifecycle package.
 
 ## Frozen B0 compatibility harness
 
@@ -157,9 +168,19 @@ neither is recognized as formal CCDB-AS-1.0. All six fixture digests and all 36 
 evidence-file digests verify with complete, duplicate-free checksum coverage.
 
 Therefore **FROZEN B0 COMPATIBILITY: HOST VALIDATION PASS**. This result does not establish
-operating-system/power-loss behavior, an independent review, M8 readiness or a gate result.
+real operating-system/power-loss behavior, which is outside scope; it also does not establish an
+independent review, M8 readiness or a gate result. The final-tree rerun at
+`benchmarks/confidential-segments/artifacts/b0_compat_final_217c44b_20260802` accepted the same
+eleven-case matrix against frozen B0 and the authoritative final-tree identity.
 
-## OS/power-loss evidence harness
+## OS/power-loss scope and retained harness
+
+**OS/POWER-LOSS: OUT OF SCOPE — NOT EVALUATED**
+
+On 2026-08-03 the project owner removed real OS/power-loss and device-failure validation from the
+paper prototype scope. No host interruption will be run, and the absence of a twelve-case host
+package is not an M7 completion or M8 admission blocker. The paper limitations must state that real
+power loss, device-cache loss and filesystem crash consistency were not evaluated.
 
 The non-destructive guest-side harness is implemented by
 `run_m7_powerloss_guest_workload.sh`, `inspect_m7_powerloss_recovery.sh`,
@@ -167,37 +188,34 @@ The non-destructive guest-side harness is implemented by
 force boundaries already named by `AuthenticatedLifecycleTestFailpoint`. The default-off test hook
 now has an explicit external-wait mode: after reaching the configured boundary it forces a marker
 and state log, flushes process output and waits. It never shuts down or reboots the guest and never
-issues a device operation. Only an approved host-side action against a dedicated disposable VM or
-experiment host can supply the interruption.
+issues a device operation. A future separately scoped study would need an external host-side action
+to exercise that mode; this paper's scope decision prohibits such an execution.
 
 After recovery, the checker uses the inspector and public `TsFileReader` path, verifies the exact
 expected committed generation and deterministic result digest, requires v5, rejects visibility of
 uncommitted rows and legacy downgrade, and requires a complete nonce audit with zero duplicates.
-The strict analyzer requires every one of the twelve unique cases, the pre-interruption reached
+If reused in future work outside this paper, the strict analyzer requires every one of the twelve
+unique cases, the pre-interruption reached
 marker, external host attestation and console evidence, an incomplete workload process, a real
 zero recovery-Maven exit, passing Surefire XML/TXT, identical source-content identities, complete
 environment/storage records, per-case manifests and full checksums. A workload that exits normally
 is rejected rather than being treated as power-loss evidence.
 
-Local contract validation returned **1 test, 0 failures, 0 errors, 0 skips** for the Java
+Historical local contract validation returned **1 test, 0 failures, 0 errors, 0 skips** for the Java
 workload/recovery path and **6 tests, 0 failures, 0 errors, 0 skips** for the strict analyzer and
-offline real-sensor verifier contracts. This is **LOCAL TEST PASS** for harness mechanics only. No
-operating-system interruption was performed and **OS/POWER-LOSS VALIDATION remains HOST VALIDATION
-REQUIRED**. The approved execution procedure is
-`M7_OS_POWERLOSS_USER_PROCEDURE.md`.
+offline real-sensor verifier contracts. Those results cover harness mechanics only and are not an
+OS/power-loss evaluation. `M7_OS_POWERLOSS_USER_PROCEDURE.md` is retained as a retired scope record
+and explicitly prohibits executing the former experiment for this paper.
 
-`FINAL_EVIDENCE_IMPACT_AUDIT.md` records that this round changes the test-only M7 failpoint hook and
-therefore changes full source-content identity. The accepted historical evidence remains accepted
-for the identity under which it ran, but final-tree freeze requires an explicit impact disposition
-and any required final-tree evidence rerun; comparing only `HEAD` is insufficient.
+The project-owner scope decision changes documentation and full source-content identity only. It
+does not change the test-only failpoint hook, lifecycle implementation or accepted runtime evidence.
 
 ## M7 exit items still open
 
-- execute and accept all twelve cases under the approved dedicated-host operating-system/power-loss
-  procedure; local harness tests and the target-host JVM subprocess matrix are not substitutes;
-- complete the final source-content impact disposition and rerun any evidence affected by the
-  frozen final tree;
+- after this documentation-only scope commit, generate a new source identity v2 and freeze record
+  without overwriting the historical `217c44b` freeze record;
 - complete an independent lifecycle/security review after the final query and benchmark changes.
 
-M7 therefore remains **NOT COMPLETE — HOST VALIDATION REQUIRED** for the open items above. The three
-accepted host results do not establish any M8 or G1/G2/G3/G4 gate result.
+M7 therefore remains **NOT COMPLETE** for the open items above. The accepted M6, M7 and Frozen B0
+runtime packages do not require rerun for this documentation/scope-only change, and they do not
+establish any M8 or G1/G2/G3/G4 gate result.

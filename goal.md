@@ -190,8 +190,20 @@ IoTDB 侧已经在 scan、join、filter、aggregation 和部分 expression 路�
 - TEE、SGX 或对已控制 JVM/数据库进程/操作系统的内存保护；
 - 完全隐藏访问模式、查询选择率、I/O 时序和结果大小；
 - 在没有外部可信版本号、对象存储条件写或远程见证时，阻止整文件回滚；
+- 真实操作系统掉电、设备故障、设备缓存丢失或文件系统崩溃一致性验证；本原型只评估
+  进程级中断和重启后的认证边界恢复；
 - 一开始覆盖所有 TsFile encoding；
 - 只靠一次微基准证明系统级零回归。
+
+### 3.2 生命周期评估范围
+
+**OS/POWER-LOSS: OUT OF SCOPE — NOT EVALUATED**
+
+项目负责人于 2026-08-03 将真实 OS/power-loss 与设备故障实验移出本论文原型范围。已有
+十二点独立 JVM failpoint 矩阵和 1000-cycle append/rewrap/reopen lifecycle/nonce audit
+继续作为进程级生命周期证据；它们不评估真实掉电、设备缓存丢失或文件系统崩溃一致性。
+真实 host interruption 不是本目标、M7 退出条件或 Definition of Done 的组成部分，不能记录为
+PASS、FAIL 或 `HOST VALIDATION REQUIRED`。
 
 ---
 
@@ -199,7 +211,7 @@ IoTDB 侧已经在 scan、join、filter、aggregation 和部分 expression 路�
 
 ### 4.1 攻击者能力
 
-攻击者可读取、修改、删除、复制、替换、重排或截断磁盘上的 TsFile、segment、page body、索引和 metadata；可把同一 key domain 内的合法密文移动到另一文件、Chunk、Page 或列；可提供错误 master key；可触发异常中断与后续 append/recovery。
+攻击者可读取、修改、删除、复制、替换、重排或截断磁盘上的 TsFile、segment、page body、索引和 metadata；可把同一 key domain 内的合法密文移动到另一文件、Chunk、Page 或列；可提供错误 master key；可触发进程级异常中断与后续 append/recovery。真实操作系统掉电、设备缓存丢失和文件系统崩溃一致性不在本原型的实证评估范围内。
 
 攻击者不能直接读取受信任进程内的 master key、root DEK 或已经认证的明文，也不能修改正在正确执行的受信任代码。
 
@@ -801,9 +813,11 @@ M3 的目的只是用 TS_2DIFF 验证已经冻结的统一设计，不允许把�
 - flush/close/force append/recovery；
 - compaction/rewrite/repair；
 - key rewrap、rotation policy、CLI inspect；
-- crash/fault injection。
+- 十二点进程级 crash/fault injection；不包含真实 OS/power-loss 或设备故障实验。
 
-退出条件：每种生命周期操作都有 nonce audit 和 manifest audit；旧 reader 明确拒绝新 feature；新 reader 保持旧文件可读。
+退出条件：每种受支持生命周期操作都有 nonce audit 和 manifest audit；十二点进程级
+failpoint 与长周期 lifecycle/nonce audit 通过；旧 reader 明确拒绝新 feature；新 reader
+保持旧文件可读。真实 OS/power-loss、设备缓存丢失和文件系统崩溃一致性不属于退出条件。
 
 ### M8：四门槛优化闭环
 
@@ -929,6 +943,10 @@ M3 的目的只是用 TS_2DIFF 验证已经冻结的统一设计，不允许把�
 ## 15. Definition of Done
 
 只有以下检查项**全部完成**，本目标才结束：
+
+范围说明：**OS/POWER-LOSS: OUT OF SCOPE — NOT EVALUATED**。真实掉电、设备缓存丢失和
+文件系统崩溃一致性不属于以下完成条件；论文必须把这一限制与已经完成的进程级十二点
+failpoint、1000-cycle lifecycle/nonce audit 区分陈述。
 
 ### 15.1 功能与正确性
 
