@@ -279,6 +279,9 @@ public class M8SystemBenchmarkTest {
       long rows = -1;
       long checksum = 0;
       long outputBytes = -1;
+      long selectedCiphertextBytes = 0;
+      long availableCiphertextBytes = 0;
+      long openedSegmentCount = 0;
       String executionMode = null;
       String fallbackReason = null;
       String aggregationExecutionLayer = null;
@@ -291,6 +294,11 @@ public class M8SystemBenchmarkTest {
             Math.multiplyExact(i, queriesPerWorker),
             queriesPerWorker);
         allocated += result.allocatedBytes;
+        selectedCiphertextBytes =
+            Math.addExact(selectedCiphertextBytes, result.selectedCiphertextBytes);
+        availableCiphertextBytes =
+            Math.addExact(availableCiphertextBytes, result.availableCiphertextBytes);
+        openedSegmentCount = Math.addExact(openedSegmentCount, result.openedSegmentCount);
         if (rows < 0) {
           rows = result.rows;
           checksum = result.checksum;
@@ -324,15 +332,15 @@ public class M8SystemBenchmarkTest {
           resources.peakDirectBufferBytes,
           Math.max(0, gcTimeMillis() - gcBefore),
           Math.max(0, gcCollections() - gcCollectionsBefore),
-          telemetry.authenticatedBytesOpened,
-          telemetry.segmentsOpened,
+          selectedCiphertextBytes,
+          availableCiphertextBytes,
+          openedSegmentCount,
           telemetry.directoryCacheHits,
           telemetry.directoryCacheMisses,
           telemetry.queryFallbacks,
           wallNanos,
           Math.max(0, processCpuNanos() - processCpuBefore),
           Math.max(0, physicalBytesRead() - physicalBytesBefore),
-          latencies.length,
           outputBytes,
           executionMode,
           fallbackReason,
@@ -535,10 +543,7 @@ public class M8SystemBenchmarkTest {
     Object snapshot = telemetry.getClass().getMethod("snapshot").invoke(telemetry);
     Map<?, ?> objects =
         (Map<?, ?>) snapshot.getClass().getMethod("getObjectCounts").invoke(snapshot);
-    Map<?, ?> bytes = (Map<?, ?>) snapshot.getClass().getMethod("getByteCounts").invoke(snapshot);
     return new TelemetryCounters(
-        telemetryValue(bytes, "SEGMENT_OPENED"),
-        telemetryValue(objects, "SEGMENT_OPENED"),
         telemetryValue(objects, "DIRECTORY_CACHE_HIT"),
         telemetryValue(objects, "DIRECTORY_CACHE_MISS"),
         telemetryValue(objects, "QUERY_FALLBACK"));
@@ -584,8 +589,6 @@ public class M8SystemBenchmarkTest {
             cacheMode,
             Integer.toString(concurrency),
             workload.name);
-    long availableCiphertextBytes =
-        isSecureVariant(variant) ? Math.multiplyExact(fileBytes, measurement.queryCount) : 0;
     List<String> values = new ArrayList<>();
     Collections.addAll(
         values,
@@ -615,8 +618,8 @@ public class M8SystemBenchmarkTest {
         Long.toString(measurement.directBufferBytes),
         Long.toString(measurement.gcTimeMillis),
         Long.toString(measurement.gcCollections),
-        Long.toString(measurement.authenticatedBytesOpened),
-        Long.toString(measurement.segmentsOpened),
+        Long.toString(measurement.selectedCiphertextBytes),
+        Long.toString(measurement.openedSegmentCount),
         Long.toString(measurement.directoryCacheHits),
         Long.toString(measurement.directoryCacheMisses),
         Long.toString(measurement.queryFallbacks),
@@ -649,9 +652,9 @@ public class M8SystemBenchmarkTest {
         Long.toString(measurement.peakOldGenBytes),
         Long.toString(measurement.directBufferBytes),
         Long.toString(measurement.physicalBytesRead),
-        Long.toString(measurement.authenticatedBytesOpened),
-        Long.toString(availableCiphertextBytes),
-        Long.toString(measurement.segmentsOpened),
+        Long.toString(measurement.selectedCiphertextBytes),
+        Long.toString(measurement.availableCiphertextBytes),
+        Long.toString(measurement.openedSegmentCount),
         measurement.fallbackReason,
         Long.toString(measurement.outputBytes),
         Long.toString(measurement.rows),
@@ -683,7 +686,7 @@ public class M8SystemBenchmarkTest {
         Long.toString(measurement.directBufferBytes),
         Long.toString(measurement.gcCollections),
         Long.toString(measurement.gcTimeMillis),
-        Long.toString(measurement.segmentsOpened),
+        Long.toString(measurement.openedSegmentCount),
         Long.toString(fileBytes));
     int headerFields = systemCsvHeader().split(",", -1).length;
     if (values.size() != headerFields) {
@@ -1123,6 +1126,9 @@ public class M8SystemBenchmarkTest {
       long rows = -1;
       long checksum = 0;
       long outputBytes = -1;
+      long selectedCiphertextBytes = 0;
+      long availableCiphertextBytes = 0;
+      long openedSegmentCount = 0;
       String executionMode = null;
       String fallbackReason = null;
       String aggregationExecutionLayer = null;
@@ -1139,6 +1145,11 @@ public class M8SystemBenchmarkTest {
         }
         latencies[iteration] = System.nanoTime() - start;
         allocated = Math.addExact(allocated, Math.max(0, allocatedBytes() - allocatedBefore));
+        selectedCiphertextBytes =
+            Math.addExact(selectedCiphertextBytes, outcome.selectedCiphertextBytes);
+        availableCiphertextBytes =
+            Math.addExact(availableCiphertextBytes, outcome.availableCiphertextBytes);
+        openedSegmentCount = Math.addExact(openedSegmentCount, outcome.openedSegmentCount);
         if (rows < 0) {
           rows = outcome.rows;
           checksum = outcome.checksum;
@@ -1161,6 +1172,9 @@ public class M8SystemBenchmarkTest {
           rows,
           checksum,
           outputBytes,
+          selectedCiphertextBytes,
+          availableCiphertextBytes,
+          openedSegmentCount,
           executionMode,
           fallbackReason,
           aggregationExecutionLayer);
@@ -1210,6 +1224,9 @@ public class M8SystemBenchmarkTest {
         rows,
         checksum,
         outputBytes,
+        execution.selectedCiphertextBytes,
+        execution.availableCiphertextBytes,
+        execution.openedSegmentCount,
         execution.executionMode,
         execution.fallbackReason,
         "NOT_APPLICABLE");
@@ -1253,6 +1270,9 @@ public class M8SystemBenchmarkTest {
         1,
         aggregateChecksum(workload, encodingCase, value),
         aggregateOutputBytes(encodingCase, value),
+        execution.selectedCiphertextBytes,
+        execution.availableCiphertextBytes,
+        execution.openedSegmentCount,
         execution.executionMode,
         execution.fallbackReason,
         "ENGINE");
@@ -1308,6 +1328,9 @@ public class M8SystemBenchmarkTest {
         1,
         aggregateChecksum(workload, encodingCase, value),
         aggregateOutputBytes(encodingCase, value),
+        execution.selectedCiphertextBytes,
+        execution.availableCiphertextBytes,
+        execution.openedSegmentCount,
         execution.executionMode,
         execution.fallbackReason,
         "HARNESS_REFERENCE");
@@ -1350,7 +1373,16 @@ public class M8SystemBenchmarkTest {
       Object report = reader.getClass().getMethod("getLastQueryExecutionReport").invoke(reader);
       Object mode = report.getClass().getMethod("getMode").invoke(report);
       Object reason = report.getClass().getMethod("getFallbackReason").invoke(report);
-      return new QueryExecution(mode.toString(), reason.toString());
+      long selected =
+          ((Number) report.getClass().getMethod("getSelectedCiphertextBytes").invoke(report))
+              .longValue();
+      long available =
+          ((Number) report.getClass().getMethod("getAvailableCiphertextBytes").invoke(report))
+              .longValue();
+      long opened =
+          ((Number) report.getClass().getMethod("getOpenedSegmentCount").invoke(report))
+              .longValue();
+      return new QueryExecution(mode.toString(), reason.toString(), selected, available, opened);
     } catch (NoSuchMethodException e) {
       return QueryExecution.LEGACY;
     }
@@ -1697,6 +1729,9 @@ public class M8SystemBenchmarkTest {
     private final long rows;
     private final long checksum;
     private final long outputBytes;
+    private final long selectedCiphertextBytes;
+    private final long availableCiphertextBytes;
+    private final long openedSegmentCount;
     private final String executionMode;
     private final String fallbackReason;
     private final String aggregationExecutionLayer;
@@ -1705,12 +1740,18 @@ public class M8SystemBenchmarkTest {
         long rows,
         long checksum,
         long outputBytes,
+        long selectedCiphertextBytes,
+        long availableCiphertextBytes,
+        long openedSegmentCount,
         String executionMode,
         String fallbackReason,
         String aggregationExecutionLayer) {
       this.rows = rows;
       this.checksum = checksum;
       this.outputBytes = outputBytes;
+      this.selectedCiphertextBytes = selectedCiphertextBytes;
+      this.availableCiphertextBytes = availableCiphertextBytes;
+      this.openedSegmentCount = openedSegmentCount;
       this.executionMode = executionMode;
       this.fallbackReason = fallbackReason;
       this.aggregationExecutionLayer = aggregationExecutionLayer;
@@ -1718,14 +1759,30 @@ public class M8SystemBenchmarkTest {
   }
 
   private static final class QueryExecution {
-    private static final QueryExecution LEGACY = new QueryExecution("LEGACY_V4", "NONE");
+    private static final QueryExecution LEGACY = new QueryExecution("LEGACY_V4", "NONE", 0, 0, 0);
 
     private final String executionMode;
     private final String fallbackReason;
+    private final long selectedCiphertextBytes;
+    private final long availableCiphertextBytes;
+    private final long openedSegmentCount;
 
-    private QueryExecution(String executionMode, String fallbackReason) {
+    private QueryExecution(
+        String executionMode,
+        String fallbackReason,
+        long selectedCiphertextBytes,
+        long availableCiphertextBytes,
+        long openedSegmentCount) {
+      if (selectedCiphertextBytes < 0
+          || availableCiphertextBytes < selectedCiphertextBytes
+          || openedSegmentCount < 0) {
+        throw new IllegalArgumentException("Invalid authenticated query telemetry");
+      }
       this.executionMode = executionMode;
       this.fallbackReason = fallbackReason;
+      this.selectedCiphertextBytes = selectedCiphertextBytes;
+      this.availableCiphertextBytes = availableCiphertextBytes;
+      this.openedSegmentCount = openedSegmentCount;
     }
   }
 
@@ -1735,6 +1792,9 @@ public class M8SystemBenchmarkTest {
     private final long rows;
     private final long checksum;
     private final long outputBytes;
+    private final long selectedCiphertextBytes;
+    private final long availableCiphertextBytes;
+    private final long openedSegmentCount;
     private final String executionMode;
     private final String fallbackReason;
     private final String aggregationExecutionLayer;
@@ -1745,6 +1805,9 @@ public class M8SystemBenchmarkTest {
         long rows,
         long checksum,
         long outputBytes,
+        long selectedCiphertextBytes,
+        long availableCiphertextBytes,
+        long openedSegmentCount,
         String executionMode,
         String fallbackReason,
         String aggregationExecutionLayer) {
@@ -1753,6 +1816,9 @@ public class M8SystemBenchmarkTest {
       this.rows = rows;
       this.checksum = checksum;
       this.outputBytes = outputBytes;
+      this.selectedCiphertextBytes = selectedCiphertextBytes;
+      this.availableCiphertextBytes = availableCiphertextBytes;
+      this.openedSegmentCount = openedSegmentCount;
       this.executionMode = executionMode;
       this.fallbackReason = fallbackReason;
       this.aggregationExecutionLayer = aggregationExecutionLayer;
@@ -1773,15 +1839,15 @@ public class M8SystemBenchmarkTest {
     private final long directBufferBytes;
     private final long gcTimeMillis;
     private final long gcCollections;
-    private final long authenticatedBytesOpened;
-    private final long segmentsOpened;
+    private final long selectedCiphertextBytes;
+    private final long availableCiphertextBytes;
+    private final long openedSegmentCount;
     private final long directoryCacheHits;
     private final long directoryCacheMisses;
     private final long queryFallbacks;
     private final long elapsedNanos;
     private final long processCpuNanos;
     private final long physicalBytesRead;
-    private final long queryCount;
     private final long outputBytes;
     private final String executionMode;
     private final String fallbackReason;
@@ -1801,15 +1867,15 @@ public class M8SystemBenchmarkTest {
         long directBufferBytes,
         long gcTimeMillis,
         long gcCollections,
-        long authenticatedBytesOpened,
-        long segmentsOpened,
+        long selectedCiphertextBytes,
+        long availableCiphertextBytes,
+        long openedSegmentCount,
         long directoryCacheHits,
         long directoryCacheMisses,
         long queryFallbacks,
         long elapsedNanos,
         long processCpuNanos,
         long physicalBytesRead,
-        long queryCount,
         long outputBytes,
         String executionMode,
         String fallbackReason,
@@ -1827,15 +1893,15 @@ public class M8SystemBenchmarkTest {
       this.directBufferBytes = directBufferBytes;
       this.gcTimeMillis = gcTimeMillis;
       this.gcCollections = gcCollections;
-      this.authenticatedBytesOpened = authenticatedBytesOpened;
-      this.segmentsOpened = segmentsOpened;
+      this.selectedCiphertextBytes = selectedCiphertextBytes;
+      this.availableCiphertextBytes = availableCiphertextBytes;
+      this.openedSegmentCount = openedSegmentCount;
       this.directoryCacheHits = directoryCacheHits;
       this.directoryCacheMisses = directoryCacheMisses;
       this.queryFallbacks = queryFallbacks;
       this.elapsedNanos = elapsedNanos;
       this.processCpuNanos = processCpuNanos;
       this.physicalBytesRead = physicalBytesRead;
-      this.queryCount = queryCount;
       this.outputBytes = outputBytes;
       this.executionMode = executionMode;
       this.fallbackReason = fallbackReason;
@@ -1844,22 +1910,16 @@ public class M8SystemBenchmarkTest {
   }
 
   private static final class TelemetryCounters {
-    private static final TelemetryCounters ZERO = new TelemetryCounters(0, 0, 0, 0, 0);
+    private static final TelemetryCounters ZERO = new TelemetryCounters(0, 0, 0);
 
-    private final long authenticatedBytesOpened;
-    private final long segmentsOpened;
     private final long directoryCacheHits;
     private final long directoryCacheMisses;
     private final long queryFallbacks;
 
     private TelemetryCounters(
-        long authenticatedBytesOpened,
-        long segmentsOpened,
         long directoryCacheHits,
         long directoryCacheMisses,
         long queryFallbacks) {
-      this.authenticatedBytesOpened = authenticatedBytesOpened;
-      this.segmentsOpened = segmentsOpened;
       this.directoryCacheHits = directoryCacheHits;
       this.directoryCacheMisses = directoryCacheMisses;
       this.queryFallbacks = queryFallbacks;
@@ -1867,8 +1927,6 @@ public class M8SystemBenchmarkTest {
 
     private TelemetryCounters minus(TelemetryCounters before) {
       return new TelemetryCounters(
-          Math.max(0, authenticatedBytesOpened - before.authenticatedBytesOpened),
-          Math.max(0, segmentsOpened - before.segmentsOpened),
           Math.max(0, directoryCacheHits - before.directoryCacheHits),
           Math.max(0, directoryCacheMisses - before.directoryCacheMisses),
           Math.max(0, queryFallbacks - before.queryFallbacks));
