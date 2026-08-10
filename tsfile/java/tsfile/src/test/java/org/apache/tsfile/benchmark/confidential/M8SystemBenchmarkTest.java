@@ -812,7 +812,8 @@ public class M8SystemBenchmarkTest {
     workloads.add(new Workload("projection_full", 1.00, QueryKind.PROJECTION, -1));
     workloads.add(new Workload("value_filter", 0.50, QueryKind.VALUE, -1));
     workloads.add(new Workload("combined_filter", 0.25, QueryKind.COMBINED, -1));
-    workloads.add(new Workload("offset_10_limit_100", 0.0, QueryKind.PAGINATION, -1));
+    // Pagination shapes the final result but does not reduce the underlying ciphertext scan.
+    workloads.add(new Workload("offset_10_limit_100", 1.00, QueryKind.PAGINATION, -1));
     workloads.add(new Workload("count", 1.00, QueryKind.COUNT, -1));
     workloads.add(new Workload("min", 1.00, QueryKind.MIN, -1));
     workloads.add(new Workload("max", 1.00, QueryKind.MAX, -1));
@@ -1202,11 +1203,7 @@ public class M8SystemBenchmarkTest {
       }
       return referenceAggregate(reader, encodingCase, workload, queryExpression);
     }
-    QueryDataSet dataSet = reader.query(queryExpression);
-    if (workload.kind == QueryKind.PAGINATION) {
-      dataSet.setRowOffset(10);
-      dataSet.setRowLimit(100);
-    }
+    QueryDataSet dataSet = executeQuery(reader, queryExpression, workload);
     long rows = 0;
     long checksum = 0xcbf29ce484222325L;
     long outputBytes = 0;
@@ -1230,6 +1227,33 @@ public class M8SystemBenchmarkTest {
         execution.executionMode,
         execution.fallbackReason,
         "NOT_APPLICABLE");
+  }
+
+  private static QueryDataSet executeQuery(
+      TsFileReader reader, QueryExpression queryExpression, Workload workload) throws Exception {
+    if (workload.kind != QueryKind.PAGINATION) {
+      return reader.query(queryExpression);
+    }
+    try {
+      Class<?> optionsClass = Class.forName("org.apache.tsfile.read.TsFileQueryOptions");
+      Object builder = optionsClass.getMethod("builder").invoke(null);
+      builder.getClass().getMethod("offset", long.class).invoke(builder, 10L);
+      builder.getClass().getMethod("limit", long.class).invoke(builder, 100L);
+      Object options = builder.getClass().getMethod("build").invoke(builder);
+      return (QueryDataSet)
+          reader
+              .getClass()
+              .getMethod("query", QueryExpression.class, optionsClass)
+              .invoke(reader, queryExpression, options);
+    } catch (ClassNotFoundException | NoSuchMethodException e) {
+      // Frozen B0 predates TsFileQueryOptions; use the public pagination API available there.
+      QueryDataSet dataSet = reader.query(queryExpression);
+      dataSet.setRowOffset(10);
+      dataSet.setRowLimit(100);
+      return dataSet;
+    } catch (InvocationTargetException e) {
+      throw rethrow(e);
+    }
   }
 
   @SuppressWarnings({"rawtypes", "unchecked"})

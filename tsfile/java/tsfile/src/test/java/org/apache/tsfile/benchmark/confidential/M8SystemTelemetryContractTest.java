@@ -79,6 +79,12 @@ public class M8SystemTelemetryContractTest {
         assertEquals("M8 telemetry row width", header.length, row.length);
         assertEquals(variant, value(row, columns, "variant"));
         assertEquals(cacheMode, value(row, columns, "cache_mode"));
+        boolean pagination =
+            "offset_10_limit_100".equals(value(row, columns, "workload"));
+        if (pagination) {
+          assertEquals("1.000000", value(row, columns, "selectivity"));
+          assertEquals("100", value(row, columns, "actual_rows"));
+        }
 
         long selected = longValue(row, columns, "selected_ciphertext_bytes");
         long available = longValue(row, columns, "available_ciphertext_bytes");
@@ -107,6 +113,9 @@ public class M8SystemTelemetryContractTest {
         } else {
           assertEquals("NONE", reason);
           assertTrue("selected ciphertext must open a segment", selected == 0 || opened > 0);
+          if (pagination) {
+            assertEquals("AUTHENTICATED_SELECTIVE_MATERIALIZED", mode);
+          }
         }
       }
     } finally {
