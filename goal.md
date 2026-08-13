@@ -2,7 +2,7 @@
 
 > 类型：可独立执行的 Goal Prompt  
 > 基线：`main` / `7894a9a`，上游导入基线为 `upstream-baseline` / `62a8a75`  
-> 目标：在 G1/G2/G3 零回归验收约束下，实现面向 RLE、Dictionary、TS_2DIFF 的统一认证分段、查询感知选择性解密和压缩列直接计算
+> 目标：实现面向 RLE、Dictionary、TS_2DIFF 的统一认证分段、查询感知选择性解密和压缩列直接计算，并对 G1/G2/G3 零回归目标进行可复现、不隐藏失败的实测与报告
 
 ---
 
@@ -23,7 +23,9 @@
 
 实施顺序必须是：**先完成覆盖 RLE、Dictionary、TS_2DIFF 的统一设计并冻结公共合同，再修改或新增任何单编码 feature 实现。** 当前 TS_2DIFF/PGCM 修改只证明部分技术路径可运行，不构成正式实现基线，也不能反向决定统一格式。若它与冻结后的 descriptor、AAD、nonce、directory、manifest、adapter 或查询合同冲突，必须重构、迁移或删除，而不是为了保留现有代码牺牲统一性。
 
-但是，“查询吞吐不降低、压缩率不降低、内存占用率不提高”三项同时成立，不应被当作无需验证的设计承诺。AES-GCM 的认证、tag、目录和索引具有不可消除的 CPU 与存储成本；只有当选择性读取、少解密、少物化和元数据压缩节省的成本覆盖这些开销时，三项才可能在指定工作负载上同时通过。因此，本目标将 G1/G2/G3 设为**不可互相抵消的结束门槛**：任何一项未通过，项目都不能宣称完成。确定性认证、nonce、parser 和 publication-barrier 回归仍是强制正确性条件，但不产生 G4 final gate。
+但是，“查询吞吐不降低、压缩率不降低、内存占用率不提高”三项同时成立，不应被当作无需验证的设计承诺。AES-GCM 的认证、tag、目录和索引具有不可消除的 CPU 与存储成本；只有当选择性读取、少解密、少物化和元数据压缩节省的成本覆盖这些开销时，三项才可能在指定工作负载上同时通过。项目负责人于 2026-08-13 决定：G1/G2/G3 继续作为原样报告的研究目标，但不再作为论文原型的结束前置条件。M8 的完成标准改为：冻结十次 full-profile 完整执行，原始数据和环境可追溯，分析器严格执行，并对噪声超限、失败或无效结果如实报告。确定性认证、nonce、parser 和 publication-barrier 回归仍是强制正确性条件，但不产生 G4 final gate。
+
+本次冻结实验的 M8 收口状态为：**M8 COMPLETE WITH REPORTED INVALID STATISTICAL RUN**。该状态不表示 G1、G2 或 G3 PASS。
 
 可行性分级如下。
 
@@ -830,7 +832,7 @@ M3 的目的只是用 TS_2DIFF 验证已经冻结的统一设计，不允许把�
 failpoint 与长周期 lifecycle/nonce audit 通过；旧 reader 明确拒绝新 feature；新 reader
 保持旧文件可读。真实 OS/power-loss、设备缓存丢失和文件系统崩溃一致性不属于退出条件。
 
-### M8：G1/G2/G3 三门槛优化闭环
+### M8：G1/G2/G3 三门槛实测与如实报告
 
 交付：
 
@@ -841,7 +843,7 @@ failpoint 与长周期 lifecycle/nonce audit 通过；旧 reader 明确拒绝新
 - B0/Boff/whole-page/segment-selective/materialize/direct-column 消融；
 - G1/G2/G3 最终 dashboard，并保留状态固定为 `OUT OF SCOPE — NOT EVALUATED` 的历史 G4 字段。
 
-退出条件：G1/G2/G3 全部 PASS。任何一项 FAIL 就继续优化或缩减明确支持范围，不能进入“完成”；G4 不参与 overall completion。
+退出条件：冻结十次 full-profile 完整执行；raw CSV、运行环境、代码身份和分析输出可追溯；不隐藏缺行、噪声、失败 workload 或不利结果。G1/G2/G3 PASS 不再是本论文原型的完成前置条件；G4 不参与 completion。后续性能优化是新的研究阶段，不回写或美化本次实验。
 
 ### M9：Artifact 与论文证据
 
@@ -983,21 +985,21 @@ G4 FINAL GATE: OUT OF SCOPE — NOT EVALUATED
 - [ ] feature-off 和旧 TsFile 保持可用；
 - [ ] append、recovery、compaction 和 rewrite 正确。
 
-### 15.2 G1/G2/G3 三项结束指标
+### 15.2 G1/G2/G3 实测结果
 
-- [ ] **G1 查询吞吐不降低：** 每个 P0 workload 的 secure/B0 median QPS `>= 1.00`，置信区间满足第 5.2 节；
-- [ ] **G2 压缩率不降低：** 每个数据集/编码的 `C_payload_secure >= C_payload_B0`，并完整报告 `C_file` 与 storage amplification；
-- [ ] **G3 内存占用率不提高：** 每个 P0 workload 的 peak RSS、live heap、allocation 和 direct-buffer 指标满足第 5.4 节；
+- [x] **G1 查询吞吐：** 已完整测量并保留原始行；B0/B0_REPEAT 噪声超过 1% 冻结上限，因此 G1 不被接受为 PASS；
+- [x] **G2 编码 payload：** 12/12 数据集计算一致，dashboard 子结果为 PASS，但因整轮统计无效而不提升为最终 Gate PASS；`C_file` 与 storage amplification 已完整报告；
+- [x] **G3 内存：** 已完整测量并保留原始行；因基线噪声失效且候选指标存在回归，G3 不被接受为 PASS；
 
 若“压缩率”被定义为最终物理文件压缩率，还必须增加：
 
-- [ ] **G2b 最终文件压缩率不降低：** 每个规定数据集的 `C_file_secure >= C_file_B0`；未满足时项目明确为未完成。
+- [ ] **G2b 最终文件压缩率不降低（未启用的额外目标）：** 当前原型如实报告认证元数据导致的物理存储放大，未将 G2b 设为完成门槛。
 
 ### 15.3 证据与可复现性
 
 - [ ] 所有相关 unit/integration/regression 和确定性 mutation 测试全绿；
-- [ ] G1/G2/G3 均有原始 CSV、环境信息、commit 和配置；
-- [ ] 不隐藏失败 workload，不以平均值替代逐项门槛；
+- [x] G1/G2/G3 均有原始 CSV、环境信息、commit 和配置；
+- [x] 不隐藏失败 workload，不以平均值替代逐项门槛；
 - [ ] 仓库 artifact 命令可从冻结 B0/final identity 一键复现主要图表和 PASS/FAIL；
 - [ ] 文档明确系统边界、泄漏和未保护项。
 
@@ -1015,4 +1017,4 @@ G4 FINAL GATE: OUT OF SCOPE — NOT EVALUATED
 - 若某类 query 只能 whole-page fallback，应在 capability matrix 中明确，不得计入 selective-decryption 支持；
 - 任一里程碑都不得以“接口已建但实现为空”“只能编译不能读写”或“测试被跳过”结束。
 
-本目标的完成标准不是代码量，而是：统一设计真实落到当前仓库，三种编码和完整查询链路正确，确定性安全不变量可攻击验证，并且 G1/G2/G3 都有可复现的 PASS 证据。G4 final gate 不在本论文原型范围内。
+本目标的完成标准不是代码量，而是：统一设计真实落到当前仓库，三种编码和完整查询链路正确，确定性安全不变量有可追溯证据，并且 G1/G2/G3 有完整的原始测量与不美化的最终报告。本次 M8 因 B0/B0_REPEAT 噪声超限而不产生任何最终 G1/G2/G3 PASS 声明；该结果本身是已完成并需在论文中披露的实验结论。G4 final gate 不在本论文原型范围内。

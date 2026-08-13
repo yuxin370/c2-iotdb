@@ -21,13 +21,13 @@
 
 # User actions for M6, M7 and M8
 
-Status: **REMAINING USER ACTIONS — NO OS/POWER-LOSS EXECUTION**
+Status: **M8 EXECUTION COMPLETE — ONLY PAPER/OPTIONAL OPTIMIZATION ACTIONS REMAIN**
 
-Updated: 2026-08-03
+Updated: 2026-08-13
 
 Run only in a disposable experiment directory on an authorized host. The commands below do not
-authorize production-data use. M8 full-profile must wait until its real-sensor and admission
-prerequisites are met. The three accepted M7/B0 packages and accepted M6 P0 package do not
+authorize production-data use. M8 full-profile and its real-sensor validation are already complete.
+The three accepted M7/B0 packages and accepted M6 P0 package do not
 need to be repeated unless `FINAL_EVIDENCE_IMPACT_AUDIT.md` says a later source-content change
 affects them.
 
@@ -122,17 +122,17 @@ python3 benchmarks/confidential-segments/verify_real_sensor_dataset.py \
   --output /home/tangyuxin/iotdb-homo/confidential-compressiotdb/benchmarks/confidential-segments/artifacts/real_sensor_validation
 ```
 
-工具不下载数据。成功要求 SHA-256、`timestamp,value` header、22,695 行、22,695 个 value、
-解析和文件长度全部符合冻结文档，并生成状态为 `PASS` 的
-`real-sensor-manifest.json`。缺文件时只报告应提供的绝对路径和冻结校验要求；在 manifest
-通过前 M8 仍为 `NOT READY`。
+工具不下载数据。该命令已成功执行；SHA-256、`timestamp,value` header、22,695 行、22,695
+个 value、解析和文件长度均符合冻结文档，PASS manifest 保存在
+`artifacts/real_sensor_validation_6038a08_20260803/real-sensor-manifest.json`。除非输入文件或
+校验合同变化，不需要重复执行。
 
 ## Final-tree freeze
 
 按 `FINAL_TREE_FREEZE_CHECKLIST.md` 逐项完成。冻结依据是 full source-content identity，
 不能只记录 `HEAD`。生产/测试/analyzer/script 的后续变化必须通过
-`FINAL_EVIDENCE_IMPACT_AUDIT.md` 判断需要重跑哪些证据；最终 M8 full-profile 必须绑定
-提交后的 G1/G2/G3 admission contract 身份。
+`FINAL_EVIDENCE_IMPACT_AUDIT.md` 判断需要重跑哪些证据；本次收尾只需为最终 closure commit
+生成新的 source identity v2 和 freeze record，不重跑 M8。
 
 ## Frozen B0 compatibility
 
@@ -158,12 +158,30 @@ v4；B0 明确拒绝 v5；missing/wrong/unknown-version 和 AGCM/PGCM 分类与�
 失败时需要保留：失败 fixture、双方 reader 日志和提交身份。  
 回传给代理：完整兼容证据包。
 
-## Deferred M8 full-profile
+## Completed M8 full-profile
 
-任务：M8 ten-repeat full-profile 与 G1/G2/G3 最终统计判定。
-原因：`M8_READINESS_REPORT.md` 当前为 `NOT READY`，本轮明确禁止执行。  
-前置条件：完整 M6 P0 raw evidence 通过，M8 admission 缺口关闭，最终树冻结；已接受的 M7
-十二点/1000-cycle/B0 compatibility 不需重跑，并且 pinned real-sensor manifest 为 PASS。
+M8 ten-repeat full-profile 已在
+`benchmarks/confidential-segments/artifacts/m8_full_ba70399_20260810_clean1` 完整执行，不再有
+用户必须执行的 full-profile 命令。不得为了获得 PASS 而删除噪声行、改写原始 CSV
+或放宽冻结阈值。
+
+已完成事实：
+
+- pinned real-sensor 离线校验 PASS；
+- 140/140 测量组完成；
+- 292,320 条 raw observation 和 292,320 个唯一 run ID；
+- 十次 repetition、七个 variant、cold/warm cache 完整；
+- `correct=false=0`，row-count mismatch=0，result-digest mismatch=0；
+- strict corrected analyzer 执行完成，结果为基线噪声超限导致的统计无效。
+
+最终状态：
+
+```text
+M8 COMPLETE WITH REPORTED INVALID STATISTICAL RUN
+G1: NOT ACCEPTED
+G2: COMPUTED PASS — NOT PROMOTED TO FINAL GATE PASS
+G3: NOT ACCEPTED
+```
 
 **OS/POWER-LOSS: OUT OF SCOPE — NOT EVALUATED**，不再是 prerequisite 或 blocker。
 **COVERAGE-GUIDED FUZZ: OUT OF SCOPE — NOT EVALUATED**。
@@ -174,14 +192,11 @@ v4；B0 明确拒绝 v5；missing/wrong/unknown-version 和 AGCM/PGCM 分类与�
 
 **G4 FINAL GATE: OUT OF SCOPE — NOT EVALUATED**。
 
-命令：`DO NOT RUN YET`。  
-预计时长：数小时至数天。
+原始数据、日志、环境和候选 dashboard 必须原样保留。后续用户操作仅包括：
 
-预计资源：固定 CPU/NUMA/JVM/存储实验主机。
+1. 审阅并使用现有结果撰写论文图表；
+2. 将每个量化结论绑定到 raw/dashboard CSV 行；
+3. 如需开启新的性能优化阶段，先单独修改、跑 focused benchmark，不覆盖本次证据。
 
-成功判据：由 `TEST_AND_BENCHMARK_SPEC_V1.md` 和 `M9_ARTIFACT.md` 判定；READY 不等于 gate PASS。  
-输出文件：完整 raw artifact、G1/G2/G3 dashboard、环境和 source identity。
-
-失败时需要保留：所有 raw rows、日志和环境身份。
-
-回传给代理：完整原始证据，不能只回传摘要。
+不需再执行 M6、M7、B0 或 M8 full-profile，除非未来修改了相关生产语义并由
+`FINAL_EVIDENCE_IMPACT_AUDIT.md` 明确要求重跑。

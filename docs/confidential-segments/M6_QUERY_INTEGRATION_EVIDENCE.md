@@ -168,5 +168,5 @@ hashes; all sixteen temporary worktrees are absent after recorded cleanup. The s
 run manifest and all 36,521 checksum entries validate.
 
 Therefore **M6 P0 correctness: HOST VALIDATION PASS** and **null/deletion matrix: HOST VALIDATION
-PASS**. M8 full-profile remains deferred pending its separate readiness decision. No G1/G2/G3/G4
-decision follows from this acceptance.
+PASS**. M8 full-profile later completed with a reported invalid statistical run. No G1/G2/G3/G4
+decision follows from the M6 acceptance itself.

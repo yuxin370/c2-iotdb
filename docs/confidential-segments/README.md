@@ -49,13 +49,14 @@ Phase ledger:
 | M0 facts/baseline input | complete for design entry |
 | M1 unified design/review/freeze | complete (`CCDB-AS-1.0`) |
 | M2 common authenticated-segment infrastructure | complete for M3 entry |
-| M3 TS_2DIFF migration | adapter and v5 writer integration complete; final M6/M8 evidence pending |
-| M4 RLE adapter | adapter and v5 writer integration complete; final M6/M8 evidence pending |
-| M5 Dictionary adapter | whole-map v1 adapter and v5 writer integration complete; final M6/M8 evidence pending |
-| M6 query integration | in progress; aligned projection/global-time, pagination, null bitmap and query-level abort work; remaining P0 modes are explicit fallbacks |
+| M3 TS_2DIFF migration | adapter and v5 writer integration complete; M6 host evidence and M8 raw experiment retained |
+| M4 RLE adapter | adapter and v5 writer integration complete; M6 host evidence and M8 raw experiment retained |
+| M5 Dictionary adapter | whole-map v1 adapter and v5 writer integration complete; M6 host evidence and M8 raw experiment retained |
+| M6 query integration | complete within frozen P0 scope; 8,352-key public-entry matrix is HOST VALIDATION PASS |
 | M7 lifecycle/compatibility | complete within revised prototype scope; target-host 12-point subprocess, 1000-cycle lifecycle/nonce audit and Frozen B0 compatibility are HOST VALIDATION PASS; excluded OS/power-loss/review work is not evaluated |
-| M8 G1/G2/G3 optimization | in progress; cost model, allocation reductions, seven-way harness and strict analyzer exist; no final 10-repeat PASS dashboard exists; G4 is out of scope |
+| M8 G1/G2/G3 experiment | complete with reported invalid statistical run; 140/140 groups and 292,320 raw rows retained; no G1/G2/G3 PASS is claimed; G4 is out of scope |
 | M9 reproducible artifact/report | in progress; one-command runner records commits/environment/raw CSV and emits a dashboard; plots, anonymous package and paper quantitative closure remain open; third-party reproduction is out of scope |
 
-The project cannot claim completion until every Definition of Done item in `goal.md` has direct,
-current evidence and G1/G2/G3 all pass independently. The historical G4 field cannot be PASS.
+The 2026-08-13 project-owner decision closes M8 on complete execution and faithful reporting rather
+than requiring G1/G2/G3 PASS. Repository closure still requires the final commit/source identity/
+freeze record and M9 paper traceability. The historical G4 field cannot be PASS.

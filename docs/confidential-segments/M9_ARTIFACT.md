@@ -1,9 +1,23 @@
 # M9 reproducible artifact workflow
 
-Status: IN PROGRESS — NOT AN EXIT DECLARATION  
-Updated: 2026-08-01
+Status: IN PROGRESS — M8 RAW ARTIFACT COMPLETE; PAPER PACKAGING OPEN
+Updated: 2026-08-13
 
-## Entry point
+## Completed M8 artifact
+
+The authoritative completed experiment is retained at:
+
+```text
+benchmarks/confidential-segments/artifacts/m8_full_ba70399_20260810_clean1
+```
+
+It contains 292,320 raw system observations, both payload CSVs, generated TsFiles, the randomized
+schedule, environment records and the complete runner log. The corrected strict analyzer produces
+138,070 detailed dashboard rows. The experiment is complete but statistically invalid because only
+2 of 4,176 B0/B0_REPEAT keys satisfy the frozen 1% noise envelope. This artifact therefore supports
+an honest invalid-run result, not a G1/G2/G3 PASS claim.
+
+## Reproduction entry point
 
 From the repository root:
 
@@ -71,12 +85,15 @@ compatibility. They are not M8 inputs under the revised scope and cannot create 
 deterministic authentication, nonce, tamper, parser mutation and publication-barrier tests remain
 mandatory preflight checks.
 
-## Remaining M9 exit work
+The command above is retained for author reproduction. The 2026-08-13 scope decision does not
+require another full-profile rerun merely to close M8.
 
-- generate the final ten-repeat raw artifact and plots/break-even figures;
-- produce an anonymous package from a committed final tree;
-- link every paper number to one dashboard/raw-CSV row.
+## Remaining M9 paper work
 
-Third-party reproduction is not an exit condition, but M9 is not complete until the ten-repeat raw
-artifact and paper quantitative traceability are finished. Consequently the current scripts are a
-reproducible harness, not yet a completed research artifact.
+- generate publication figures and tables from the retained raw/dashboard CSVs;
+- produce an anonymous package from the final closure commit and freeze record;
+- link every quantitative paper statement to a dashboard/raw-CSV row;
+- describe the baseline-noise invalidation and avoid any G1/G2/G3 PASS claim.
+
+Third-party reproduction is not an exit condition. M9 remains open only for paper packaging and
+quantitative traceability; the ten-repeat raw experiment itself is no longer missing.

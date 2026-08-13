@@ -1,13 +1,16 @@
 # M8 G1/G2/G3 optimization and evidence ledger
 
-Status: IN PROGRESS — NOT AN EXIT DECLARATION  
-Format: `CCDB-AS-1.0`  
-Updated: 2026-08-03
+Status: M8 COMPLETE — FULL PROFILE REPORTED; STATISTICAL RUN INVALID
+
+Format: `CCDB-AS-1.0`
+Updated: 2026-08-13
 
 No G1/G2/G3 result is considered PASS without a complete full-profile run, at least ten paired
-repetitions and valid B0-repeat noise. Smoke and synthetic analyzer runs are mechanics checks only.
-The historical G4 dashboard field is retained but must be `OUT OF SCOPE — NOT EVALUATED`; it cannot
-be PASS and does not participate in overall completion.
+repetitions and valid B0-repeat noise. The full run completed, but its B0/B0_REPEAT noise violates
+the frozen 1% limit; consequently no final G1/G2/G3 PASS is accepted. The project owner's
+2026-08-13 closure decision treats complete execution plus faithful reporting as M8 completion,
+not as statistical acceptance. The historical G4 dashboard field remains
+`OUT OF SCOPE — NOT EVALUATED` and cannot be PASS.
 
 ## Implemented optimization controls
 
@@ -111,13 +114,13 @@ G4 FINAL GATE: OUT OF SCOPE — NOT EVALUATED
 Existing deterministic authentication, nonce, tamper, parser mutation and publication-barrier
 tests remain mandatory and are not converted into a G4 PASS.
 
-The focused frozen-B0/current-secure G2 run covers all twelve full-profile payload combinations:
+The full-profile payload evidence covers all twelve combinations:
 three INT32/TS_2DIFF distributions, three INT64/RLE distributions, FLOAT/RLE, DOUBLE/RLE, three
-TEXT/Dictionary cardinalities and the real DOUBLE/TS_2DIFF series. `analyze_m8.py` reported 12 PASS
-rows and zero failures. This is complete payload-matrix evidence, but it is not substituted for the
-still-missing one-command full-profile artifact.
+TEXT/Dictionary cardinalities and the real DOUBLE/TS_2DIFF series. `analyze_m8.py` reports 12 PASS
+rows and zero failures. Because the frozen contract treats invalid B0-repeat noise as a run-level
+rejection, this remains a computed payload sub-result and is not promoted to final G2 Gate PASS.
 
-## Known admission and full-profile gaps
+## Completed full-profile evidence
 
 The frozen M6 P0 inventory has an accepted public-entrypoint result for all 8,352 stable keys.
 Package `m6_p0_evidence_fixed_20260731_154608`, bound to source-content identity
@@ -128,27 +131,59 @@ production `ENGINE` execution, and execution/fallback telemetry matched the froz
 accepted M6 P0 host evidence for its recorded source identity. It is not M8 performance evidence,
 does not fill any of the 4,176 ten-repeat full-profile rows, and establishes no M8 gate result.
 
-The current M8 system CSV has the complete admission schema. Final-tree aggregation rows call the
-production `TsFileReader.aggregate` operator and must report `ENGINE`; frozen B0 aggregation is
-retained only as `HARNESS_REFERENCE` oracle evidence and cannot satisfy an M6 engine-aggregation
-row. The analyzer enforces these distinctions and the exact 4,176-key profile. A smoke profile can
-only return `NOT EVALUATED`; no ten-repeat full-profile has been run. Therefore no G1/G2/G3 decision
-is available.
+The ten-repeat run is retained at
+`benchmarks/confidential-segments/artifacts/m8_full_ba70399_20260810_clean1`. It binds final-tree
+commit `ba70399e757f5e836aaaa9349485c08565ad29fe`, source identity v2
+`90a2b745b67b1277239b0ca71a4629decc594bf179d74983d3f6d7f54b75989b`, frozen B0 commit
+`7894a9a484148a7678db86776efa661add3fbdc1`, pinned sensor SHA-256
+`92bf5b87fc7f9bba8ca0b7ec63ccaac8cb4a1371a258e8c29a10ae9c018d82a4`, seed 84396816 and 2,000
+bootstrap samples.
+
+All 140 scheduled groups completed, producing 292,320 unique observations: 41,760 rows for each of
+the seven variants and ten repetitions over cold and warm cache. The logs contain 148 Maven
+`BUILD SUCCESS` records and no `BUILD FAILURE`. There are no `correct=false` rows, row-count
+mismatches or result-digest mismatches. Final-tree variants contribute 64,800 real `ENGINE`
+aggregation rows.
+
+The raw runner exit 3 is retained. It occurred after measurement because the analyzer expected
+pagination selectivity `0.000000`, while the public query-options implementation correctly records
+`1.000000`: OFFSET/LIMIT does not reduce the ciphertext scan. The mismatch is exactly 288 missing
+and 288 extra pagination keys. The one-field analyzer correction gives an exact key-set match
+without editing any raw row. A focused contract pins this behavior.
+
+Strict corrected reanalysis of the immutable raw CSV, without `--allow-fail`, exits 2 and produces
+138,070 detailed dashboard rows. The exit represents real frozen-gate failure:
+
+| Gate | Status | Rows | Failures |
+| --- | --- | ---: | ---: |
+| NOISE | FAIL | 4,176 | 4,174 |
+| G1 | FAIL | 25,056 | 25,056 |
+| G2 | PASS (computed) | 12 | 0 |
+| G3 | FAIL | 41,760 | 41,760 |
+| G4 | OUT OF SCOPE — NOT EVALUATED | 10 | 0 |
+| ABLATION | REPORTED | 66,816 | 0 |
+| STORAGE | REPORTED | 240 | 0 |
+
+Only 2 of 4,176 B0/B0_REPEAT keys meet the 1% noise envelope. The noise-envelope median is 7.952%,
+the 95th percentile is 42.727%, and the maximum is 731.202%. The run is therefore statistically
+invalid even though its raw execution and query correctness are complete.
 
 The dirty-tree identity explicitly inventories the full worktree pathspec, including untracked
 implementation/evidence files. This avoids repository configurations that otherwise hide
 untracked files from `git status` or `git ls-files --others` and would make two different final
 trees appear to have the same artifact identity.
 
-## Current gate status
+## Final M8 status
 
 | Gate | Current status | Reason |
 | --- | --- | --- |
-| G1 | FAIL (missing final evidence) | no complete randomized ten-repeat full-profile dashboard |
-| G2 | provisional full-payload evidence | all 12 encoding/data-type/distribution payload rows match frozen B0 exactly; the final one-command full-profile artifact is not complete |
-| G3 | FAIL (missing final evidence) | no complete randomized ten-repeat full-profile dashboard |
+| G1 | NOT ACCEPTED | corrected dashboard reports FAIL and the run-level noise prerequisite is invalid |
+| G2 | COMPUTED PASS — NOT PROMOTED | all 12 payload rows match frozen B0, but the containing run is statistically invalid |
+| G3 | NOT ACCEPTED | corrected dashboard reports FAIL; candidate resource ratios also show regressions |
 | G4 | OUT OF SCOPE — NOT EVALUATED | historical field retained; coverage-guided campaign, independent review and the final G4 gate are outside the revised prototype scope |
-| G2b | FAIL when required | prior smoke observed physical secure-file amplification; no evidence shows `C_file_secure >= C_file_B0` |
+| G2b | NOT A COMPLETION GATE | physical secure-file amplification is reported and not relabeled as payload compression |
 
-The observed storage increase is not hidden or relabeled as payload compression. Until every
-G1/G2/G3 row of the generated dashboard passes, M8 remains in progress.
+The observed noise, throughput and memory regressions are not hidden or relabeled. M8 is complete
+as an executed and reported experiment, not as a successful zero-regression gate. Performance
+optimization may continue in a future phase, but it must produce new source-bound evidence and
+must not overwrite this result.

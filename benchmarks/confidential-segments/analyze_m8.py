@@ -76,7 +76,7 @@ FULL_PROFILE_WORKLOADS = (
     ("projection_full", "1.000000", False),
     ("value_filter", "0.500000", False),
     ("combined_filter", "0.250000", False),
-    ("offset_10_limit_100", "0.000000", False),
+    ("offset_10_limit_100", "1.000000", False),
     ("count", "1.000000", False),
     ("min", "1.000000", False),
     ("max", "1.000000", False),

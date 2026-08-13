@@ -21,8 +21,8 @@
 
 # Final evidence impact audit
 
-Status: **M6/M7/B0 EVIDENCE RETAINED — G1/G2/G3 ADMISSION CONTRACT REBIND PENDING**
-Updated: 2026-08-03
+Status: **M6/M7/B0 RETAINED — M8 RAW EVIDENCE CLOSED — FINAL FREEZE PENDING**
+Updated: 2026-08-13
 
 This audit preserves previously accepted evidence as historical, source-bound results. It does not
 claim that a later worktree has the same identity, and it does not replace a required rerun. A Git
@@ -89,9 +89,36 @@ G4 FINAL GATE: OUT OF SCOPE — NOT EVALUATED
 This revision changes `analyze_m8.py`, its contract tests, `run_m8_system.sh` admission behavior and
 normative status documents. It changes no production Java, authenticated format, crypto,
 lifecycle, query, reader/writer, aggregation, deletion or persisted-byte semantics. Therefore M8
-focused admission contracts must rerun, while accepted M6, M7 and Frozen B0 runtime packages do
-not. M7 is `COMPLETE WITHIN REVISED PROTOTYPE SCOPE`. After approval and commit, a new source
-identity and non-overwriting freeze record are required before M8 full-profile.
+focused admission contracts had to rerun, while accepted M6, M7 and Frozen B0 runtime packages did
+not. M7 is `COMPLETE WITHIN REVISED PROTOTYPE SCOPE`. That admission commit and non-overwriting
+freeze were completed before the later M8 full-profile described below.
+
+## 2026-08-13 M8 result-closure disposition
+
+The pinned sensor passed offline validation and the ten-repeat full profile completed at
+`m8_full_ba70399_20260810_clean1`. It contains 292,320 unique raw observations across all 140
+scheduled groups, with no incorrect row, row-count mismatch or result-digest mismatch. The
+measurement binds to commit `ba70399e757f5e836aaaa9349485c08565ad29fe` and source identity v2
+`90a2b745b67b1277239b0ca71a4629decc594bf179d74983d3f6d7f54b75989b`.
+
+The original post-measurement analyzer expected the wrong pagination selectivity, producing exactly
+288 missing and 288 extra keys. The closure change modifies only that expected field from
+`0.000000` to `1.000000` and adds a contract assertion. Public pagination changes output rows but
+does not reduce the ciphertext scan. The key sets then match exactly; no raw result is edited.
+
+Corrected strict analysis rejects the run because only 2/4,176 B0/B0_REPEAT keys meet the frozen 1%
+noise envelope. Its exit 2, NOISE/G1/G3 failures and computed 12/12 G2 payload sub-result are
+retained. The project owner closed M8 as `COMPLETE WITH REPORTED INVALID STATISTICAL RUN`; this is
+not a G1, G2 or G3 PASS decision.
+
+Impact classification:
+
+- the analyzer expectation and contract require focused Python rerun and a new closure identity;
+- status/goal/M9/freeze documents require consistency checks;
+- production Java, crypto, format, lifecycle, query and persisted bytes do not change;
+- accepted M6, M7 and Frozen B0 runtime evidence remains valid and is not rerun;
+- the M8 raw artifact remains immutable and is reanalyzed, not regenerated;
+- a new source identity v2 and non-overwriting freeze record are required after the closure commit.
 
 ## Accepted evidence identities
 
@@ -101,6 +128,7 @@ identity and non-overwriting freeze record are required before M8 full-profile.
 | M7 12-point subprocess plus 1000-cycle audit | HOST VALIDATION PASS | `2a44b66a6a3a53c6c47fb6c8d0a04b47aec20c6017d95985ecada4f9ffd652f2` | `m7_host_final_217c44b_20260802` |
 | Frozen B0 compatibility | HOST VALIDATION PASS | frozen B0 `7894a9a484148a7678db86776efa661add3fbdc1`; final HEAD `217c44bb50acedc0f478e357bbca2013d06ae34b`, cross-bound to schema-v2 identity `2a44b6...652f2` | `b0_compat_final_217c44b_20260802` |
 | M8 schema/admission | LOCAL TEST PASS | revised 12-test Python contract and 1-test Java raw-schema contract; no host performance identity | analyzer/schema/document focused contracts only |
+| M8 ten-repeat raw execution | COMPLETE — STATISTICAL RUN INVALID | measurement commit `ba70399e`; source identity v2 `90a2b745...75989b`; 292,320 rows | `m8_full_ba70399_20260810_clean1` |
 
 ## Evidence-impact path inventory
 
@@ -222,7 +250,7 @@ version-dispatch/read paths with the source-bound Frozen B0 package.
 | M7 12-point plus 1,000-cycle | The final-tree package at `m7_host_final_217c44b_20260802` passed the strict analyzer with 12 failpoints and cycles 0–999 at source identity `2a44b6...652f2`. The current delta does not change lifecycle semantics. | Retain the accepted final-tree package. No rerun is required. **M7 COMPLETE WITHIN REVISED PROTOTYPE SCOPE**, with all excluded lifecycle/security limits disclosed. |
 | Frozen B0 compatibility | The final-tree package at `b0_compat_final_217c44b_20260802` accepted 11 cases against unchanged frozen B0 and HEAD `217c44b`; the 2026-08-03 delta does not affect version dispatch or the harness. | Retain the accepted final-tree package. No rerun is required for this documentation/scope-only change. |
 | M7 OS/power-loss | The tree retains a guarded local external-wait/recovery harness and analyzer contracts; no independently interrupted host package exists. | **OS/POWER-LOSS: OUT OF SCOPE — NOT EVALUATED.** No host execution is required or planned, and this row is not a readiness blocker. |
-| M8 admission | Raw schema and 4,176-key definition are unchanged; analyzer/runner semantics now exclude G4 from admission and overall completion while retaining its historical status field. The revised focused suite passes 12 Python tests and 1 Java schema test. | Retain `LOCAL TEST PASS`. Do not run M8 full-profile in this change round. |
+| M8 closure | The raw schema and 4,176-key definition are unchanged. The single pagination expectation now agrees with public query-options telemetry. The completed raw artifact fails the frozen noise prerequisite. | Retain the raw artifact, run focused analyzer contracts and strict reanalysis only, and report M8 complete with an invalid statistical run. Do not rerun the full profile for project closure. |
 | Coverage-guided fuzz | Deterministic parser/security regressions remain present and unchanged; no coverage-guided campaign exists. | **COVERAGE-GUIDED FUZZ: OUT OF SCOPE — NOT EVALUATED.** Never convert deterministic regression PASS into campaign PASS. |
 | Independent human security review | No independent report exists. | **INDEPENDENT HUMAN SECURITY REVIEW: OUT OF SCOPE — NOT EVALUATED.** Not a blocker and not PASS. |
 | Third-party reproduction | The one-command artifact workflow remains, but no third-party execution is required. | **THIRD-PARTY REPRODUCTION: OUT OF SCOPE — NOT EVALUATED.** M9 remains open for quantitative closure. |
@@ -252,10 +280,11 @@ attempt is retained in the command record and is not reported as a source failur
 
 Documentation-only clarification does not automatically invalidate runtime evidence, but it
 changes the source-content identity when documents are build inputs. A command, schema, expected
-runtime result or code acceptance-rule change is evidence-affecting. This revision deliberately
-changes only M8 admission semantics plus scope documents; it does not reinterpret stored M6/M7/B0
-runtime results. After focused admission contracts pass and the user approves the complete diff,
-commit the reviewed files, generate a new schema-v2 source identity and create a new freeze record.
+runtime result or code acceptance-rule change is evidence-affecting. This closure changes only the
+M8 pagination analyzer expectation, its contract and result/scope documents; it does not reinterpret
+stored M6/M7/B0 runtime results or alter the immutable M8 raw CSV. After focused contracts and
+strict reanalysis complete, commit the reviewed files, generate a new schema-v2 source identity and
+create a new freeze record.
 Do not overwrite `final_tree_freeze_217c44b_20260802` or
 `final_tree_scope_freeze_d7f41f1_20260803`. The accepted M6, M7 and Frozen B0 packages require no
 rerun.

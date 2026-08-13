@@ -177,6 +177,12 @@ def valid_system_row() -> dict[str, str]:
 
 
 class M8AnalyzerContractTest(unittest.TestCase):
+    def test_pagination_key_tracks_full_ciphertext_scan_selectivity(self) -> None:
+        pagination = [
+            item for item in ANALYZER.FULL_PROFILE_WORKLOADS if item[0] == "offset_10_limit_100"
+        ]
+        self.assertEqual([("offset_10_limit_100", "1.000000", False)], pagination)
+
     def test_raw_schema_rejects_missing_columns(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "incomplete.csv"
@@ -414,6 +420,10 @@ class M8AnalyzerContractTest(unittest.TestCase):
         readiness = (
             repository / "docs/confidential-segments/M8_READINESS_REPORT.md"
         ).read_text(encoding="utf-8")
+        self.assertIn(
+            "M8 COMPLETE WITH REPORTED INVALID STATISTICAL RUN", readiness
+        )
+        self.assertNotIn("M8 remains **NOT READY**", readiness)
         for item in (
             "Coverage-guided fuzz",
             "Independent human security review",
@@ -433,6 +443,13 @@ class M8AnalyzerContractTest(unittest.TestCase):
             "G4 final gate",
         ):
             self.assertEqual(ANALYZER.OUT_OF_SCOPE_STATUS, checks[item])
+        self.assertEqual(
+            "COMPLETE — STATISTICAL RUN INVALID", checks["M8 full-profile"]
+        )
+        self.assertEqual(
+            "NOT ACCEPTED — INVALID BASELINE NOISE",
+            checks["G1/G2/G3 gate decision"],
+        )
 
         lifecycle = (
             repository

@@ -226,6 +226,6 @@ explicitly not evaluated and are not M7 exit conditions. Therefore:
 **M7 COMPLETE WITHIN REVISED PROTOTYPE SCOPE**
 
 The accepted M6, M7 and Frozen B0 runtime packages do not require rerun for this scope/admission
-change, and they do not establish M8 or any G1/G2/G3 result. After the admission-contract commit,
-a new source identity and non-overwriting freeze record remain required for the subsequent M8
-full-profile binding.
+change, and they do not establish any G1/G2/G3 result. M8 later completed with a reported invalid
+statistical run. The final closure commit requires its own non-overwriting source identity/freeze
+record, but no M7 or M8 experiment rerun.

@@ -26,4 +26,6 @@ The full-profile runner also passes this same verified file to `B0EncodingBaseli
 `M2AuthenticatedSegmentBenchmarkTest`. Their encoded length, logical length, decoded count,
 `C_payload` and SHA-256 are compared exactly by `analyze_m8.py`. The real series is one of twelve
 full-profile G2 payload keys; the focused frozen-B0/current-secure matrix passes all twelve rows.
-This does not by itself replace the final one-command full-profile artifact.
+The offline validation later passed and the same pinned input was used by the completed
+`m8_full_ba70399_20260810_clean1` full-profile artifact. Dataset validation is input evidence; it
+does not by itself imply a performance Gate PASS.

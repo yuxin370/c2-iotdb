@@ -21,8 +21,8 @@
 
 # Final-tree freeze checklist
 
-Status: **M6/M7/B0 EVIDENCE ACCEPTED — G1/G2/G3 ADMISSION CONTRACT REBIND PENDING**
-Updated: 2026-08-03
+Status: **M8 EXPERIMENT CLOSED — FINAL CLOSURE COMMIT/FREEZE IN PROGRESS**
+Updated: 2026-08-13
 
 Checking an item requires direct evidence; a planned command or local simulation is not enough.
 
@@ -38,8 +38,11 @@ crypto, query, reader or writer semantics.
 
 The later OS/power-loss scope commit is HEAD `d7f41f1af37ddd19bfaabbbdbd05e69f369883df`,
 source identity `22da204cb932b09decf1aeb5b158e92948dd84006a47e669d3f887b672878c88`,
-with `final_tree_scope_freeze_d7f41f1_20260803`. The current G1/G2/G3 admission-contract change
-must receive its own commit, identity and non-overwriting freeze record before M8 full-profile.
+with `final_tree_scope_freeze_d7f41f1_20260803`. Admission was subsequently frozen at commit
+`6038a08c38ce51ecf2999aec4d99a8143fb4f395`, and the public pagination/telemetry fixes culminated in
+measurement commit `ba70399e757f5e836aaaa9349485c08565ad29fe`. The M8 full-profile is complete;
+the present documentation/analyzer closure commit must receive the final non-overwriting source
+identity v2 and freeze record.
 
 - [x] All 33 tracked changes, 160 non-ignored untracked build inputs and excluded generated
   artifact locations have been inventoried as the 193-path v3 candidate. The rejected v2 inventory
@@ -76,8 +79,9 @@ must receive its own commit, identity and non-overwriting freeze record before M
 - [x] The M7 12-point/1,000-cycle and Frozen B0 11-case packages have been rerun after that commit
   and accepted against its source-content identity. The M6 package may instead be retained with
   the non-semantic rationale recorded in the audit.
-- [ ] `verify_real_sensor_dataset.py` has produced a PASS `real-sensor-manifest.json` for the pinned
-  offline NAB CSV.
+- [x] `verify_real_sensor_dataset.py` produced a PASS `real-sensor-manifest.json` for the pinned
+  offline NAB CSV: 732,223 bytes, 22,695 rows/values and SHA-256
+  `92bf5b87fc7f9bba8ca0b7ec63ccaac8cb4a1371a258e8c29a10ae9c018d82a4`.
 - [x] **OS/POWER-LOSS: OUT OF SCOPE — NOT EVALUATED.** The project-owner scope decision removes
   real host interruption from completion conditions; this checked item records scope, not a test
   result. The paper must disclose that device-cache loss and filesystem crash consistency were not
@@ -92,31 +96,34 @@ must receive its own commit, identity and non-overwriting freeze record before M
   retained, but G4 cannot be PASS and does not affect overall completion.
 - [x] A post-commit complete correctness/security reactor has passed with its Maven console log and
   raw Surefire evidence retained in `final_tree_local_217c44b`.
-- [x] The revised G1/G2/G3 M8 admission contract and documentation suite passes 12 Python tests;
-  the Java raw-schema contract passes 1 test. This is not M8 full-run readiness or a gate result.
+- [x] The revised G1/G2/G3 M8 admission contract and documentation suite passes its focused Python
+  tests; the Java raw-schema contract passes. This is schema/admission evidence, not a Gate PASS.
 - [x] The final post-fix commit and authoritative schema-v2 source-content identity are recorded
   together in the freeze record. The rejected path-dependent `0f09bc...` value is not reused.
 - [x] The approved OS/power-loss documentation/scope-only commit has authoritative identity
   `22da20...78c88` and a non-overwriting scope freeze record.
-- [ ] After the G1/G2/G3 admission-contract commit, generate a new authoritative schema-v2 identity
-  and freeze record without overwriting either historical freeze record.
-- [ ] The M8 full-profile is configured to bind that final commit and source-content identity;
-  commands refuse a changed tree.
+- [x] The ten-repeat M8 full-profile bound to measurement commit `ba70399e`, source identity v2
+  `90a2b745...75989b` and frozen B0 completed 140/140 groups and 292,320 raw rows. Its strict result
+  is `STATISTICAL RUN INVALID`, not a Gate PASS.
+- [x] The pagination analyzer correction is minimal, preserves the immutable raw CSV and has an
+  explicit contract test. The original runner exit 3 remains preserved; corrected strict analysis
+  exits 2 because the frozen noise/gate checks fail.
+- [ ] After the closure commit, generate a new authoritative schema-v2 identity and freeze record
+  without overwriting any historical freeze or the M8 raw artifact.
 
 ## Freeze stop conditions
 
-The current 2026-08-03 revision changes the benchmark analyzer, runner admission semantics,
-contracts and documentation, but no production Java, crypto, lifecycle, query, reader/writer or
-persisted format semantics. Therefore M8 focused admission contracts must rerun, while accepted M6
-P0, final-tree M7 and Frozen B0 packages remain valid under the impact audit. After user approval
-and commit, generate a new source identity v2 and freeze record; do not overwrite historical
-records.
+The 2026-08-13 closure changes the pagination expectation in the benchmark analyzer, its contract
+test, goal/status documents and evidence bookkeeping. It does not change production Java, crypto,
+lifecycle, query, reader/writer or persisted-format semantics. Therefore focused analyzer/document
+contracts must run, while accepted M6 P0, M7 and Frozen B0 packages remain valid. The completed M8
+raw artifact is not rewritten or rerun.
 
 Stop and return to impact review if any production, test, schema, matrix, analyzer, runner or
 normative acceptance file changes after the source manifest is generated. Documentation-only
 clarifications must be logged; command/schema/status changes are evidence-affecting. Never reuse a
 prior checksum manifest for a changed tree.
 
-When every box is checked, record the timestamp, final commit, source-content identity, evidence
-package paths and approver. `READY` then means only that the M8 ten-repeat profile may start; it
-does not mean that G1/G2/G3 passed.
+After the closure commit, record its timestamp, source-content identity and checksum root in a new
+freeze directory. M8 is already complete as an executed and reported invalid statistical run; the
+post-commit record is repository closure and never converts G1/G2/G3 into PASS.
