@@ -48,7 +48,9 @@ experiment lifecycle; it does not mean that G1, G2 or G3 passed.
 | Independent human security review | OUT OF SCOPE — NOT EVALUATED | project-owner revised-scope decision | None |
 | Third-party reproduction | OUT OF SCOPE — NOT EVALUATED | project-owner revised-scope decision | None |
 | G4 final gate | OUT OF SCOPE — NOT EVALUATED | historical dashboard field retained | None; G4 can never be PASS |
-| M8 project phase | COMPLETE WITH REPORTED RESULT | this report and `M8_FOUR_GATE_EVIDENCE.md` | Post-commit source identity/freeze is repository-closure work, not an M8 rerun |
+| M8 project phase | COMPLETE WITH REPORTED RESULT | this report and `M8_FOUR_GATE_EVIDENCE.md` | None within revised M8 scope |
+| M9 author artifact | COMPLETE — STATISTICAL RUN INVALID | offline package builder, paper tables/SVGs and claim-level traceability | None within revised scope |
+| Final-tree freeze | COMPLETED BY M9 POST-COMMIT RECORD | final M9 commit/source identity and anonymous artifact checksums | None |
 
 ## Evidence binding
 

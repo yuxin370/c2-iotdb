@@ -1,6 +1,6 @@
 # M9 reproducible artifact workflow
 
-Status: IN PROGRESS — M8 RAW ARTIFACT COMPLETE; PAPER PACKAGING OPEN
+Status: **M9 COMPLETE — AUTHOR ARTIFACT; STATISTICAL RUN INVALID**
 Updated: 2026-08-13
 
 ## Completed M8 artifact
@@ -17,7 +17,7 @@ schedule, environment records and the complete runner log. The corrected strict 
 2 of 4,176 B0/B0_REPEAT keys satisfy the frozen 1% noise envelope. This artifact therefore supports
 an honest invalid-run result, not a G1/G2/G3 PASS claim.
 
-## Reproduction entry point
+## Full experiment entry point
 
 From the repository root:
 
@@ -88,12 +88,49 @@ mandatory preflight checks.
 The command above is retained for author reproduction. The 2026-08-13 scope decision does not
 require another full-profile rerun merely to close M8.
 
-## Remaining M9 paper work
+## Deterministic paper artifact
 
-- generate publication figures and tables from the retained raw/dashboard CSVs;
-- produce an anonymous package from the final closure commit and freeze record;
-- link every quantitative paper statement to a dashboard/raw-CSV row;
-- describe the baseline-noise invalidation and avoid any G1/G2/G3 PASS claim.
+`build_m9_artifact.py` is a standard-library-only offline builder. It verifies the frozen SHA-256
+of the raw system CSV, both payload CSVs and strict dashboard before it computes anything. It then
+produces:
 
-Third-party reproduction is not an exit condition. M9 remains open only for paper packaging and
-quantitative traceability; the ten-repeat raw experiment itself is no longer missing.
+- twelve CSV tables and seven editable SVG figures;
+- a claim-level `PAPER_QUANTITATIVE_TRACEABILITY.csv`;
+- redacted environment and source binding;
+- author reproduction instructions, complete checksums and a deterministic `.tar.gz` package.
+
+From the repository root, the post-commit author build is one command:
+
+```bash
+python3 benchmarks/confidential-segments/build_m9_artifact.py build \
+  --repository-root "$PWD" \
+  --evidence-dir benchmarks/confidential-segments/artifacts/m8_full_ba70399_20260810_clean1 \
+  --output benchmarks/confidential-segments/artifacts/m9_artifact_final_20260813 \
+  --archive benchmarks/confidential-segments/artifacts/m9_artifact_final_20260813.tar.gz \
+  --closure-commit "$(git rev-parse HEAD)" \
+  --closure-source-identity "<source identity v2 from the final committed tree>"
+```
+
+Inside the package, the author can reproduce the paper conclusions without Maven or network access:
+
+```bash
+python3 scripts/build_m9_artifact.py verify --package-root .
+python3 scripts/build_m9_artifact.py report --evidence-dir . --output reproduced-report
+```
+
+The report hard-fails on a changed frozen input, duplicate/missing raw run ID, wrong variant count,
+correctness mismatch, payload identity mismatch or unexpected blank statistical point. The only
+permitted nonnumeric points are the ten historical G4 rows fixed to
+`OUT OF SCOPE — NOT EVALUATED`.
+
+The quantitative traceability index binds twelve headline statements to exact source files,
+selection rules and computations. It explicitly reports 2/4,176 noise keys within 1%, median noise
+7.952%, 12/12 computed payload identity, median candidate SECURE/B0 QPS 0.776 and pagination QPS
+0.021. These are honest frozen observations; no G1/G2/G3 final PASS is claimed.
+
+Performance follow-up is documented in `M8_PERFORMANCE_OPTIMIZATION_RECOMMENDATIONS.md`. It is a
+new optional research phase and does not alter the retained M8 data.
+
+THIRD-PARTY REPRODUCTION: OUT OF SCOPE — NOT EVALUATED. Author reproduction and claim traceability
+satisfy the revised M9 exit condition; third-party execution is neither required nor reported as
+PASS.

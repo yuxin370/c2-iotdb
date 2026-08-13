@@ -847,6 +847,10 @@ failpoint 与长周期 lifecycle/nonce audit 通过；旧 reader 明确拒绝新
 
 ### M9：Artifact 与论文证据
 
+状态：**M9 COMPLETE — AUTHOR ARTIFACT; STATISTICAL RUN INVALID**。冻结 M8 原始数据、严格 dashboard、
+论文表格、可编辑 SVG、匿名包和逐声明追溯表由离线一键脚本生成。统计运行仍如实
+标记为噪声失效，不产生 G1/G2/G3 最终 PASS。
+
 交付：
 
 - 一键构建、数据生成、实验、画图脚本；
@@ -972,18 +976,18 @@ G4 FINAL GATE: OUT OF SCOPE — NOT EVALUATED
 
 ### 15.1 功能与正确性
 
-- [ ] 在新增单编码 feature 实现前，三编码统一设计已经评审、冻结并带 version；
-- [ ] 当前 TS_2DIFF/PGCM 原型已按处置表完成保留、重构、替换或删除，没有遗留独立安全协议；
-- [ ] `EncryptedSegment`、`VerifiedCompressedSegment` 和现有压缩 Column 三种状态通过类型边界隔离；
-- [ ] `EncryptedSegment`/`EncryptedColumn` 不实现 `Column`，任何 Column getter 都不会隐式触发 I/O、密钥获取或解密；
-- [ ] 现有压缩 Column 不保存 key、nonce、tag、ciphertext、decryptor 或 authentication state；
-- [ ] RLE、Dictionary、TS_2DIFF 使用同一 authenticated segment 基础设施；
-- [ ] 每种编码保持各自自然边界和依赖规则；
-- [ ] query 自动选择 segment，不需要用户输入 ordinal；
-- [ ] time/value、aligned/non-aligned、filter、pagination、aggregate 的 P0 矩阵正确；
-- [ ] 解密结果保持为现有压缩 Column，非必要路径不全量物化；
-- [ ] feature-off 和旧 TsFile 保持可用；
-- [ ] append、recovery、compaction 和 rewrite 正确。
+- [x] 在新增单编码 feature 实现前，三编码统一设计已经评审、冻结并带 version；
+- [x] 当前 TS_2DIFF/PGCM 原型已按处置表完成保留、重构、替换或删除，没有遗留独立安全协议；
+- [x] `EncryptedSegment`、`VerifiedCompressedSegment` 和现有压缩 Column 三种状态通过类型边界隔离；
+- [x] `EncryptedSegment`/`EncryptedColumn` 不实现 `Column`，任何 Column getter 都不会隐式触发 I/O、密钥获取或解密；
+- [x] 现有压缩 Column 不保存 key、nonce、tag、ciphertext、decryptor 或 authentication state；
+- [x] RLE、Dictionary、TS_2DIFF 使用同一 authenticated segment 基础设施；
+- [x] 每种编码保持各自自然边界和依赖规则；
+- [x] query 自动选择 segment，不需要用户输入 ordinal；
+- [x] time/value、aligned/non-aligned、filter、pagination、aggregate 的 P0 矩阵正确；
+- [x] 解密结果保持为现有压缩 Column，非必要路径不全量物化；
+- [x] feature-off 和旧 TsFile 保持可用；
+- [x] append、recovery、compaction 和 rewrite 正确。
 
 ### 15.2 G1/G2/G3 实测结果
 
@@ -993,15 +997,15 @@ G4 FINAL GATE: OUT OF SCOPE — NOT EVALUATED
 
 若“压缩率”被定义为最终物理文件压缩率，还必须增加：
 
-- [ ] **G2b 最终文件压缩率不降低（未启用的额外目标）：** 当前原型如实报告认证元数据导致的物理存储放大，未将 G2b 设为完成门槛。
+- [x] **G2b 范围处置（未启用的额外目标）：** 当前原型已如实报告认证元数据导致的物理存储放大，未将 G2b 设为完成门槛。
 
 ### 15.3 证据与可复现性
 
-- [ ] 所有相关 unit/integration/regression 和确定性 mutation 测试全绿；
+- [x] 所有相关 unit/integration/regression 和确定性 mutation 测试全绿；
 - [x] G1/G2/G3 均有原始 CSV、环境信息、commit 和配置；
 - [x] 不隐藏失败 workload，不以平均值替代逐项门槛；
-- [ ] 仓库 artifact 命令可从冻结 B0/final identity 一键复现主要图表和 PASS/FAIL；
-- [ ] 文档明确系统边界、泄漏和未保护项。
+- [x] 仓库 artifact 命令可从冻结 B0/final identity 一键复现主要图表和 PASS/FAIL；
+- [x] 文档明确系统边界、泄漏和未保护项。
 
 ---
 

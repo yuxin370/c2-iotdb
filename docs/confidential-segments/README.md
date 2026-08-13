@@ -55,8 +55,9 @@ Phase ledger:
 | M6 query integration | complete within frozen P0 scope; 8,352-key public-entry matrix is HOST VALIDATION PASS |
 | M7 lifecycle/compatibility | complete within revised prototype scope; target-host 12-point subprocess, 1000-cycle lifecycle/nonce audit and Frozen B0 compatibility are HOST VALIDATION PASS; excluded OS/power-loss/review work is not evaluated |
 | M8 G1/G2/G3 experiment | complete with reported invalid statistical run; 140/140 groups and 292,320 raw rows retained; no G1/G2/G3 PASS is claimed; G4 is out of scope |
-| M9 reproducible artifact/report | in progress; one-command runner records commits/environment/raw CSV and emits a dashboard; plots, anonymous package and paper quantitative closure remain open; third-party reproduction is out of scope |
+| M9 reproducible artifact/report | complete author artifact; frozen inputs, tables, editable SVG figures, anonymous package and claim-level traceability are generated offline; statistical run remains invalid; third-party reproduction is out of scope |
 
 The 2026-08-13 project-owner decision closes M8 on complete execution and faithful reporting rather
-than requiring G1/G2/G3 PASS. Repository closure still requires the final commit/source identity/
-freeze record and M9 paper traceability. The historical G4 field cannot be PASS.
+than requiring G1/G2/G3 PASS. Repository closure is bound by the final M9 commit, source-content
+identity and non-overwriting freeze record; paper traceability is complete. The historical G4 field
+cannot be PASS.

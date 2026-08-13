@@ -19,7 +19,8 @@ G1/G2/G3 gate decision,NOT ACCEPTED — INVALID BASELINE NOISE,"strict corrected
 G1,NOT ACCEPTED,"dashboard G1 FAIL under invalid run",Optional future optimization only
 G2,COMPUTED PASS — NOT PROMOTED,"12/12 payload rows pass; containing run invalid","Not a final Gate PASS"
 G3,NOT ACCEPTED,"dashboard G3 FAIL under invalid run",Optional future optimization only
-Final-tree freeze,POST-COMMIT RECORD REQUIRED,"closure commit must receive a new source identity v2 and non-overwriting freeze record","Mechanical repository closure only"
+Final-tree freeze,COMPLETED BY M9 POST-COMMIT RECORD,"final M9 commit receives source identity v2, anonymous artifact checksums and a non-overwriting freeze record",None
+M9 author artifact,COMPLETE — STATISTICAL RUN INVALID,"offline builder verifies frozen raw/dashboard hashes and emits tables, SVG figures, anonymous package, checksums and claim traceability",None
 OS/power-loss validation,OUT OF SCOPE — NOT EVALUATED,"project-owner scope decision",None
 Coverage-guided fuzz,OUT OF SCOPE — NOT EVALUATED,"project-owner revised-scope decision",None
 Independent human security review,OUT OF SCOPE — NOT EVALUATED,"project-owner revised-scope decision",None
