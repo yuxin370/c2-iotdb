@@ -19,6 +19,7 @@
 
 package org.apache.tsfile.read.reader.page;
 
+import org.apache.tsfile.block.column.Column;
 import org.apache.tsfile.encoding.decoder.Decoder;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.file.header.PageHeader;
@@ -28,9 +29,12 @@ import org.apache.tsfile.read.common.BatchDataFactory;
 import org.apache.tsfile.read.common.block.TsBlock;
 import org.apache.tsfile.read.common.block.TsBlockBuilder;
 import org.apache.tsfile.read.common.block.TsBlockUtil;
+import org.apache.tsfile.read.filter.basic.EncodedColumnFilterUtils;
 import org.apache.tsfile.read.filter.basic.Filter;
 import org.apache.tsfile.read.reader.IPageReader;
 import org.apache.tsfile.read.reader.series.PaginationController;
+import org.apache.tsfile.read.telemetry.ColumnEncodingClassifier;
+import org.apache.tsfile.read.telemetry.QueryExecutionTelemetry;
 import org.apache.tsfile.utils.TsPrimitiveType;
 
 import java.io.IOException;
@@ -40,6 +44,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.LongConsumer;
 
 import static java.util.Objects.requireNonNull;
@@ -57,6 +62,17 @@ public abstract class AbstractAlignedPageReader implements IPageReader {
 
   protected boolean isModified;
   protected TsBlockBuilder builder;
+  private QueryExecutionTelemetry queryTelemetry = QueryExecutionTelemetry.NONE;
+
+  @Override
+  public void setQueryExecutionTelemetry(QueryExecutionTelemetry queryTelemetry) {
+    this.queryTelemetry = requireNonNull(queryTelemetry, "queryTelemetry");
+    for (ValuePageReader valuePageReader : valuePageReaderList) {
+      if (valuePageReader != null) {
+        valuePageReader.setQueryExecutionTelemetry(queryTelemetry);
+      }
+    }
+  }
 
   protected static final int MASK = 0x80;
 
@@ -212,9 +228,31 @@ public abstract class AbstractAlignedPageReader implements IPageReader {
       // OFFSET & LIMIT has been consumed in buildTimeColumn
       return unFilteredBlock;
     }
+    recordEncodedFilterMode(unFilteredBlock);
     builder.reset();
     return TsBlockUtil.applyFilterAndLimitOffsetToTsBlock(
         unFilteredBlock, builder, pushDownFilter, paginationController);
+  }
+
+  private void recordEncodedFilterMode(TsBlock block) {
+    if (queryTelemetry == QueryExecutionTelemetry.NONE || pushDownFilter == null) {
+      return;
+    }
+    boolean direct = EncodedColumnFilterUtils.supportsEncodedValueFilter(pushDownFilter, block);
+    Set<String> encodings = new java.util.LinkedHashSet<>();
+    for (Column column : block.getValueColumns()) {
+      encodings.addAll(ColumnEncodingClassifier.encodedTypes(column));
+    }
+    for (String encoding : encodings) {
+      queryTelemetry.recordOperatorMode(
+          "scan-filter",
+          "Filter",
+          encoding,
+          direct ? "DIRECT" : "SCALAR_FALLBACK",
+          direct ? "" : "unsupported_aligned_filter",
+          0,
+          0);
+    }
   }
 
   /**

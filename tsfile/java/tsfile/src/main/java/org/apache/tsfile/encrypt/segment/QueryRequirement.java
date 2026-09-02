@@ -30,6 +30,8 @@ public final class QueryRequirement {
   private final List<TimeRange> timeRanges;
   private final List<SegmentKind> requiredDependencyKinds;
   private final boolean dataRequired;
+  private final int featureFlagsMask;
+  private final int featureFlagsValue;
 
   private QueryRequirement(Builder builder) {
     logicalRanges = Collections.unmodifiableList(new ArrayList<>(builder.logicalRanges));
@@ -37,6 +39,8 @@ public final class QueryRequirement {
     requiredDependencyKinds =
         Collections.unmodifiableList(new ArrayList<>(builder.requiredDependencyKinds));
     dataRequired = builder.dataRequired;
+    featureFlagsMask = builder.featureFlagsMask;
+    featureFlagsValue = builder.featureFlagsValue;
   }
 
   public static Builder builder() {
@@ -57,6 +61,10 @@ public final class QueryRequirement {
 
   public boolean isDataRequired() {
     return dataRequired;
+  }
+
+  public boolean matchesFeatureFlags(int featureFlags) {
+    return (featureFlags & featureFlagsMask) == featureFlagsValue;
   }
 
   /** Half-open logical-position range. */
@@ -116,6 +124,8 @@ public final class QueryRequirement {
     private final List<TimeRange> timeRanges = new ArrayList<>();
     private final List<SegmentKind> requiredDependencyKinds = new ArrayList<>();
     private boolean dataRequired = true;
+    private int featureFlagsMask;
+    private int featureFlagsValue;
 
     private Builder() {}
 
@@ -139,6 +149,15 @@ public final class QueryRequirement {
 
     public Builder metadataOnly() {
       dataRequired = false;
+      return this;
+    }
+
+    public Builder requireFeatureFlags(int mask, int value) {
+      if ((value & ~mask) != 0) {
+        malformed();
+      }
+      featureFlagsMask = mask;
+      featureFlagsValue = value;
       return this;
     }
 

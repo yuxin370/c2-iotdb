@@ -203,38 +203,48 @@ public abstract class AbstractAggTableScanOperator extends AbstractDataSourceOpe
         return Optional.of(true);
       }
 
-      if (readAndCalcFromPage()) {
+      if (seriesScanUtil.hasCachedPageData() && readAndCalcFromPage()) {
         updateResultTsBlock();
         checkIfAllAggregatorHasFinalResult();
         return Optional.of(true);
       }
 
-      // only when all the page data has been consumed, we need to read the chunk data
-      if (!seriesScanUtil.hasNextPage() && readAndCalcFromChunk()) {
+      // Resume cached pages before advancing to another chunk. Do not use hasNextPage() as a state
+      // probe here because it unpacks the current chunk and makes chunk statistics unavailable.
+      if (seriesScanUtil.hasCachedPageData()) {
+        return Optional.of(false);
+      }
+
+      if (readAndCalcFromChunk()) {
         updateResultTsBlock();
         checkIfAllAggregatorHasFinalResult();
         return Optional.of(true);
+      }
+
+      if (seriesScanUtil.hasCachedPageData()) {
+        return Optional.of(false);
       }
 
       // only when all the page and chunk data has been consumed, we need to read the file data
-      if (!seriesScanUtil.hasNextPage()) {
-        Optional<Boolean> b = seriesScanUtil.hasNextChunk();
-        if (!b.isPresent()) {
-          return b;
-        }
-        if (!b.get() && readAndCalcFromFile()) {
-          updateResultTsBlock();
-          checkIfAllAggregatorHasFinalResult();
-          return Optional.of(true);
-        }
+      Optional<Boolean> b = seriesScanUtil.hasNextChunk();
+      if (!b.isPresent()) {
+        return b;
+      }
+      if (b.get()) {
+        return Optional.of(false);
+      }
+      if (readAndCalcFromFile()) {
+        updateResultTsBlock();
+        checkIfAllAggregatorHasFinalResult();
+        return Optional.of(true);
       }
 
       // If the TimeRange is (Long.MIN_VALUE, Long.MAX_VALUE), for Aggregators like countAggregator,
       // we have to consume all the data before we finish the aggregation calculation.
-      if (seriesScanUtil.hasNextPage()) {
+      if (seriesScanUtil.hasCachedPageData()) {
         return Optional.of(false);
       }
-      Optional<Boolean> b = seriesScanUtil.hasNextChunk();
+      b = seriesScanUtil.hasNextChunk();
       if (!b.isPresent()) {
         return b;
       }

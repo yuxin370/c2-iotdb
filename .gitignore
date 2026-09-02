@@ -6,4 +6,5 @@ __pycache__/
 *.py[cod]
 /benchmarks/confidential-segments/artifacts/
 /benchmarks/confidential-segments/raw/
+/results/
 /lifecycle-host/

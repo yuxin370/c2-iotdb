@@ -19,11 +19,12 @@
 
 package org.apache.tsfile.encrypt.segment;
 
-import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /** Immutable, fully validated page-level directory for authenticated segments. */
 public final class SegmentDirectory {
@@ -84,7 +85,7 @@ public final class SegmentDirectory {
     }
 
     long expectedOffset = 0;
-    long previousDataEnd = logicalStart;
+    Map<Integer, Long> previousDataEnds = new HashMap<>();
     for (int i = 0; i < entries.size(); i++) {
       Entry entry = entries.get(i);
       SegmentDescriptor descriptor = entry.descriptor;
@@ -102,8 +103,12 @@ public final class SegmentDirectory {
       if (dependencyIndex >= 0) {
         DirectoryDependency dependency = dependencies.get(dependencyIndex);
         int producerCount = 0;
+        int consumerRole = descriptor.getFeatureFlags() & SegmentDescriptor.STREAM_ROLE_MASK;
         for (int producer = 0; producer < i; producer++) {
-          if (entries.get(producer).descriptor.getSegmentKind() == dependency.getKind()) {
+          SegmentDescriptor producerDescriptor = entries.get(producer).descriptor;
+          if (producerDescriptor.getSegmentKind() == dependency.getKind()
+              && (producerDescriptor.getFeatureFlags() & SegmentDescriptor.STREAM_ROLE_MASK)
+                  == consumerRole) {
             producerCount++;
           }
         }
@@ -113,11 +118,13 @@ public final class SegmentDirectory {
       }
 
       if (isDataSegment(descriptor.getSegmentKind())) {
+        int streamRole = descriptor.getFeatureFlags() & SegmentDescriptor.STREAM_ROLE_MASK;
+        long previousDataEnd = previousDataEnds.getOrDefault(streamRole, logicalStart);
         long segmentEnd = checkedAdd(descriptor.getLogicalStart(), descriptor.getLogicalCount());
         if (descriptor.getLogicalStart() < previousDataEnd || segmentEnd > pageLogicalEnd) {
           malformed();
         }
-        previousDataEnd = segmentEnd;
+        previousDataEnds.put(streamRole, segmentEnd);
       }
       boolean segmentHasTime =
           (descriptor.getSelectionFlags() & SegmentDescriptor.TIME_RANGE_PRESENT) != 0;
@@ -156,10 +163,7 @@ public final class SegmentDirectory {
   }
 
   private static boolean isDataSegment(SegmentKind kind) {
-    return kind == SegmentKind.WHOLE_PAGE
-        || kind == SegmentKind.RLE_RUNS
-        || kind == SegmentKind.DICT_IDS
-        || kind == SegmentKind.TS2DIFF_PACKS;
+    return kind.isData();
   }
 
   private static boolean allZero(byte[] value) {
@@ -228,11 +232,17 @@ public final class SegmentDirectory {
 
   /** Descriptor plus commitment to its exact stored ciphertext and GCM tag. */
   public static final class Entry {
+    public static final int COMPACT_CIPHERTEXT_COMMITMENT_SIZE = 16;
+    static final int LEGACY_CIPHERTEXT_COMMITMENT_SIZE = 32;
+
     private final SegmentDescriptor descriptor;
     private final byte[] ciphertextDigest;
 
     public Entry(SegmentDescriptor descriptor, byte[] ciphertextDigest) {
-      if (descriptor == null || ciphertextDigest == null || ciphertextDigest.length != 32) {
+      if (descriptor == null
+          || ciphertextDigest == null
+          || (ciphertextDigest.length != COMPACT_CIPHERTEXT_COMMITMENT_SIZE
+              && ciphertextDigest.length != LEGACY_CIPHERTEXT_COMMITMENT_SIZE)) {
         malformed();
       }
       this.descriptor = descriptor;
@@ -248,7 +258,7 @@ public final class SegmentDirectory {
     }
 
     boolean digestMatches(byte[] actual) {
-      return MessageDigest.isEqual(ciphertextDigest, actual);
+      return SegmentHashes.matches(ciphertextDigest, actual);
     }
   }
 

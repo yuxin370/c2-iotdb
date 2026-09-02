@@ -24,6 +24,7 @@ import javax.crypto.Cipher;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 
+import java.io.ByteArrayOutputStream;
 import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -39,11 +40,13 @@ public final class FileManifestCodec {
 
   public static final int MAX_MANIFEST_SIZE = 64 * 1024 * 1024;
   public static final int CONTAINER_PREAMBLE_SIZE = 28;
-  private static final int PLAINTEXT_FIXED_SIZE = 268;
+  private static final int LEGACY_PLAINTEXT_FIXED_SIZE = 268;
+  private static final int COMPACT_PLAINTEXT_MINIMUM_SIZE = 179;
   private static final byte[] CONTAINER_MAGIC = "AMF1".getBytes(StandardCharsets.US_ASCII);
   private static final byte[] PLAINTEXT_MAGIC = "MPL1".getBytes(StandardCharsets.US_ASCII);
   private static final byte[] AAD_DOMAIN = "CCDB-MANIFEST-1\0".getBytes(StandardCharsets.US_ASCII);
-  private static final int VERSION = 1;
+  private static final int LEGACY_VERSION = 1;
+  private static final int VERSION = 2;
   private static final int TAG_SIZE = SegmentDescriptor.GCM_TAG_SIZE;
   private static final int TAG_BITS = TAG_SIZE * Byte.SIZE;
   private static final String TRANSFORMATION = "AES/GCM/NoPadding";
@@ -115,7 +118,8 @@ public final class FileManifestCodec {
       if (!MessageDigest.isEqual(readBytes(fields, 4), CONTAINER_MAGIC)) {
         malformed();
       }
-      if (Short.toUnsignedInt(fields.getShort()) != VERSION) {
+      int version = Short.toUnsignedInt(fields.getShort());
+      if (version != LEGACY_VERSION && version != VERSION) {
         throw new SecureFormatException(SecureFormatError.UNSUPPORTED_SECURE_VERSION);
       }
       if (fields.getShort() != 0) {
@@ -127,7 +131,7 @@ public final class FileManifestCodec {
       int ciphertextLength = fields.getInt();
       if (keyEpoch <= 0
           || nonceCounter <= 0
-          || plaintextLength < PLAINTEXT_FIXED_SIZE
+          || plaintextLength < minimumPlaintextSize(version)
           || ciphertextLength != plaintextLength
           || Math.addExact(CONTAINER_PREAMBLE_SIZE, Math.addExact(ciphertextLength, TAG_SIZE))
               != source.remaining()) {
@@ -205,51 +209,242 @@ public final class FileManifestCodec {
   }
 
   static byte[] serializePlaintext(FileManifestV1 manifest) {
-    int size =
-        Math.addExact(
-            PLAINTEXT_FIXED_SIZE,
-            Math.multiplyExact(manifest.getPages().size(), FileManifestV1.PAGE_RECORD_SIZE));
-    if (size + CONTAINER_PREAMBLE_SIZE + TAG_SIZE > MAX_MANIFEST_SIZE) {
-      malformed();
-    }
-    ByteBuffer output = ByteBuffer.allocate(size).order(ByteOrder.BIG_ENDIAN);
-    output
-        .put(PLAINTEXT_MAGIC)
-        .putShort((short) VERSION)
-        .putShort((short) 0)
-        .put(manifest.getFileId())
-        .putLong(manifest.getFileEpoch())
-        .putLong(manifest.getExternalGeneration())
-        .putInt(manifest.getGeneration())
-        .putInt(FileManifestV1.COMPLETION_MARKER)
-        .put(manifest.getCryptoHeaderDigest())
-        .put(manifest.getLatestEpochRecordDigest())
-        .put(manifest.getPreviousManifestRoot())
-        .putLong(manifest.getStandardMetadataOffset())
-        .putLong(manifest.getStandardMetadataLength())
-        .put(manifest.getStandardMetadataDigest())
-        .putLong(manifest.getTotalPageCount())
-        .putLong(manifest.getTotalDirectoryCount())
-        .putLong(manifest.getTotalSegmentCount())
-        .putLong(manifest.getTotalLogicalEnd())
-        .put(manifest.getLeakageMode().getId())
-        .put(new byte[3])
-        .putInt(manifest.getApprovedFlags())
-        .putInt(manifest.getPages().size());
+    ByteArrayOutputStream output = new ByteArrayOutputStream();
+    output.writeBytes(PLAINTEXT_MAGIC);
+    writeShort(output, VERSION);
+    writeShort(output, 0);
+    output.writeBytes(manifest.getFileId());
+    writeLong(output, manifest.getFileEpoch());
+    writeLong(output, manifest.getExternalGeneration());
+    CanonicalVarInt.writeUnsigned(output, manifest.getGeneration());
+    writeInt(output, FileManifestV1.COMPLETION_MARKER);
+    output.writeBytes(manifest.getCryptoHeaderDigest());
+    output.writeBytes(manifest.getLatestEpochRecordDigest());
+    output.writeBytes(manifest.getPreviousManifestRoot());
+    CanonicalVarInt.writeUnsigned(output, manifest.getStandardMetadataOffset());
+    CanonicalVarInt.writeUnsigned(output, manifest.getStandardMetadataLength());
+    output.writeBytes(manifest.getStandardMetadataDigest());
+    CanonicalVarInt.writeUnsigned(output, manifest.getTotalLogicalEnd());
+    output.write(manifest.getLeakageMode().getId());
+    CanonicalVarInt.writeUnsigned(output, Integer.toUnsignedLong(manifest.getApprovedFlags()));
+    CanonicalVarInt.writeUnsigned(output, manifest.getPages().size());
+
+    int previousChunkGroup = 0;
+    int previousChunk = 0;
+    int previousPage = 0;
+    int previousColumn = 0;
+    byte[] previousMeasurement = null;
+    long previousBodyEnd = 0;
+    long previousLogicalStart = 0;
+    long previousTimeMin = 0;
+    long previousTimeMax = 0;
     for (FileManifestV1.PageRecord page : manifest.getPages()) {
-      output.put(page.serialize());
+      PageIdentity identity = page.getPageIdentity();
+      CanonicalVarInt.writeUnsigned(output, identity.getManifestGeneration());
+      CanonicalVarInt.writeSigned(
+          output, subtractExact(identity.getChunkGroupOrdinal(), previousChunkGroup));
+      CanonicalVarInt.writeSigned(output, subtractExact(identity.getChunkOrdinal(), previousChunk));
+      CanonicalVarInt.writeSigned(output, subtractExact(identity.getPageOrdinal(), previousPage));
+      CanonicalVarInt.writeSigned(
+          output, subtractExact(identity.getColumnOrdinal(), previousColumn));
+      boolean reuseMeasurement =
+          previousMeasurement != null
+              && MessageDigest.isEqual(previousMeasurement, identity.getMeasurementCommitment());
+      output.write(reuseMeasurement ? 1 : 0);
+      if (!reuseMeasurement) {
+        output.writeBytes(identity.getMeasurementCommitment());
+      }
+
+      CanonicalVarInt.writeUnsigned(output, subtractExact(page.getBodyOffset(), previousBodyEnd));
+      CanonicalVarInt.writeUnsigned(output, page.getBodyLength());
+      output.writeBytes(
+          Arrays.copyOf(page.getPageHeaderDigest(), FileManifestV1.COMPACT_DIGEST_SIZE));
+      output.writeBytes(
+          Arrays.copyOf(
+              page.getAuthenticatedDirectoryDigest(), FileManifestV1.COMPACT_DIGEST_SIZE));
+      CanonicalVarInt.writeSigned(
+          output, subtractExact(page.getLogicalStart(), previousLogicalStart));
+      CanonicalVarInt.writeUnsigned(output, Integer.toUnsignedLong(page.getLogicalCount()));
+      CanonicalVarInt.writeUnsigned(output, Integer.toUnsignedLong(page.getSelectionFlags()));
+      boolean hasTime = (page.getSelectionFlags() & SegmentDescriptor.TIME_RANGE_PRESENT) != 0;
+      if (hasTime) {
+        CanonicalVarInt.writeSigned(output, subtractExact(page.getTimeMin(), previousTimeMin));
+        CanonicalVarInt.writeSigned(output, subtractExact(page.getTimeMax(), previousTimeMax));
+      }
+      CanonicalVarInt.writeUnsigned(output, page.getSegmentCount());
+
+      previousChunkGroup = identity.getChunkGroupOrdinal();
+      previousChunk = identity.getChunkOrdinal();
+      previousPage = identity.getPageOrdinal();
+      previousColumn = identity.getColumnOrdinal();
+      previousMeasurement = identity.getMeasurementCommitment();
+      previousBodyEnd = Math.addExact(page.getBodyOffset(), page.getBodyLength());
+      previousLogicalStart = page.getLogicalStart();
+      if (hasTime) {
+        previousTimeMin = page.getTimeMin();
+        previousTimeMax = page.getTimeMax();
+      }
+      if (output.size() + CONTAINER_PREAMBLE_SIZE + TAG_SIZE > MAX_MANIFEST_SIZE) {
+        malformed();
+      }
     }
-    output.put(manifest.getDirectoryRoot());
-    return output.array();
+    return output.toByteArray();
   }
 
   static FileManifestV1 deserializePlaintext(ByteBuffer source) {
+    if (source == null || source.remaining() < 6) {
+      malformed();
+    }
+    ByteBuffer versionInput = source.duplicate().order(ByteOrder.BIG_ENDIAN);
+    if (!MessageDigest.isEqual(readBytes(versionInput, 4), PLAINTEXT_MAGIC)) {
+      malformed();
+    }
+    int version = Short.toUnsignedInt(versionInput.getShort());
+    if (version == LEGACY_VERSION) {
+      return deserializeLegacyPlaintext(source);
+    }
+    if (version != VERSION) {
+      throw new SecureFormatException(SecureFormatError.UNSUPPORTED_SECURE_VERSION);
+    }
+    return deserializeCompactPlaintext(source);
+  }
+
+  private static FileManifestV1 deserializeCompactPlaintext(ByteBuffer source) {
     ByteBuffer input = source.slice().order(ByteOrder.BIG_ENDIAN);
     try {
       if (!MessageDigest.isEqual(readBytes(input, 4), PLAINTEXT_MAGIC)) {
         malformed();
       }
       if (Short.toUnsignedInt(input.getShort()) != VERSION) {
+        throw new SecureFormatException(SecureFormatError.UNSUPPORTED_SECURE_VERSION);
+      }
+      if (input.getShort() != 0) {
+        malformed();
+      }
+      byte[] fileId = readBytes(input, 16);
+      long fileEpoch = input.getLong();
+      long externalGeneration = input.getLong();
+      int generation = checkedPositiveInt(CanonicalVarInt.readUnsigned(input));
+      if (input.getInt() != FileManifestV1.COMPLETION_MARKER) {
+        throw new SecureFormatException(SecureFormatError.MANIFEST_INCOMPLETE);
+      }
+      byte[] headerDigest = readBytes(input, 32);
+      byte[] epochDigest = readBytes(input, 32);
+      byte[] previousRoot = readBytes(input, 32);
+      long metadataOffset = checkedNonNegative(CanonicalVarInt.readUnsigned(input));
+      long metadataLength = checkedNonNegative(CanonicalVarInt.readUnsigned(input));
+      byte[] metadataDigest = readBytes(input, 32);
+      long logicalEnd = checkedNonNegative(CanonicalVarInt.readUnsigned(input));
+      LeakageMode mode = LeakageMode.fromId(input.get());
+      int approvedFlags = checkedUnsignedInt(CanonicalVarInt.readUnsigned(input));
+      int pageCount = checkedInt(CanonicalVarInt.readUnsigned(input));
+      if (pageCount > FileManifestV1.MAX_PAGE_RECORDS) {
+        malformed();
+      }
+      List<FileManifestV1.PageRecord> pages = new ArrayList<>(pageCount);
+      int previousChunkGroup = 0;
+      int previousChunk = 0;
+      int previousPage = 0;
+      int previousColumn = 0;
+      byte[] previousMeasurement = null;
+      long previousBodyEnd = 0;
+      long previousLogicalStart = 0;
+      long previousTimeMin = 0;
+      long previousTimeMax = 0;
+      for (int i = 0; i < pageCount; i++) {
+        int manifestGeneration = checkedPositiveInt(CanonicalVarInt.readUnsigned(input));
+        int chunkGroup =
+            checkedNonNegativeInt(addExact(previousChunkGroup, CanonicalVarInt.readSigned(input)));
+        int chunk =
+            checkedNonNegativeInt(addExact(previousChunk, CanonicalVarInt.readSigned(input)));
+        int page = checkedNonNegativeInt(addExact(previousPage, CanonicalVarInt.readSigned(input)));
+        int column =
+            checkedNonNegativeInt(addExact(previousColumn, CanonicalVarInt.readSigned(input)));
+        boolean reuseMeasurement = readPresence(input);
+        if (reuseMeasurement && previousMeasurement == null) {
+          malformed();
+        }
+        byte[] measurement =
+            reuseMeasurement ? Arrays.copyOf(previousMeasurement, 32) : readBytes(input, 32);
+
+        long bodyOffset =
+            addExact(previousBodyEnd, checkedNonNegative(CanonicalVarInt.readUnsigned(input)));
+        long bodyLength = checkedPositiveLong(CanonicalVarInt.readUnsigned(input));
+        byte[] pageHeaderDigest = readBytes(input, FileManifestV1.COMPACT_DIGEST_SIZE);
+        byte[] directoryDigest = readBytes(input, FileManifestV1.COMPACT_DIGEST_SIZE);
+        long pageLogicalStart =
+            checkedNonNegative(addExact(previousLogicalStart, CanonicalVarInt.readSigned(input)));
+        int logicalCount = checkedInt(CanonicalVarInt.readUnsigned(input));
+        int selectionFlags = checkedUnsignedInt(CanonicalVarInt.readUnsigned(input));
+        boolean hasTime = (selectionFlags & SegmentDescriptor.TIME_RANGE_PRESENT) != 0;
+        long timeMin = hasTime ? addExact(previousTimeMin, CanonicalVarInt.readSigned(input)) : 0;
+        long timeMax = hasTime ? addExact(previousTimeMax, CanonicalVarInt.readSigned(input)) : 0;
+        int segmentCount = checkedPositiveInt(CanonicalVarInt.readUnsigned(input));
+        PageIdentity identity =
+            new PageIdentity(
+                fileId,
+                fileEpoch,
+                manifestGeneration,
+                chunkGroup,
+                chunk,
+                page,
+                column,
+                measurement);
+        pages.add(
+            new FileManifestV1.PageRecord(
+                identity,
+                bodyOffset,
+                bodyLength,
+                pageHeaderDigest,
+                directoryDigest,
+                pageLogicalStart,
+                logicalCount,
+                selectionFlags,
+                timeMin,
+                timeMax,
+                segmentCount));
+
+        previousChunkGroup = chunkGroup;
+        previousChunk = chunk;
+        previousPage = page;
+        previousColumn = column;
+        previousMeasurement = measurement;
+        previousBodyEnd = addExact(bodyOffset, bodyLength);
+        previousLogicalStart = pageLogicalStart;
+        if (hasTime) {
+          previousTimeMin = timeMin;
+          previousTimeMax = timeMax;
+        }
+      }
+      if (input.hasRemaining()) {
+        malformed();
+      }
+      FileManifestV1.Builder builder =
+          FileManifestV1.builder(fileId, fileEpoch, externalGeneration, generation, mode)
+              .cryptoHeaderDigest(headerDigest)
+              .latestEpochRecordDigest(epochDigest)
+              .previousManifestRoot(previousRoot)
+              .standardMetadata(metadataOffset, metadataLength, metadataDigest)
+              .totalLogicalEnd(logicalEnd)
+              .approvedFlags(approvedFlags);
+      for (FileManifestV1.PageRecord page : pages) {
+        builder.addPage(page);
+      }
+      FileManifestV1 manifest = builder.build();
+      source.position(source.position() + source.remaining());
+      return manifest;
+    } catch (BufferUnderflowException | ArithmeticException e) {
+      throw new SecureFormatException(SecureFormatError.MALFORMED_SECURE_FORMAT, e);
+    }
+  }
+
+  private static FileManifestV1 deserializeLegacyPlaintext(ByteBuffer source) {
+    ByteBuffer input = source.slice().order(ByteOrder.BIG_ENDIAN);
+    try {
+      if (!MessageDigest.isEqual(readBytes(input, 4), PLAINTEXT_MAGIC)) {
+        malformed();
+      }
+      if (Short.toUnsignedInt(input.getShort()) != LEGACY_VERSION) {
         throw new SecureFormatException(SecureFormatError.UNSUPPORTED_SECURE_VERSION);
       }
       if (input.getShort() != 0) {
@@ -281,7 +476,7 @@ public final class FileManifestCodec {
       if (pageCount < 0
           || pageCount > FileManifestV1.MAX_PAGE_RECORDS
           || Math.addExact(
-                  PLAINTEXT_FIXED_SIZE,
+                  LEGACY_PLAINTEXT_FIXED_SIZE,
                   Math.multiplyExact(pageCount, FileManifestV1.PAGE_RECORD_SIZE))
               != source.remaining()) {
         malformed();
@@ -309,7 +504,8 @@ public final class FileManifestCodec {
       if (totalPages != manifest.getTotalPageCount()
           || totalDirectories != manifest.getTotalDirectoryCount()
           || totalSegments != manifest.getTotalSegmentCount()
-          || !MessageDigest.isEqual(claimedDirectoryRoot, manifest.getDirectoryRoot())) {
+          || !MessageDigest.isEqual(
+              claimedDirectoryRoot, FileManifestV1.computeLegacyDirectoryRoot(pages))) {
         malformed();
       }
       source.position(source.position() + source.remaining());
@@ -357,7 +553,7 @@ public final class FileManifestCodec {
   }
 
   private static byte[] containerPreamble(int keyEpoch, long nonceCounter, int plaintextLength) {
-    if (keyEpoch <= 0 || nonceCounter <= 0 || plaintextLength < PLAINTEXT_FIXED_SIZE) {
+    if (keyEpoch <= 0 || nonceCounter <= 0 || plaintextLength < COMPACT_PLAINTEXT_MINIMUM_SIZE) {
       malformed();
     }
     return ByteBuffer.allocate(CONTAINER_PREAMBLE_SIZE)
@@ -370,6 +566,86 @@ public final class FileManifestCodec {
         .putInt(plaintextLength)
         .putInt(plaintextLength)
         .array();
+  }
+
+  private static int minimumPlaintextSize(int version) {
+    return version == LEGACY_VERSION ? LEGACY_PLAINTEXT_FIXED_SIZE : COMPACT_PLAINTEXT_MINIMUM_SIZE;
+  }
+
+  private static boolean readPresence(ByteBuffer input) {
+    byte value = input.get();
+    if (value != 0 && value != 1) {
+      malformed();
+    }
+    return value == 1;
+  }
+
+  private static void writeShort(ByteArrayOutputStream output, int value) {
+    output.write(value >>> 8);
+    output.write(value);
+  }
+
+  private static void writeInt(ByteArrayOutputStream output, int value) {
+    output.write(value >>> 24);
+    output.write(value >>> 16);
+    output.write(value >>> 8);
+    output.write(value);
+  }
+
+  private static void writeLong(ByteArrayOutputStream output, long value) {
+    output.write((int) (value >>> 56));
+    output.write((int) (value >>> 48));
+    output.write((int) (value >>> 40));
+    output.write((int) (value >>> 32));
+    output.write((int) (value >>> 24));
+    output.write((int) (value >>> 16));
+    output.write((int) (value >>> 8));
+    output.write((int) value);
+  }
+
+  private static long subtractExact(long value, long base) {
+    return Math.subtractExact(value, base);
+  }
+
+  private static long addExact(long value, long delta) {
+    return Math.addExact(value, delta);
+  }
+
+  private static int checkedInt(long value) {
+    return CanonicalVarInt.checkedInt(value);
+  }
+
+  private static int checkedPositiveInt(long value) {
+    int checked = checkedInt(value);
+    if (checked == 0) {
+      malformed();
+    }
+    return checked;
+  }
+
+  private static int checkedNonNegativeInt(long value) {
+    return checkedInt(value);
+  }
+
+  private static int checkedUnsignedInt(long value) {
+    if (value < 0 || value > 0xFFFF_FFFFL) {
+      malformed();
+    }
+    return (int) value;
+  }
+
+  private static long checkedNonNegative(long value) {
+    if (value < 0) {
+      malformed();
+    }
+    return value;
+  }
+
+  private static long checkedPositiveLong(long value) {
+    if (value <= 0) {
+      malformed();
+    }
+    return value;
   }
 
   private static boolean allZero(byte[] value) {

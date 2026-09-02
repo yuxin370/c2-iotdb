@@ -24,6 +24,7 @@ import org.apache.iotdb.db.exception.ChunkTypeInconsistentException;
 import org.apache.iotdb.db.queryengine.execution.fragment.QueryContext;
 import org.apache.iotdb.db.queryengine.metric.SeriesScanCostMetricSet;
 import org.apache.iotdb.db.storageengine.buffer.ChunkCache;
+import org.apache.iotdb.db.storageengine.dataregion.read.control.FileReaderManager;
 import org.apache.iotdb.db.storageengine.dataregion.tsfile.TsFileID;
 import org.apache.iotdb.db.storageengine.dataregion.tsfile.TsFileResource;
 
@@ -31,6 +32,7 @@ import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.file.MetaMarker;
 import org.apache.tsfile.file.metadata.ChunkMetadata;
 import org.apache.tsfile.file.metadata.IChunkMetadata;
+import org.apache.tsfile.read.TsFileSequenceReader;
 import org.apache.tsfile.read.common.Chunk;
 import org.apache.tsfile.read.controller.IChunkLoader;
 import org.apache.tsfile.read.filter.basic.Filter;
@@ -77,6 +79,22 @@ public class DiskChunkLoader implements IChunkLoader {
       throws IOException {
     long t1 = System.nanoTime();
     try {
+      TsFileSequenceReader sequenceReader =
+          FileReaderManager.getInstance()
+              .get(
+                  resource.getTsFilePath(),
+                  resource.getTsFileID(),
+                  resource.isClosed(),
+                  context.getQueryStatistics().getLoadChunkActualIOSize()::addAndGet,
+                  context.isExternalTsFileScan());
+      IChunkReader authenticatedSegmentReader =
+          sequenceReader.createAuthenticatedSegmentChunkReader(
+              (ChunkMetadata) chunkMetaData,
+              globalTimeFilter,
+              context.getQueryExecutionTelemetry());
+      if (authenticatedSegmentReader != null) {
+        return authenticatedSegmentReader;
+      }
       Chunk chunk =
           ChunkCache.getInstance()
               .get(
@@ -106,8 +124,10 @@ public class DiskChunkLoader implements IChunkLoader {
       IChunkReader chunkReader =
           new ChunkReader(
               chunk,
+              Long.MIN_VALUE,
               globalTimeFilter,
-              this.context.getQueryStatistics()::addFilteredRowsOfPageLevel);
+              this.context.getQueryStatistics()::addFilteredRowsOfPageLevel,
+              this.context.getQueryExecutionTelemetry());
       SeriesScanCostMetricSet.getInstance()
           .recordSeriesScanCost(INIT_CHUNK_READER_NONALIGNED_DISK, System.nanoTime() - t2);
 

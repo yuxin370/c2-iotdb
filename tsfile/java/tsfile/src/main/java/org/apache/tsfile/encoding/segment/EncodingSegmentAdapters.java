@@ -33,6 +33,10 @@ public final class EncodingSegmentAdapters {
       return null;
     }
     switch (encoding) {
+      case PLAIN:
+        return PlainSegmentAdapter.isSupported(dataType)
+            ? new PlainSegmentAdapter(dataType, aligned, timeColumn)
+            : null;
       case TS_2DIFF:
         return isNumericSegmentType(dataType)
             ? new Ts2DiffSegmentAdapter(dataType, aligned, timeColumn)

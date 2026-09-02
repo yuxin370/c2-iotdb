@@ -1,0 +1,25 @@
+{
+  "contract_version": 1,
+  "purpose": "Correctness and compressed-domain execution coverage for existing M8 Dictionary and TS_2DIFF authenticated segmented TsFiles.",
+  "real_queries": [],
+  "synthetic_queries": [
+    {
+      "id": "DICT_FILTER_COUNT",
+      "encoding": "DICTIONARY",
+      "expected_numeric_result": 250,
+      "sql": "SELECT COUNT(labels) FROM root.confidential.benchmark WHERE time >= 1000 AND time < 2000 AND labels = 'label-0001'"
+    },
+    {
+      "id": "TS2_SUM_RANGE",
+      "encoding": "TS_2DIFF",
+      "expected_numeric_result": 4498500,
+      "sql": "SELECT SUM(delta) FROM root.confidential.benchmark WHERE time >= 1000 AND time < 2000"
+    },
+    {
+      "id": "TS2_EXPR_SUM_RANGE",
+      "encoding": "TS_2DIFF",
+      "expected_numeric_result": 4505500,
+      "sql": "SELECT SUM(delta + 7) FROM root.confidential.benchmark WHERE time >= 1000 AND time < 2000"
+    }
+  ]
+}

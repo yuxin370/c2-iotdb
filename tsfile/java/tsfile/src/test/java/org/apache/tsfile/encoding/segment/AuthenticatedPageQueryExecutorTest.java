@@ -24,7 +24,11 @@ import org.apache.tsfile.common.conf.TSFileConfig;
 import org.apache.tsfile.encoding.encoder.DeltaBinaryEncoder;
 import org.apache.tsfile.encoding.encoder.DictionaryEncoder;
 import org.apache.tsfile.encoding.encoder.IntRleEncoder;
+import org.apache.tsfile.encoding.encoder.LongRleEncoder;
+import org.apache.tsfile.encrypt.segment.AuthenticatedQueryExecutionMode;
 import org.apache.tsfile.encrypt.segment.AuthenticatedSegmentContainer;
+import org.apache.tsfile.encrypt.segment.AuthenticatedSegmentContainerCodec;
+import org.apache.tsfile.encrypt.segment.EncryptedSegment;
 import org.apache.tsfile.encrypt.segment.FileCryptoContext;
 import org.apache.tsfile.encrypt.segment.InMemorySecureTelemetry;
 import org.apache.tsfile.encrypt.segment.LeakageMode;
@@ -33,11 +37,16 @@ import org.apache.tsfile.encrypt.segment.PageIdentity;
 import org.apache.tsfile.encrypt.segment.SecureFormatError;
 import org.apache.tsfile.encrypt.segment.SecureFormatException;
 import org.apache.tsfile.encrypt.segment.SecureTelemetry;
+import org.apache.tsfile.encrypt.segment.SegmentDescriptor;
+import org.apache.tsfile.encrypt.segment.SegmentKind;
+import org.apache.tsfile.encrypt.segment.SegmentSelection;
 import org.apache.tsfile.encrypt.segment.VerifiedCompressedSegment;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
 import org.apache.tsfile.read.common.block.column.DictionaryColumn;
+import org.apache.tsfile.read.telemetry.QueryExecutionTelemetry;
 import org.apache.tsfile.utils.Binary;
+import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
 
 import org.junit.Test;
 
@@ -65,6 +74,170 @@ public class AuthenticatedPageQueryExecutorTest {
   private static final long FILE_EPOCH = 109;
   private static final int KEY_EPOCH = 1;
   private static final int NONCE_DOMAIN = 0x4d360001;
+
+  @Test
+  public void testAllAndSelectiveUseTheSameSegmentedCiphertextLayout() throws Exception {
+    int[] values = new int[512];
+    for (int i = 0; i < values.length; i++) {
+      values[i] = i / 20;
+    }
+    PageIdentity identity = identity(8, 0);
+    RleSegmentAdapter adapter = new RleSegmentAdapter(TSDataType.INT32, false, false);
+    EncodingAnalysis analysis =
+        adapter.analyze(
+            ByteBuffer.wrap(encodeRleInt(values)), identity, SegmentPolicy.oneNaturalUnit());
+    assertTrue(dataSegmentCount(analysis) > 2);
+
+    try (FileCryptoContext context = context(new InMemorySecureTelemetry())) {
+      AuthenticatedEncodingPageCodec codec = new AuthenticatedEncodingPageCodec(context);
+      ByteBuffer sealed =
+          seal(
+              codec,
+              analysis,
+              identity,
+              TSEncoding.RLE,
+              TSDataType.INT32,
+              12_000,
+              LeakageMode.STRICT);
+      int directoryLength = directoryLength(sealed);
+      AuthenticatedSegmentContainer allContainer =
+          sparseContainer(codec, sealed, identity, directoryLength);
+      AuthenticatedSegmentContainer selectiveContainer =
+          sparseContainer(codec, sealed, identity, directoryLength);
+      QueryIntent intent = QueryIntent.builder(0).addLogicalRange(80, 112).build();
+      AuthenticatedPageQueryExecutor executor =
+          new AuthenticatedPageQueryExecutor(context, SecureTelemetry.NONE);
+
+      AuthenticatedPageQueryExecutor.QueryResult all =
+          executor.executeSegmented(
+              allContainer,
+              intent,
+              adapter,
+              TSDataType.INT32,
+              selection -> install(codec, sealed, directoryLength, allContainer, selection),
+              AuthenticatedQueryExecutionMode.SEGMENT_AEAD_ALL,
+              QueryExecutionTelemetry.NONE);
+      AuthenticatedPageQueryExecutor.QueryResult selective =
+          executor.executeSegmented(
+              selectiveContainer,
+              intent,
+              adapter,
+              TSDataType.INT32,
+              selection -> install(codec, sealed, directoryLength, selectiveContainer, selection),
+              AuthenticatedQueryExecutionMode.SEGMENT_AEAD_SELECTIVE,
+              QueryExecutionTelemetry.NONE);
+
+      assertArrayEquals(all.getLogicalPositions(), selective.getLogicalPositions());
+      assertEquals(all.getColumn().getPositionCount(), selective.getColumn().getPositionCount());
+      for (int i = 0; i < all.getColumn().getPositionCount(); i++) {
+        assertEquals(all.getColumn().getInt(i), selective.getColumn().getInt(i));
+      }
+      assertTrue(allContainer.hasAllSegments());
+      assertTrue(selectiveContainer.getLoadedSegmentCount() < allContainer.getLoadedSegmentCount());
+      assertEquals(
+          allContainer.getDirectory().getEntries().size(),
+          all.getSelection().getSelectedEntries().size());
+      assertTrue(
+          selective.getSelection().getSelectedEntries().size()
+              < all.getSelection().getSelectedEntries().size());
+      assertTrue(
+          selective.getAuthenticatedCiphertextBytes() < all.getAuthenticatedCiphertextBytes());
+    }
+  }
+
+  @Test
+  public void testNonAlignedStreamRolesDoNotOpenTheOtherEncodedStream() throws Exception {
+    long[] timestamps = new long[256];
+    int[] values = new int[256];
+    for (int i = 0; i < timestamps.length; i++) {
+      timestamps[i] = 10_000 + i;
+      values[i] = i / 16;
+    }
+    byte[] time = encodeRleLong(timestamps);
+    byte[] value = encodeRleInt(values);
+    ByteArrayOutputStream page = new ByteArrayOutputStream();
+    ReadWriteForEncodingUtils.writeUnsignedVarInt(time.length, page);
+    page.write(time);
+    page.write(value);
+
+    PageIdentity identity = identity(9, 0);
+    SegmentPolicy policy =
+        new SegmentPolicy(
+            Integer.MAX_VALUE,
+            SegmentPolicy.MIN_TARGET_SEGMENT_BYTES,
+            32,
+            SegmentPolicy.DEFAULT_MAX_PAGE_BYTES,
+            SegmentPolicy.DEFAULT_MAX_LOGICAL_POSITIONS);
+    NonAlignedPageSegmentAdapter pageAdapter =
+        new NonAlignedPageSegmentAdapter(TSEncoding.RLE, TSEncoding.RLE, TSDataType.INT32);
+    EncodingAnalysis analysis =
+        pageAdapter.analyze(ByteBuffer.wrap(page.toByteArray()), identity, policy);
+
+    try (FileCryptoContext context = context(new InMemorySecureTelemetry())) {
+      AuthenticatedEncodingPageCodec codec = new AuthenticatedEncodingPageCodec(context);
+      AuthenticatedSegmentContainer container =
+          codec.open(
+              seal(
+                  codec,
+                  analysis,
+                  identity,
+                  TSEncoding.RLE,
+                  TSDataType.INT32,
+                  14_000,
+                  LeakageMode.STRICT),
+              identity);
+      AuthenticatedPageQueryExecutor executor =
+          new AuthenticatedPageQueryExecutor(context, SecureTelemetry.NONE);
+      QueryIntent timeIntent =
+          QueryIntent.builder(0)
+              .timeColumn()
+              .segmentFeatureFlags(
+                  SegmentDescriptor.STREAM_ROLE_MASK, SegmentDescriptor.STREAM_ROLE_TIME)
+              .addTimeRange(10_064, 10_095)
+              .build();
+      AuthenticatedPageQueryExecutor.QueryResult selectedTime =
+          executor.execute(
+              container,
+              timeIntent,
+              new RleSegmentAdapter(TSDataType.INT64, false, true),
+              TSDataType.TIMESTAMP);
+
+      assertEquals(32, selectedTime.getCount());
+      assertTrue(
+          selectedTime.getSelection().getSelectedEntries().size()
+              < container.getDirectory().getEntries().size());
+      for (org.apache.tsfile.encrypt.segment.SegmentDirectory.Entry entry :
+          selectedTime.getSelection().getSelectedEntries()) {
+        int role = entry.getDescriptor().getFeatureFlags() & SegmentDescriptor.STREAM_ROLE_MASK;
+        assertEquals(SegmentDescriptor.STREAM_ROLE_TIME, role);
+      }
+
+      QueryIntent valueIntent =
+          QueryIntent.builder(0)
+              .segmentFeatureFlags(
+                  SegmentDescriptor.STREAM_ROLE_MASK, SegmentDescriptor.STREAM_ROLE_VALUE)
+              .build()
+              .restrictToLogicalRanges(selectedTime.getLogicalPositionRanges());
+      AuthenticatedPageQueryExecutor.QueryResult selectedValue =
+          executor.execute(
+              container,
+              valueIntent,
+              new RleSegmentAdapter(TSDataType.INT32, false, false),
+              TSDataType.INT32);
+      assertEquals(32, selectedValue.getCount());
+      assertTrue(
+          selectedValue.getSelection().getSelectedEntries().size()
+              < container.getDirectory().getEntries().size());
+      for (org.apache.tsfile.encrypt.segment.SegmentDirectory.Entry entry :
+          selectedValue.getSelection().getSelectedEntries()) {
+        assertEquals(
+            SegmentDescriptor.STREAM_ROLE_VALUE,
+            entry.getDescriptor().getFeatureFlags() & SegmentDescriptor.STREAM_ROLE_MASK);
+      }
+      assertEquals(4, selectedValue.getColumn().getInt(0));
+      assertEquals(5, selectedValue.getColumn().getInt(31));
+    }
+  }
 
   @Test
   public void testTimeFilterDeletionDescendingPaginationAndMultiSegmentCover() throws Exception {
@@ -108,6 +281,7 @@ public class AuthenticatedPageQueryExecutorTest {
 
       assertTrue(result.isCommitted());
       assertArrayEquals(new long[] {168, 167, 166, 165, 164}, result.getLogicalPositions());
+      assertEquals(1, result.getLogicalPositionRanges().getRunCount());
       long[] actualTimestamps = new long[result.getColumn().getPositionCount()];
       for (int i = 0; i < actualTimestamps.length; i++) {
         actualTimestamps[i] = result.getColumn().getLong(i);
@@ -166,6 +340,7 @@ public class AuthenticatedPageQueryExecutorTest {
           executor.execute(container, intent, adapter, TSDataType.INT32);
 
       assertArrayEquals(new long[] {16, 15, 14, 13, 12, 9, 8}, result.getLogicalPositions());
+      assertEquals(2, result.getLogicalPositionRanges().getRunCount());
       Column column = result.getColumn();
       assertTrue(column.isNull(0));
       assertEquals(150, column.getInt(1));
@@ -192,9 +367,33 @@ public class AuthenticatedPageQueryExecutorTest {
               TSDataType.INT32);
       assertEquals(8, count.getCount());
       assertFalse(count.hasColumn());
+      assertNotNull(count.getSelection());
+      assertEquals(1, count.getSelection().getSelectedEntries().size());
+      assertEquals(
+          SegmentKind.ALIGNED_BITMAP,
+          count.getSelection().getSelectedEntries().get(0).getDescriptor().getSegmentKind());
+      assertTrue(count.getAuthenticatedCiphertextBytes() > 0);
+      assertTrue(count.getAuthenticatedCiphertextBytes() <= count.getAvailableCiphertextBytes());
       assertEquals(
           beforeCount + 1,
           telemetry.snapshot().getObjectCount(SecureTelemetry.Event.SEGMENT_OPENED));
+
+      AuthenticatedPageQueryExecutor.QueryResult paginatedNonNull =
+          executor.execute(
+              container,
+              QueryIntent.builder(3)
+                  .aligned()
+                  .build()
+                  .withAlignedNonNullPagination(2, 3, QueryIntent.ScanOrder.DESCENDING),
+              adapter,
+              TSDataType.INT32);
+      assertArrayEquals(new long[] {26, 27, 29}, paginatedNonNull.getLogicalPositions());
+      assertEquals(24, paginatedNonNull.getPlan().getMatchedRowCountBeforePagination());
+      assertEquals(2, paginatedNonNull.getPlan().getPaginationOffsetConsumed());
+      assertEquals(3, paginatedNonNull.getPlan().getCandidateRowCount());
+      assertEquals(260, paginatedNonNull.getColumn().getInt(0));
+      assertEquals(270, paginatedNonNull.getColumn().getInt(1));
+      assertEquals(290, paginatedNonNull.getColumn().getInt(2));
     }
   }
 
@@ -326,6 +525,7 @@ public class AuthenticatedPageQueryExecutorTest {
               adapter,
               TSDataType.TEXT);
       assertArrayEquals(new long[] {14, 18, 22, 26, 30}, filtered.getLogicalPositions());
+      assertEquals(5, filtered.getLogicalPositionRanges().getRunCount());
       for (int i = 0; i < filtered.getColumn().getPositionCount(); i++) {
         assertEquals(binary("entry-2"), filtered.getColumn().getBinary(i));
       }
@@ -598,6 +798,40 @@ public class AuthenticatedPageQueryExecutorTest {
     return count;
   }
 
+  private static int directoryLength(ByteBuffer sealed) {
+    ByteBuffer header = sealed.duplicate();
+    header.limit(header.position() + AuthenticatedSegmentContainerCodec.HEADER_SIZE);
+    return AuthenticatedSegmentContainerCodec.authenticatedDirectoryRecordLength(header.slice());
+  }
+
+  private static AuthenticatedSegmentContainer sparseContainer(
+      AuthenticatedEncodingPageCodec codec,
+      ByteBuffer sealed,
+      PageIdentity identity,
+      int directoryLength) {
+    ByteBuffer directory = sealed.duplicate();
+    directory.limit(directory.position() + directoryLength);
+    return codec.openDirectory(directory.slice(), identity, sealed.remaining());
+  }
+
+  private static void install(
+      AuthenticatedEncodingPageCodec codec,
+      ByteBuffer sealed,
+      int directoryLength,
+      AuthenticatedSegmentContainer container,
+      SegmentSelection selection) {
+    List<EncryptedSegment> frames = new ArrayList<>();
+    for (org.apache.tsfile.encrypt.segment.SegmentDirectory.Entry entry :
+        selection.getSelectedEntries()) {
+      org.apache.tsfile.encrypt.segment.SegmentDescriptor descriptor = entry.getDescriptor();
+      int start = Math.addExact(directoryLength, Math.toIntExact(descriptor.getCiphertextOffset()));
+      ByteBuffer frame = sealed.duplicate();
+      frame.position(start).limit(Math.addExact(start, descriptor.getCiphertextLength()));
+      frames.add(new EncryptedSegment(descriptor, frame.slice()));
+    }
+    codec.installSelectedFrames(container, frames);
+  }
+
   private static boolean containsDictionary(Column column) {
     if (!(column instanceof org.apache.tsfile.read.common.block.column.SegmentedColumn)) {
       return false;
@@ -647,6 +881,16 @@ public class AuthenticatedPageQueryExecutorTest {
     IntRleEncoder encoder = new IntRleEncoder();
     ByteArrayOutputStream output = new ByteArrayOutputStream();
     for (int value : values) {
+      encoder.encode(value, output);
+    }
+    encoder.flush(output);
+    return output.toByteArray();
+  }
+
+  private static byte[] encodeRleLong(long[] values) throws Exception {
+    LongRleEncoder encoder = new LongRleEncoder();
+    ByteArrayOutputStream output = new ByteArrayOutputStream();
+    for (long value : values) {
       encoder.encode(value, output);
     }
     encoder.flush(output);

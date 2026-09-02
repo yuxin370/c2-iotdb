@@ -52,6 +52,9 @@ public final class SegmentedColumnBuilder implements ColumnBuilder {
 
   private ColumnBuilder currentBuilder;
   private int completedPositionCount;
+  private Column pendingRangeSource;
+  private int pendingRangeOffset;
+  private int pendingRangeLength;
 
   public SegmentedColumnBuilder(
       ColumnBuilderStatus columnBuilderStatus, int expectedEntries, TSDataType dataType) {
@@ -63,6 +66,11 @@ public final class SegmentedColumnBuilder implements ColumnBuilder {
 
   /** Appends a segment while preserving its current encoding. */
   public SegmentedColumnBuilder appendSegment(Column segment) {
+    flushPendingRange();
+    return appendSegmentNow(segment);
+  }
+
+  private SegmentedColumnBuilder appendSegmentNow(Column segment) {
     if (segment.getPositionCount() == 0) {
       return this;
     }
@@ -95,10 +103,24 @@ public final class SegmentedColumnBuilder implements ColumnBuilder {
     if (length == 0) {
       return this;
     }
-    return appendSegment(
+    if (shouldPreserveEncoding(source)) {
+      if (pendingRangeSource == source && offset == pendingRangeOffset + pendingRangeLength) {
+        pendingRangeLength = Math.addExact(pendingRangeLength, length);
+        return this;
+      }
+      flushPendingRange();
+      flushCurrentBuilder();
+      pendingRangeSource = source;
+      pendingRangeOffset = offset;
+      pendingRangeLength = length;
+      return this;
+    }
+    flushPendingRange();
+    Column region =
         offset == 0 && length == source.getPositionCount()
             ? source
-            : source.getRegion(offset, length));
+            : source.getRegion(offset, length);
+    return appendSegmentNow(region);
   }
 
   /** Appends a logical run represented by one physical value. */
@@ -151,8 +173,9 @@ public final class SegmentedColumnBuilder implements ColumnBuilder {
       }
     }
     if (contiguous) {
-      return appendSegment(source.getRegion(positions[offset], length));
+      return appendRange(source, positions[offset], length);
     }
+    flushPendingRange();
     if (!shouldPreserveEncoding(source)) {
       for (int i = 0; i < length; i++) {
         appendScalarPosition(source, positions[offset + i]);
@@ -164,65 +187,75 @@ public final class SegmentedColumnBuilder implements ColumnBuilder {
 
   @Override
   public int getPositionCount() {
-    return completedPositionCount + currentBuilder.getPositionCount();
+    return completedPositionCount + currentBuilder.getPositionCount() + pendingRangeLength;
   }
 
   @Override
   public ColumnBuilder writeBoolean(boolean value) {
+    flushPendingRange();
     currentBuilder.writeBoolean(value);
     return this;
   }
 
   @Override
   public ColumnBuilder writeInt(int value) {
+    flushPendingRange();
     currentBuilder.writeInt(value);
     return this;
   }
 
   @Override
   public ColumnBuilder writeLong(long value) {
+    flushPendingRange();
     currentBuilder.writeLong(value);
     return this;
   }
 
   @Override
   public ColumnBuilder writeFloat(float value) {
+    flushPendingRange();
     currentBuilder.writeFloat(value);
     return this;
   }
 
   @Override
   public ColumnBuilder writeDouble(double value) {
+    flushPendingRange();
     currentBuilder.writeDouble(value);
     return this;
   }
 
   @Override
   public ColumnBuilder writeBinary(Binary value) {
+    flushPendingRange();
     currentBuilder.writeBinary(value);
     return this;
   }
 
   @Override
   public ColumnBuilder writeTsPrimitiveType(TsPrimitiveType value) {
+    flushPendingRange();
     currentBuilder.writeTsPrimitiveType(value);
     return this;
   }
 
   @Override
   public ColumnBuilder writeObject(Object value) {
+    flushPendingRange();
     currentBuilder.writeObject(value);
     return this;
   }
 
   @Override
   public ColumnBuilder write(Column column, int index) {
+    flushPendingRange();
     currentBuilder.write(column, index);
     return this;
   }
 
   @Override
   public ColumnBuilder appendNull() {
+    flushPendingRange();
     currentBuilder.appendNull();
     return this;
   }
@@ -230,6 +263,9 @@ public final class SegmentedColumnBuilder implements ColumnBuilder {
   @Override
   public Column build() {
     List<Column> resultSegments = new ArrayList<>(completedSegments);
+    if (pendingRangeLength > 0) {
+      resultSegments.add(pendingRange());
+    }
     if (currentBuilder.getPositionCount() > 0) {
       resultSegments.add(currentBuilder.build());
     }
@@ -253,6 +289,9 @@ public final class SegmentedColumnBuilder implements ColumnBuilder {
     for (Column segment : completedSegments) {
       retainedSize += segment.getRetainedSizeInBytes();
     }
+    if (pendingRangeSource != null) {
+      retainedSize += pendingRangeSource.getRetainedSizeInBytes();
+    }
     if (columnBuilderStatus != null) {
       retainedSize += ColumnBuilderStatus.INSTANCE_SIZE;
     }
@@ -273,6 +312,23 @@ public final class SegmentedColumnBuilder implements ColumnBuilder {
     completedSegments.add(segment);
     completedPositionCount += segment.getPositionCount();
     currentBuilder = createValueBuilder(initialEntryCount);
+  }
+
+  private void flushPendingRange() {
+    if (pendingRangeLength == 0) {
+      return;
+    }
+    Column range = pendingRange();
+    pendingRangeSource = null;
+    pendingRangeOffset = 0;
+    pendingRangeLength = 0;
+    appendFlattenedSegment(range);
+  }
+
+  private Column pendingRange() {
+    return pendingRangeOffset == 0 && pendingRangeLength == pendingRangeSource.getPositionCount()
+        ? pendingRangeSource
+        : pendingRangeSource.getRegion(pendingRangeOffset, pendingRangeLength);
   }
 
   private void appendFlattenedSegment(Column segment) {

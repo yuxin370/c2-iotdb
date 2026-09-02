@@ -22,6 +22,9 @@ package org.apache.tsfile.encrypt.segment;
 import java.nio.ByteBuffer;
 import java.security.MessageDigest;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
 
 /** Completed AMF1 whose AEAD, header binding and plaintext invariants have all passed. */
 public final class AuthenticatedFileManifest {
@@ -31,6 +34,7 @@ public final class AuthenticatedFileManifest {
   private final long nonceCounter;
   private final byte[] encoded;
   private final byte[] manifestRoot;
+  private final Map<Long, FileManifestV1.PageRecord> pagesByBodyOffset;
 
   AuthenticatedFileManifest(
       FileManifestV1 manifest, int keyEpoch, long nonceCounter, byte[] encoded) {
@@ -39,6 +43,13 @@ public final class AuthenticatedFileManifest {
     this.nonceCounter = nonceCounter;
     this.encoded = Arrays.copyOf(encoded, encoded.length);
     this.manifestRoot = SegmentHashes.sha256(ByteBuffer.wrap(this.encoded));
+    Map<Long, FileManifestV1.PageRecord> indexedPages = new HashMap<>();
+    for (FileManifestV1.PageRecord page : manifest.getPages()) {
+      if (indexedPages.put(page.getBodyOffset(), page) != null) {
+        throw new SecureFormatException(SecureFormatError.MALFORMED_SECURE_FORMAT);
+      }
+    }
+    pagesByBodyOffset = Collections.unmodifiableMap(indexedPages);
   }
 
   public FileManifestV1 getManifest() {
@@ -79,23 +90,22 @@ public final class AuthenticatedFileManifest {
     if (identity == null || exactPageHeader == null || container == null) {
       throw new SecureFormatException(SecureFormatError.MALFORMED_SECURE_FORMAT);
     }
-    for (FileManifestV1.PageRecord page : manifest.getPages()) {
-      if (MessageDigest.isEqual(page.getPageIdentity().serialize(), identity.serialize())) {
-        if (page.getBodyOffset() != bodyOffset
-            || page.getBodyLength() != bodyLength
-            || !MessageDigest.isEqual(
-                page.getPageHeaderDigest(), SegmentHashes.sha256(exactPageHeader))
-            || !MessageDigest.isEqual(
-                page.getAuthenticatedDirectoryDigest(),
-                SegmentHashes.sha256(container.getAuthenticatedDirectoryRecord()))
-            || page.getSegmentCount() != container.getSegments().size()
-            || !MessageDigest.isEqual(
-                identity.serialize(), container.getDirectory().getPageIdentity().serialize())) {
-          throw new SecureFormatException(SecureFormatError.AUTHENTICATION_FAILED);
-        }
-        return page;
-      }
+    FileManifestV1.PageRecord page = pagesByBodyOffset.get(bodyOffset);
+    if (page == null) {
+      throw new SecureFormatException(SecureFormatError.MANIFEST_INCOMPLETE);
     }
-    throw new SecureFormatException(SecureFormatError.MANIFEST_INCOMPLETE);
+    byte[] serializedIdentity = identity.serialize();
+    if (!MessageDigest.isEqual(page.getPageIdentity().serialize(), serializedIdentity)
+        || page.getBodyLength() != bodyLength
+        || !SegmentHashes.matches(page.getPageHeaderDigest(), SegmentHashes.sha256(exactPageHeader))
+        || !SegmentHashes.matches(
+            page.getAuthenticatedDirectoryDigest(),
+            SegmentHashes.sha256(container.getAuthenticatedDirectoryRecord()))
+        || page.getSegmentCount() != container.getDirectory().getEntries().size()
+        || !MessageDigest.isEqual(
+            serializedIdentity, container.getDirectory().getPageIdentity().serialize())) {
+      throw new SecureFormatException(SecureFormatError.AUTHENTICATION_FAILED);
+    }
+    return page;
   }
 }

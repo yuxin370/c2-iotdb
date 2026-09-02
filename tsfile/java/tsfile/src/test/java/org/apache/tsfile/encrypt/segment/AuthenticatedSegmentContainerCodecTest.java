@@ -30,7 +30,9 @@ import java.util.List;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 
 public class AuthenticatedSegmentContainerCodecTest {
 
@@ -70,12 +72,53 @@ public class AuthenticatedSegmentContainerCodecTest {
   }
 
   @Test
+  public void testDirectoryFirstOpenInstallsOnlySelectedFrames() {
+    try (FileCryptoContext context = context(ROOT_DEK)) {
+      Fixture fixture = fixture(context);
+      AuthenticatedSegmentContainerCodec codec = new AuthenticatedSegmentContainerCodec(context);
+      ByteBuffer encoded =
+          codec.seal(fixture.directory, fixture.segments, LeakageMode.STRICT, 1, 5);
+      ByteBuffer header = encoded.duplicate();
+      header.limit(AuthenticatedSegmentContainerCodec.HEADER_SIZE);
+      int recordLength =
+          AuthenticatedSegmentContainerCodec.authenticatedDirectoryRecordLength(header);
+      ByteBuffer record = encoded.duplicate();
+      record.limit(recordLength);
+
+      AuthenticatedSegmentContainer sparse =
+          codec.openDirectory(record, fixture.identity, encoded.remaining());
+      assertFalse(sparse.hasAllSegments());
+      assertEquals(0, sparse.getLoadedSegmentCount());
+
+      codec.installSelectedFrames(
+          sparse, Arrays.asList(fixture.segments.get(1), fixture.segments.get(2)));
+      assertEquals(2, sparse.getLoadedSegmentCount());
+      assertTrue(sparse.hasSegment(1));
+      assertTrue(sparse.hasSegment(2));
+      assertFalse(sparse.hasSegment(0));
+      assertThrows(IllegalStateException.class, sparse::getSegments);
+    }
+  }
+
+  @Test
   public void testCanonicalDirectoryRoundTripAndNonMinimalVarIntRejection() {
     try (FileCryptoContext context = context(ROOT_DEK)) {
       SegmentDirectory directory = fixture(context).directory;
       byte[] encoded = SegmentDirectoryCodec.serialize(directory);
-      SegmentDirectory restored = SegmentDirectoryCodec.deserialize(ByteBuffer.wrap(encoded));
+      byte[] legacy = SegmentDirectoryCodec.serializeLegacy(directory);
+      SegmentDirectory restored =
+          SegmentDirectoryCodec.deserialize(ByteBuffer.wrap(encoded), directory.getPageIdentity());
       assertArrayEquals(encoded, SegmentDirectoryCodec.serialize(restored));
+      assertTrue(encoded.length + PageIdentity.SERIALIZED_SIZE < legacy.length);
+      assertEquals(
+          SegmentDirectory.Entry.COMPACT_CIPHERTEXT_COMMITMENT_SIZE,
+          restored.getEntries().get(0).getCiphertextDigest().length);
+      assertArrayEquals(
+          directory.getPageIdentity().serialize(),
+          SegmentDirectoryCodec.deserialize(ByteBuffer.wrap(legacy)).getPageIdentity().serialize());
+      assertError(
+          SecureFormatError.IDENTITY_MISMATCH,
+          () -> SegmentDirectoryCodec.deserialize(ByteBuffer.wrap(encoded)));
       assertEquals(
           SegmentKind.ENCODING_PREFIX,
           restored.getEntries().get(0).getDescriptor().getSegmentKind());
@@ -139,6 +182,18 @@ public class AuthenticatedSegmentContainerCodecTest {
             fixture.identity,
             Arrays.copyOf(original, original.length + 1),
             SecureFormatError.MALFORMED_SECURE_FORMAT);
+      }
+    }
+  }
+
+  @Test
+  public void testTruncatedHeaderFailsClosed() {
+    try (FileCryptoContext context = context(ROOT_DEK)) {
+      Fixture fixture = fixture(context);
+      AuthenticatedSegmentContainerCodec codec = new AuthenticatedSegmentContainerCodec(context);
+      for (int length = 0; length < AuthenticatedSegmentContainerCodec.HEADER_SIZE; length++) {
+        assertOpenError(
+            codec, fixture.identity, new byte[length], SecureFormatError.MALFORMED_SECURE_FORMAT);
       }
     }
   }
@@ -256,7 +311,6 @@ public class AuthenticatedSegmentContainerCodecTest {
 
   private static Fixture fixture(FileCryptoContext context) {
     PageIdentity identity = new PageIdentity(FILE_ID, 42, 1, 2, 3, 4, 1, MEASUREMENT);
-    byte[] dependencyId = repeated(16, (byte) 0x33);
     List<byte[]> plaintexts =
         List.of(
             "rle-prefix".getBytes(StandardCharsets.UTF_8),
@@ -265,7 +319,8 @@ public class AuthenticatedSegmentContainerCodecTest {
             "complete-ts2-packs".getBytes(StandardCharsets.UTF_8));
     byte[] dependencyRoot = SegmentHashes.sha256(ByteBuffer.wrap(plaintexts.get(0)));
     DirectoryDependency dependency =
-        new DirectoryDependency(SegmentKind.ENCODING_PREFIX, dependencyId, 1, dependencyRoot);
+        DirectoryDependency.forProducer(identity, SegmentKind.ENCODING_PREFIX, 0, dependencyRoot);
+    byte[] dependencyId = dependency.getId();
     SegmentKind[] kinds = {
       SegmentKind.ENCODING_PREFIX,
       SegmentKind.RLE_RUNS,

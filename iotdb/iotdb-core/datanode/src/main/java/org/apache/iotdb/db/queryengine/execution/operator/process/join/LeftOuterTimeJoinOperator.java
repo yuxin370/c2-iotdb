@@ -200,7 +200,7 @@ public class LeftOuterTimeJoinOperator implements ProcessOperator {
       Column leftColumn = leftTsBlock.getColumn(i);
       ColumnBuilder columnBuilder = resultBuilder.getColumnBuilder(getOutputColumnIndex(i, true));
       if (columnBuilder instanceof SegmentedColumnBuilder) {
-        ((SegmentedColumnBuilder) columnBuilder).appendSegment(leftColumn.getRegion(leftIndex, 1));
+        ((SegmentedColumnBuilder) columnBuilder).appendRange(leftColumn, leftIndex, 1);
       } else if (leftColumn.isNull(leftIndex)) {
         columnBuilder.appendNull();
       } else {
@@ -240,8 +240,7 @@ public class LeftOuterTimeJoinOperator implements ProcessOperator {
         ColumnBuilder columnBuilder =
             resultBuilder.getColumnBuilder(getOutputColumnIndex(i, false));
         if (columnBuilder instanceof SegmentedColumnBuilder) {
-          ((SegmentedColumnBuilder) columnBuilder)
-              .appendSegment(rightColumn.getRegion(rightIndex, 1));
+          ((SegmentedColumnBuilder) columnBuilder).appendRange(rightColumn, rightIndex, 1);
         } else if (rightColumn.isNull(rightIndex)) {
           columnBuilder.appendNull();
         } else {
@@ -256,7 +255,7 @@ public class LeftOuterTimeJoinOperator implements ProcessOperator {
         ColumnBuilder columnBuilder =
             resultBuilder.getColumnBuilder(getOutputColumnIndex(i, false));
         if (columnBuilder instanceof SegmentedColumnBuilder) {
-          ((SegmentedColumnBuilder) columnBuilder).appendNullSegment(1);
+          ((SegmentedColumnBuilder) columnBuilder).appendNulls(1);
         } else {
           columnBuilder.appendNull();
         }
@@ -294,7 +293,7 @@ public class LeftOuterTimeJoinOperator implements ProcessOperator {
 
       if (columnBuilder instanceof SegmentedColumnBuilder) {
         ((SegmentedColumnBuilder) columnBuilder)
-            .appendSegment(valueColumn.getRegion(leftIndex, rowSize - leftIndex));
+            .appendRange(valueColumn, leftIndex, rowSize - leftIndex);
       } else if (valueColumn.mayHaveNull()) {
         for (int rowIndex = leftIndex; rowIndex < rowSize; rowIndex++) {
           if (valueColumn.isNull(rowIndex)) {
@@ -317,7 +316,7 @@ public class LeftOuterTimeJoinOperator implements ProcessOperator {
     for (int i = leftColumnCount; i < outputColumnCount; i++) {
       ColumnBuilder columnBuilder = resultBuilder.getColumnBuilder(getOutputColumnIndex(i, false));
       if (columnBuilder instanceof SegmentedColumnBuilder) {
-        ((SegmentedColumnBuilder) columnBuilder).appendNullSegment(nullCount);
+        ((SegmentedColumnBuilder) columnBuilder).appendNulls(nullCount);
       } else {
         columnBuilder.appendNull(nullCount);
       }

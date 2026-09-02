@@ -28,11 +28,15 @@ import org.apache.tsfile.read.common.block.column.NullColumn;
 import org.apache.tsfile.read.common.block.column.RunLengthEncodedColumn;
 import org.apache.tsfile.read.common.block.column.SegmentedColumn;
 import org.apache.tsfile.read.common.block.column.TimeColumn;
+import org.apache.tsfile.read.filter.factory.FilterFactory;
 import org.apache.tsfile.read.filter.factory.ValueFilterApi;
+import org.apache.tsfile.utils.BitMap;
 
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -74,6 +78,54 @@ public class EncodedColumnFilterUtilsTest {
   }
 
   @Test
+  public void testBitmapSelectionAvoidsLogicalRowBooleanResult() {
+    Column encodedColumn = createEncodedColumn();
+    boolean[] selectedPositions = {true, false, true, true, true, false, true, true, true};
+    boolean[] expected = {true, false, true, false, true, false, false, true, false};
+    BitMap selection = new BitMap(selectedPositions.length);
+    for (int i = 0; i < selectedPositions.length; i++) {
+      if (selectedPositions[i]) {
+        selection.mark(i);
+      }
+    }
+    AtomicInteger evaluations = new AtomicInteger();
+
+    BitMap actual =
+        EncodedColumnFilterUtils.satisfy(
+            encodedColumn,
+            selection,
+            (column, position) -> {
+              evaluations.incrementAndGet();
+              return column.getInt(position) > 5;
+            });
+
+    for (int i = 0; i < expected.length; i++) {
+      Assert.assertEquals(expected[i], actual.isMarked(i));
+    }
+    Assert.assertEquals(5, evaluations.get());
+  }
+
+  @Test
+  public void testEncodedValueFilterTreeUsesBitmapSelection() {
+    Column encodedColumn = createEncodedColumn();
+    TsBlock block =
+        new TsBlock(new TimeColumn(9, new long[] {0, 1, 2, 3, 4, 5, 6, 7, 8}), encodedColumn);
+    Filter filter =
+        FilterFactory.and(
+            ValueFilterApi.gt(0, 5, TSDataType.INT32), ValueFilterApi.lt(0, 9, TSDataType.INT32));
+    BitMap selection = new BitMap(9);
+    selection.markAll();
+
+    Assert.assertTrue(EncodedColumnFilterUtils.supportsEncodedValueFilter(filter, block));
+    BitMap actual = EncodedColumnFilterUtils.satisfyEncodedValueFilter(filter, block, selection);
+
+    boolean[] expected = {true, true, true, false, false, false, false, true, false};
+    for (int position = 0; position < expected.length; position++) {
+      Assert.assertEquals(expected[position], actual.isMarked(position));
+    }
+  }
+
+  @Test
   public void testNullFiltersOnEncodedColumns() {
     Column dictionaryValues =
         new IntColumn(2, Optional.of(new boolean[] {true, false}), new int[] {0, 9});
@@ -89,6 +141,24 @@ public class EncodedColumnFilterUtilsTest {
     Assert.assertArrayEquals(
         new boolean[] {false, false, false, true, false, true},
         ValueFilterApi.isNotNull(0).satisfyTsBlock(selection, tsBlock));
+  }
+
+  @Test
+  public void testSatisfyingRangesUseEncodedValues() {
+    Column encodedColumn = createEncodedColumn();
+    AtomicInteger evaluations = new AtomicInteger();
+    List<String> ranges = new ArrayList<>();
+
+    EncodedColumnFilterUtils.forEachSatisfyingRange(
+        encodedColumn,
+        (column, position) -> {
+          evaluations.incrementAndGet();
+          return column.getInt(position) > 5;
+        },
+        (offset, length) -> ranges.add(offset + ":" + length));
+
+    Assert.assertEquals(java.util.Arrays.asList("0:3", "4:2", "7:1"), ranges);
+    Assert.assertEquals(5, evaluations.get());
   }
 
   private static Column createEncodedColumn() {

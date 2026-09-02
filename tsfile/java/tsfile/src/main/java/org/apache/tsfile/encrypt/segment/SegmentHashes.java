@@ -37,4 +37,16 @@ public final class SegmentHashes {
       throw new SecureFormatException(SecureFormatError.KEY_UNAVAILABLE, e);
     }
   }
+
+  /** Constant-time comparison of a stored full or truncated commitment with a SHA-256 value. */
+  public static boolean matches(byte[] expected, byte[] actual) {
+    if (expected == null || actual == null || expected.length > actual.length) {
+      return false;
+    }
+    int difference = 0;
+    for (int index = 0; index < expected.length; index++) {
+      difference |= expected[index] ^ actual[index];
+    }
+    return difference == 0;
+  }
 }

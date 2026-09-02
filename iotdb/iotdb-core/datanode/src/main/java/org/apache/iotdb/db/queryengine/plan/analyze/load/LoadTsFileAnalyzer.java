@@ -42,6 +42,7 @@ import org.apache.iotdb.db.queryengine.plan.planner.LocalExecutionPlanner;
 import org.apache.iotdb.db.queryengine.plan.relational.metadata.Metadata;
 import org.apache.iotdb.db.queryengine.plan.relational.sql.ast.LoadTsFile;
 import org.apache.iotdb.db.queryengine.plan.statement.crud.LoadTsFileStatement;
+import org.apache.iotdb.db.storageengine.dataregion.security.AuthenticatedTsFileAccess;
 import org.apache.iotdb.db.storageengine.dataregion.tsfile.TsFileResource;
 import org.apache.iotdb.db.storageengine.dataregion.tsfile.TsFileResourceStatus;
 import org.apache.iotdb.db.storageengine.dataregion.utils.TsFileResourceUtils;
@@ -398,7 +399,8 @@ public class LoadTsFileAnalyzer implements AutoCloseable {
 
   private void analyzeSingleTsFile(final File tsFile, int i) throws Exception {
     final SessionInfo sessionInfo = context.getSession();
-    try (final TsFileSequenceReader reader = new TsFileSequenceReader(tsFile.getAbsolutePath())) {
+    try (final TsFileSequenceReader reader =
+        AuthenticatedTsFileAccess.openReader(tsFile.getAbsolutePath())) {
       // check whether the tsfile is tree-model or not
       final Map<String, TableSchema> tableSchemaMap = reader.getTableSchemaMap();
       final boolean isTableModelFile = Objects.nonNull(tableSchemaMap) && !tableSchemaMap.isEmpty();
@@ -869,7 +871,7 @@ public class LoadTsFileAnalyzer implements AutoCloseable {
   private void getFileModelInfoBeforeTabletConversion() throws IOException {
     for (int i = isTableModelTsFileReliableIndex + 1; i < tsFiles.size(); i++) {
       try (final TsFileSequenceReader reader =
-          new TsFileSequenceReader(tsFiles.get(i).getAbsolutePath(), true)) {
+          AuthenticatedTsFileAccess.openReader(tsFiles.get(i).getAbsolutePath())) {
         final Map<String, TableSchema> tableSchemaMap = reader.getTableSchemaMap();
         isTableModelTsFile.set(i, Objects.nonNull(tableSchemaMap) && !tableSchemaMap.isEmpty());
         isTableModelTsFileReliableIndex = i;

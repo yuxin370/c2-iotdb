@@ -26,6 +26,7 @@ import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.file.header.PageHeader;
 import org.apache.tsfile.file.metadata.statistics.Statistics;
 import org.apache.tsfile.i18n.Messages;
+import org.apache.tsfile.read.CompressedDomainReadConfig;
 import org.apache.tsfile.read.common.BatchData;
 import org.apache.tsfile.read.common.BatchDataFactory;
 import org.apache.tsfile.read.common.TimeRange;
@@ -33,11 +34,16 @@ import org.apache.tsfile.read.common.block.TsBlock;
 import org.apache.tsfile.read.common.block.TsBlockBuilder;
 import org.apache.tsfile.read.common.block.column.SegmentedColumnBuilder;
 import org.apache.tsfile.read.common.block.column.TimeColumnBuilder;
+import org.apache.tsfile.read.filter.basic.EncodedColumnFilterUtils;
 import org.apache.tsfile.read.filter.basic.Filter;
+import org.apache.tsfile.read.filter.basic.ValueFilter;
 import org.apache.tsfile.read.filter.factory.FilterFactory;
 import org.apache.tsfile.read.reader.IPageReader;
 import org.apache.tsfile.read.reader.series.PaginationController;
+import org.apache.tsfile.read.telemetry.ColumnEncodingClassifier;
+import org.apache.tsfile.read.telemetry.QueryExecutionTelemetry;
 import org.apache.tsfile.utils.Binary;
+import org.apache.tsfile.utils.BitMap;
 import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
 import org.apache.tsfile.write.UnSupportedDataTypeException;
 
@@ -81,6 +87,13 @@ public class PageReader implements IPageReader {
   // used for lazy decoding
 
   private LazyLoadPageData lazyLoadPageData;
+
+  private QueryExecutionTelemetry queryTelemetry = QueryExecutionTelemetry.NONE;
+
+  @Override
+  public void setQueryExecutionTelemetry(QueryExecutionTelemetry queryTelemetry) {
+    this.queryTelemetry = java.util.Objects.requireNonNull(queryTelemetry, "queryTelemetry");
+  }
 
   public PageReader(
       ByteBuffer pageData, TSDataType dataType, Decoder valueDecoder, Decoder timeDecoder) {
@@ -230,7 +243,7 @@ public class PageReader implements IPageReader {
     }
     builder = new TsBlockBuilder(initialExpectedEntries, Collections.singletonList(dataType));
 
-    if (valueDecoder.supportsDirectColumnDecode()) {
+    if (supportsDirectColumnDecode()) {
       builder.enableSegmentedColumnBuilder(0);
     }
 
@@ -238,7 +251,7 @@ public class PageReader implements IPageReader {
     ColumnBuilder valueBuilder = builder.getColumnBuilder(0);
     long allFilteredRows = 0;
     boolean allSatisfy = recordFilter == null || recordFilter.allSatisfy(this);
-    if (valueDecoder.supportsDirectColumnDecode()) {
+    if (supportsDirectColumnDecode()) {
       allFilteredRows =
           writeDirectColumnSegments(
               builder, timeBuilder, (SegmentedColumnBuilder) valueBuilder, allSatisfy);
@@ -420,7 +433,8 @@ public class PageReader implements IPageReader {
       throws IOException {
     long filteredRows = 0;
     while (timeDecoder.hasNext(timeBuffer)) {
-      Column segment = valueDecoder.readColumn(valueBuffer, dataType);
+      Column segment = readNextDirectColumn();
+      BitMap encodedValueSelection = encodedValueSelection(segment, allSatisfy);
       int pendingStart = -1;
       int pendingLength = 0;
       for (int position = 0; position < segment.getPositionCount(); position++) {
@@ -432,7 +446,11 @@ public class PageReader implements IPageReader {
         }
         long timestamp = timeDecoder.readLong(timeBuffer);
         boolean selected = !isDeleted(timestamp);
-        if (selected && !allSatisfy && !satisfies(timestamp, segment, position)) {
+        if (selected
+            && !allSatisfy
+            && !(encodedValueSelection == null
+                ? satisfies(timestamp, segment, position)
+                : encodedValueSelection.isMarked(position))) {
           filteredRows++;
           selected = false;
         }
@@ -465,6 +483,51 @@ public class PageReader implements IPageReader {
       }
     }
     return filteredRows;
+  }
+
+  private boolean supportsDirectColumnDecode() {
+    return CompressedDomainReadConfig.isCompressedDomainEnabled()
+        && valueDecoder.supportsDirectColumnDecode();
+  }
+
+  private BitMap encodedValueSelection(Column segment, boolean allSatisfy) {
+    if (allSatisfy || recordFilter == null) {
+      return null;
+    }
+    boolean direct =
+        recordFilter instanceof ValueFilter && EncodedColumnFilterUtils.isReusableEncoding(segment);
+    for (String encoding : ColumnEncodingClassifier.encodedTypes(segment)) {
+      queryTelemetry.recordOperatorMode(
+          "scan-filter",
+          "Filter",
+          encoding,
+          direct ? "DIRECT" : "SCALAR_FALLBACK",
+          direct ? "" : "unsupported_page_filter",
+          0,
+          0);
+    }
+    if (!direct) {
+      return null;
+    }
+    BitMap selection = new BitMap(segment.getPositionCount());
+    selection.markAll();
+    return EncodedColumnFilterUtils.satisfy(
+        segment,
+        selection,
+        (column, position) -> recordFilter.satisfy(0, column.getObject(position)));
+  }
+
+  private Column readNextDirectColumn() throws IOException {
+    int encodedStart = valueBuffer.position();
+    long startNanos = System.nanoTime();
+    Column result = valueDecoder.readColumn(valueBuffer, dataType);
+    long elapsedNanos = System.nanoTime() - startNanos;
+    if (queryTelemetry != QueryExecutionTelemetry.NONE
+        && !ColumnEncodingClassifier.encodedTypes(result).isEmpty()) {
+      queryTelemetry.recordLightweightDecode(valueBuffer.position() - encodedStart, elapsedNanos);
+      queryTelemetry.recordCompColumnConstruction(result.getRetainedSizeInBytes(), elapsedNanos);
+    }
+    return result;
   }
 
   private boolean satisfies(long timestamp, Column column, int position) {

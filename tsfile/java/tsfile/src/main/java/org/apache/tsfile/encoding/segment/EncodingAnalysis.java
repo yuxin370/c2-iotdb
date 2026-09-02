@@ -37,6 +37,8 @@ public final class EncodingAnalysis {
   private final boolean hasTimeRange;
   private final long timeMin;
   private final long timeMax;
+  private final int originalEncodedBytes;
+  private final boolean bytePreserving;
 
   public EncodingAnalysis(
       ByteBuffer originalEncodedPage,
@@ -46,6 +48,45 @@ public final class EncodingAnalysis {
       boolean hasTimeRange,
       long timeMin,
       long timeMax) {
+    this(
+        originalEncodedPage,
+        segments,
+        dependencies,
+        directoryLogicalCount,
+        hasTimeRange,
+        timeMin,
+        timeMax,
+        true);
+  }
+
+  public static EncodingAnalysis losslesslyReframed(
+      ByteBuffer originalEncodedPage,
+      List<PlaintextSegmentSpec> segments,
+      List<DirectoryDependency> dependencies,
+      int directoryLogicalCount,
+      boolean hasTimeRange,
+      long timeMin,
+      long timeMax) {
+    return new EncodingAnalysis(
+        originalEncodedPage,
+        segments,
+        dependencies,
+        directoryLogicalCount,
+        hasTimeRange,
+        timeMin,
+        timeMax,
+        false);
+  }
+
+  private EncodingAnalysis(
+      ByteBuffer originalEncodedPage,
+      List<PlaintextSegmentSpec> segments,
+      List<DirectoryDependency> dependencies,
+      int directoryLogicalCount,
+      boolean hasTimeRange,
+      long timeMin,
+      long timeMax,
+      boolean bytePreserving) {
     if (originalEncodedPage == null
         || segments == null
         || segments.isEmpty()
@@ -55,13 +96,17 @@ public final class EncodingAnalysis {
         || (!hasTimeRange && (timeMin != 0 || timeMax != 0))) {
       throw new SecureFormatException(SecureFormatError.MALFORMED_SECURE_FORMAT);
     }
-    verifyExactConcatenation(originalEncodedPage, segments);
+    if (bytePreserving) {
+      verifyExactConcatenation(originalEncodedPage, segments);
+    }
     this.segments = Collections.unmodifiableList(new ArrayList<>(segments));
     this.dependencies = Collections.unmodifiableList(new ArrayList<>(dependencies));
     this.directoryLogicalCount = directoryLogicalCount;
     this.hasTimeRange = hasTimeRange;
     this.timeMin = timeMin;
     this.timeMax = timeMax;
+    this.originalEncodedBytes = originalEncodedPage.remaining();
+    this.bytePreserving = bytePreserving;
   }
 
   private static void verifyExactConcatenation(
@@ -113,5 +158,13 @@ public final class EncodingAnalysis {
 
   public long getTimeMax() {
     return timeMax;
+  }
+
+  public int getOriginalEncodedBytes() {
+    return originalEncodedBytes;
+  }
+
+  public boolean isBytePreserving() {
+    return bytePreserving;
   }
 }

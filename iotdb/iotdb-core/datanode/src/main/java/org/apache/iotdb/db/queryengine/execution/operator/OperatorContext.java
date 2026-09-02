@@ -28,6 +28,7 @@ import org.apache.iotdb.commons.utils.TestOnly;
 import org.apache.iotdb.db.queryengine.execution.driver.DriverContext;
 import org.apache.iotdb.db.queryengine.execution.fragment.FragmentInstanceContext;
 
+import org.apache.tsfile.read.telemetry.QueryExecutionTelemetry;
 import org.apache.tsfile.utils.RamUsageEstimator;
 
 import java.util.Objects;
@@ -101,6 +102,39 @@ public class OperatorContext extends CommonOperatorContext {
           .getFragmentInstanceContext()
           .recordAggregationOperatorFromRawDataCost(costTimeInNanos);
     }
+  }
+
+  @Override
+  public boolean isConfidentialQueryTelemetryEnabled() {
+    return queryTelemetry() != QueryExecutionTelemetry.NONE;
+  }
+
+  @Override
+  public void recordEncodedOperator(
+      String operatorType,
+      String encoding,
+      String mode,
+      String fallbackReason,
+      long materializedRows,
+      long materializedBytes) {
+    QueryExecutionTelemetry telemetry = queryTelemetry();
+    if (telemetry == QueryExecutionTelemetry.NONE) {
+      return;
+    }
+    telemetry.recordOperatorMode(
+        getFragmentId() + ":" + getPipelineId() + ":" + operatorId,
+        operatorType,
+        encoding,
+        mode,
+        fallbackReason,
+        materializedRows,
+        materializedBytes);
+  }
+
+  private QueryExecutionTelemetry queryTelemetry() {
+    return driverContext == null || driverContext.getFragmentInstanceContext() == null
+        ? QueryExecutionTelemetry.NONE
+        : driverContext.getFragmentInstanceContext().getQueryExecutionTelemetry();
   }
 
   @Override

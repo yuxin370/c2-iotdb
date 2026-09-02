@@ -1,0 +1,54 @@
+{
+  "contract_version": 1,
+  "purpose": "Formal RLE selectivity sweep over an unchanged 20-partition subset of the frozen root.test_5 corpus.",
+  "data_provenance": {
+    "transformation": "FILE_SUBSET_ONLY_NO_DECOMPRESSION_NO_REENCODING",
+    "first_time_partition": 1653,
+    "last_time_partition": 1672,
+    "time_partition_interval": 604800000
+  },
+  "selection_domain": {
+    "start_inclusive": 1000000000000,
+    "end_exclusive": 1011830400000,
+    "logical_span": 11830400000,
+    "fraction_denominator": "physical time span retained by the frozen partition subset"
+  },
+  "real_queries": [],
+  "synthetic_queries": [
+    {
+      "id": "RLE_SUBSET_TIME_001",
+      "encoding": "RLE",
+      "selection_fraction": 0.001,
+      "mechanism_requirement": "COMPRESSED_COLUMN_SCAN",
+      "sql": "SELECT AVG(s_0 + 0) FROM root.test_5.g_0.d_0 WHERE time >= 1000000000000 AND time < 1000011830400"
+    },
+    {
+      "id": "RLE_SUBSET_TIME_01",
+      "encoding": "RLE",
+      "selection_fraction": 0.01,
+      "mechanism_requirement": "COMPRESSED_COLUMN_SCAN",
+      "sql": "SELECT AVG(s_0 + 0) FROM root.test_5.g_0.d_0 WHERE time >= 1000000000000 AND time < 1000118304000"
+    },
+    {
+      "id": "RLE_SUBSET_TIME_10",
+      "encoding": "RLE",
+      "selection_fraction": 0.1,
+      "mechanism_requirement": "COMPRESSED_COLUMN_SCAN",
+      "sql": "SELECT AVG(s_0 + 0) FROM root.test_5.g_0.d_0 WHERE time >= 1000000000000 AND time < 1001183040000"
+    },
+    {
+      "id": "RLE_SUBSET_TIME_50",
+      "encoding": "RLE",
+      "selection_fraction": 0.5,
+      "mechanism_requirement": "COMPRESSED_COLUMN_SCAN",
+      "sql": "SELECT AVG(s_0 + 0) FROM root.test_5.g_0.d_0 WHERE time >= 1000000000000 AND time < 1005915200000"
+    },
+    {
+      "id": "RLE_SUBSET_TIME_100",
+      "encoding": "RLE",
+      "selection_fraction": 1.0,
+      "mechanism_requirement": "COMPRESSED_COLUMN_SCAN",
+      "sql": "SELECT AVG(s_0 + 0) FROM root.test_5.g_0.d_0 WHERE time >= 1000000000000 AND time < 1011830400000"
+    }
+  ]
+}

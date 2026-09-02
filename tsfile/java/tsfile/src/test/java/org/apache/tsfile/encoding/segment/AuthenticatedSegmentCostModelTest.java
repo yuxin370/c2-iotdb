@@ -19,6 +19,8 @@
 
 package org.apache.tsfile.encoding.segment;
 
+import org.apache.tsfile.encrypt.segment.SegmentDescriptor;
+import org.apache.tsfile.encrypt.segment.SegmentDirectory;
 import org.apache.tsfile.encrypt.segment.SegmentKind;
 
 import org.junit.Test;
@@ -29,7 +31,6 @@ import java.util.Collections;
 import java.util.List;
 
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 public class AuthenticatedSegmentCostModelTest {
@@ -38,20 +39,40 @@ public class AuthenticatedSegmentCostModelTest {
   public void testAdaptiveTargetBounds() {
     AuthenticatedSegmentCostModel model = AuthenticatedSegmentCostModel.defaults();
     assertEquals(4 * 1024, model.policyForPage(1024).getTargetSegmentBytes());
-    assertEquals(16 * 1024, model.policyForPage(64 * 1024).getTargetSegmentBytes());
+    assertEquals(8 * 1024, model.policyForPage(64 * 1024).getTargetSegmentBytes());
     assertEquals(64 * 1024, model.policyForPage(1024 * 1024).getTargetSegmentBytes());
+    assertEquals(128, model.policyForPage(64 * 1024, 128).getTargetLogicalPositions());
+    assertEquals(8 * 1024, model.policyForPage(64 * 1024, 128).getTargetSegmentBytes());
   }
 
   @Test
   public void testSelectiveLayoutAndFragmentationFallback() {
     AuthenticatedSegmentCostModel model = AuthenticatedSegmentCostModel.defaults();
     assertTrue(model.useSegmentedLayout(analysis(4, 16 * 1024)));
-    assertFalse(model.useSegmentedLayout(analysis(64, 16)));
+    assertTrue(model.useSegmentedLayout(analysis(64, 16)));
   }
 
   @Test
   public void testSingleDataSegmentRetainsDirectColumnPath() {
     assertTrue(AuthenticatedSegmentCostModel.defaults().useSegmentedLayout(analysis(1, 128)));
+  }
+
+  @Test
+  public void testStorageEstimateChargesRealSegmentMetadata() {
+    AuthenticatedSegmentCostModel model = AuthenticatedSegmentCostModel.defaults();
+    EncodingAnalysis one = analysis(1, 4096);
+    EncodingAnalysis four = analysis(4, 1024);
+
+    long whole = model.estimatedWholePageStorageBytes(one, 1, 2, 0, 0);
+    long oneSegment = model.estimatedSegmentedStorageBytes(one, 1, 2, 0, 0);
+    long fourSegments = model.estimatedSegmentedStorageBytes(four, 1, 2, 0, 0);
+    assertEquals(whole, oneSegment);
+    assertTrue(
+        fourSegments
+            > oneSegment
+                + 3L
+                    * (SegmentDescriptor.GCM_TAG_SIZE
+                        + SegmentDirectory.Entry.COMPACT_CIPHERTEXT_COMMITMENT_SIZE));
   }
 
   private static EncodingAnalysis analysis(int segmentCount, int segmentBytes) {

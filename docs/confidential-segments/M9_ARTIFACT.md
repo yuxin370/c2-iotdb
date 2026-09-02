@@ -17,18 +17,27 @@ schedule, environment records and the complete runner log. The corrected strict 
 2 of 4,176 B0/B0_REPEAT keys satisfy the frozen 1% noise envelope. This artifact therefore supports
 an honest invalid-run result, not a G1/G2/G3 PASS claim.
 
-## Full experiment entry point
+## Default focused experiment entry point
 
 From the repository root:
 
 ```bash
-M8_REAL_SENSOR_CSV=/home/tangyuxin/iotdb-homo/datasets/NAB-ea702d75cc2258d9d7dd35ca8e5e2539d71f3140/data/realKnownCause/machine_temperature_system_failure.csv \
-  benchmarks/confidential-segments/run_m8_system.sh
+benchmarks/confidential-segments/run_m8_system.sh
 ```
 
-The default is the frozen full protocol: 131,072 values, ten randomized paired repetitions, three
-concurrency levels, cold/warm cache and all seven variants. The runner refuses to append to an
-existing `system.csv`. Output defaults to a timestamped directory under
+The default `core` profile compares B0 and SECURE in three paired repetitions. It covers PLAIN,
+TS_2DIFF, RLE and DICTIONARY; aligned/non-aligned pages; UNCOMPRESSED/SNAPPY; pagination, filters
+and engine aggregations. It uses warm cache, one worker, ten measured queries and three warm-ups per
+case. Before measurement it runs focused correctness tests and a short B0/B0_REPEAT noise
+preflight. The resulting `compression.csv`, `query-throughput.csv` and `dashboard.md` report the
+requested correctness, storage and query-throughput comparison without running the publication
+matrix.
+
+Storage generation is deterministic and completes before the timing gate. If the noise preflight
+fails, the runner retains `compression.csv` and `storage.md`, exits nonzero and deliberately omits
+query-throughput conclusions.
+
+The runner refuses to append to an existing `system.csv`. Output defaults to a timestamped directory under
 `benchmarks/confidential-segments/artifacts/` and contains:
 
 - raw system and payload CSV;
@@ -41,6 +50,14 @@ existing `system.csv`. Output defaults to a timestamped directory under
 `M8_QUERIES_PER_WORKER`, `M8_WARMUP_QUERIES_PER_WORKER`, `M8_RANDOM_SEED` and
 `M8_BOOTSTRAP_SAMPLES` are recorded overrides. A full run refuses fewer than ten repetitions; the
 analyzer independently enforces the same floor and at least 1,000 bootstrap samples.
+
+The historical publication matrix is now explicit opt-in:
+
+```bash
+M8_PROFILE=full \
+M8_REAL_SENSOR_CSV=/home/tangyuxin/iotdb-homo/datasets/NAB-ea702d75cc2258d9d7dd35ca8e5e2539d71f3140/data/realKnownCause/machine_temperature_system_failure.csv \
+  benchmarks/confidential-segments/run_m8_system.sh
+```
 
 The full profile requires a pre-provisioned local copy of the pinned real machine-temperature
 series described in `REAL_SENSOR_DATASET.md`. The runner does not fetch or download the dataset: it

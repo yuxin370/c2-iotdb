@@ -20,6 +20,7 @@
 package org.apache.iotdb.db.queryengine.execution.aggregation;
 
 import org.apache.iotdb.calc.execution.aggregation.Accumulator;
+import org.apache.iotdb.calc.execution.operator.CommonOperatorContext;
 import org.apache.iotdb.commons.queryengine.plan.planner.plan.parameter.InputLocation;
 import org.apache.iotdb.db.i18n.DataNodeQueryMessages;
 import org.apache.iotdb.db.queryengine.plan.planner.plan.parameter.AggregationStep;
@@ -29,6 +30,7 @@ import org.apache.tsfile.block.column.ColumnBuilder;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.file.metadata.statistics.Statistics;
 import org.apache.tsfile.read.common.block.TsBlock;
+import org.apache.tsfile.read.telemetry.ColumnEncodingClassifier;
 import org.apache.tsfile.utils.BitMap;
 
 import java.util.Collections;
@@ -79,6 +81,29 @@ public class TreeAggregator {
         timeAndValueColumn[1 + i] = index == -1 ? timeAndValueColumn[0] : tsBlock.getColumn(index);
       }
       accumulator.addInput(timeAndValueColumn, bitMap);
+    }
+  }
+
+  public void recordEncodedInput(
+      TsBlock tsBlock, CommonOperatorContext operatorContext, String operatorType) {
+    if (!operatorContext.isConfidentialQueryTelemetryEnabled()) {
+      return;
+    }
+    for (InputLocation[] inputLocations : inputLocationList) {
+      for (InputLocation inputLocation : inputLocations) {
+        int valueIndex = inputLocation.getValueColumnIndex();
+        Column column = valueIndex == -1 ? tsBlock.getTimeColumn() : tsBlock.getColumn(valueIndex);
+        for (String encoding : ColumnEncodingClassifier.encodedTypes(column)) {
+          boolean direct = accumulator.supportsCompressedInput();
+          operatorContext.recordEncodedOperator(
+              operatorType,
+              encoding,
+              direct ? "DIRECT" : "SCALAR_FALLBACK",
+              direct ? "" : "unsupported_accumulator",
+              direct ? 0 : column.getPositionCount(),
+              direct ? 0 : column.getRetainedSizeInBytes());
+        }
+      }
     }
   }
 

@@ -23,6 +23,7 @@ import org.apache.tsfile.block.column.Column;
 import org.apache.tsfile.block.column.ColumnEncoding;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.i18n.Messages;
+import org.apache.tsfile.read.CompressedDomainReadConfig;
 import org.apache.tsfile.utils.Binary;
 import org.apache.tsfile.utils.RamUsageEstimator;
 import org.apache.tsfile.utils.TsPrimitiveType;
@@ -55,6 +56,7 @@ public final class SegmentedColumn implements Column {
   private Column[] segments;
   private int[] segmentOffsets;
   private int positionCount;
+  private long layoutVersion;
 
   public SegmentedColumn(TSDataType dataType, Column... segments) {
     this.dataType = requireNonNull(dataType);
@@ -77,6 +79,21 @@ public final class SegmentedColumn implements Column {
               "error.read.col_util_invalid_position", segmentIndex, segments.length + 1));
     }
     return segmentOffsets[segmentIndex];
+  }
+
+  /**
+   * Creates a query-local segment locator.
+   *
+   * <p>The cursor is deliberately not stored in the column: independent operators and concurrent
+   * readers can therefore share the encoded column without sharing mutable scan state.
+   */
+  public Cursor cursor() {
+    return new Cursor(CompressedDomainReadConfig.isHintIndexEnabled());
+  }
+
+  /** Creates a cursor with an explicit HintIndex mode for the paper's controlled ablation. */
+  public Cursor cursor(boolean hintIndexEnabled) {
+    return new Cursor(hintIndexEnabled);
   }
 
   @Override
@@ -134,8 +151,11 @@ public final class SegmentedColumn implements Column {
   @Override
   public boolean[] getBooleans() {
     boolean[] values = new boolean[positionCount];
-    for (int i = 0; i < positionCount; i++) {
-      values[i] = getBoolean(i);
+    int output = 0;
+    for (Column segment : segments) {
+      for (int i = 0; i < segment.getPositionCount(); i++) {
+        values[output++] = segment.getBoolean(i);
+      }
     }
     return values;
   }
@@ -143,8 +163,11 @@ public final class SegmentedColumn implements Column {
   @Override
   public int[] getInts() {
     int[] values = new int[positionCount];
-    for (int i = 0; i < positionCount; i++) {
-      values[i] = getInt(i);
+    int output = 0;
+    for (Column segment : segments) {
+      for (int i = 0; i < segment.getPositionCount(); i++) {
+        values[output++] = segment.getInt(i);
+      }
     }
     return values;
   }
@@ -152,8 +175,11 @@ public final class SegmentedColumn implements Column {
   @Override
   public long[] getLongs() {
     long[] values = new long[positionCount];
-    for (int i = 0; i < positionCount; i++) {
-      values[i] = getLong(i);
+    int output = 0;
+    for (Column segment : segments) {
+      for (int i = 0; i < segment.getPositionCount(); i++) {
+        values[output++] = segment.getLong(i);
+      }
     }
     return values;
   }
@@ -161,8 +187,11 @@ public final class SegmentedColumn implements Column {
   @Override
   public float[] getFloats() {
     float[] values = new float[positionCount];
-    for (int i = 0; i < positionCount; i++) {
-      values[i] = getFloat(i);
+    int output = 0;
+    for (Column segment : segments) {
+      for (int i = 0; i < segment.getPositionCount(); i++) {
+        values[output++] = segment.getFloat(i);
+      }
     }
     return values;
   }
@@ -170,8 +199,11 @@ public final class SegmentedColumn implements Column {
   @Override
   public double[] getDoubles() {
     double[] values = new double[positionCount];
-    for (int i = 0; i < positionCount; i++) {
-      values[i] = getDouble(i);
+    int output = 0;
+    for (Column segment : segments) {
+      for (int i = 0; i < segment.getPositionCount(); i++) {
+        values[output++] = segment.getDouble(i);
+      }
     }
     return values;
   }
@@ -179,8 +211,11 @@ public final class SegmentedColumn implements Column {
   @Override
   public Binary[] getBinaries() {
     Binary[] values = new Binary[positionCount];
-    for (int i = 0; i < positionCount; i++) {
-      values[i] = getBinary(i);
+    int output = 0;
+    for (Column segment : segments) {
+      for (int i = 0; i < segment.getPositionCount(); i++) {
+        values[output++] = segment.getBinary(i);
+      }
     }
     return values;
   }
@@ -188,8 +223,11 @@ public final class SegmentedColumn implements Column {
   @Override
   public Object[] getObjects() {
     Object[] values = new Object[positionCount];
-    for (int i = 0; i < positionCount; i++) {
-      values[i] = getObject(i);
+    int output = 0;
+    for (Column segment : segments) {
+      for (int i = 0; i < segment.getPositionCount(); i++) {
+        values[output++] = segment.getObject(i);
+      }
     }
     return values;
   }
@@ -356,14 +394,15 @@ public final class SegmentedColumn implements Column {
     List<Column> selectedSegments = new ArrayList<>();
     int selectionEnd = offset + length;
     int selectionIndex = offset;
+    Cursor cursor = cursor();
     while (selectionIndex < selectionEnd) {
       int sourcePosition = positions[selectionIndex];
-      int sourceSegmentIndex = getSegmentIndex(sourcePosition);
+      int sourceSegmentIndex = cursor.locate(sourcePosition);
       int groupEnd = selectionIndex + 1;
       while (groupEnd < selectionEnd) {
         int nextPosition = positions[groupEnd];
         checkValidPosition(nextPosition, positionCount);
-        if (getSegmentIndex(nextPosition) != sourceSegmentIndex) {
+        if (cursor.locate(nextPosition) != sourceSegmentIndex) {
           break;
         }
         groupEnd++;
@@ -469,6 +508,7 @@ public final class SegmentedColumn implements Column {
       segmentOffsets[i + 1] = (int) totalPositionCount;
     }
     positionCount = (int) totalPositionCount;
+    layoutVersion++;
   }
 
   private int getSegmentIndex(int position) {
@@ -486,6 +526,105 @@ public final class SegmentedColumn implements Column {
       }
     }
     throw new IllegalStateException();
+  }
+
+  /** Query-local equivalent of the paper's HintIndex. */
+  public final class Cursor {
+    private final boolean hintIndexEnabled;
+    private int segmentIndex;
+    private long observedLayoutVersion = layoutVersion;
+    private long lookupCount;
+    private long traversalSteps;
+
+    private Cursor(boolean hintIndexEnabled) {
+      this.hintIndexEnabled = hintIndexEnabled;
+    }
+
+    /** Returns the segment containing {@code position}. */
+    public int locate(int position) {
+      checkValidPosition(position, positionCount);
+      lookupCount++;
+      if (observedLayoutVersion != layoutVersion) {
+        segmentIndex = 0;
+        observedLayoutVersion = layoutVersion;
+      }
+      if (!hintIndexEnabled) {
+        segmentIndex = locateFromBeginning(position);
+        return segmentIndex;
+      }
+      if (containsAndCount(segmentIndex, position)) {
+        return segmentIndex;
+      }
+      int adjacent = segmentIndex + 1;
+      if (containsAndCount(adjacent, position)) {
+        segmentIndex = adjacent;
+        return segmentIndex;
+      }
+      adjacent = segmentIndex - 1;
+      if (containsAndCount(adjacent, position)) {
+        segmentIndex = adjacent;
+        return segmentIndex;
+      }
+      segmentIndex = locateByBinarySearch(position);
+      return segmentIndex;
+    }
+
+    /** Returns the position relative to the segment selected by {@link #locate(int)}. */
+    public int offsetInSegment(int position) {
+      int locatedSegment = locate(position);
+      return position - segmentOffsets[locatedSegment];
+    }
+
+    public boolean isHintIndexEnabled() {
+      return hintIndexEnabled;
+    }
+
+    public long getLookupCount() {
+      return lookupCount;
+    }
+
+    public long getTraversalSteps() {
+      return traversalSteps;
+    }
+
+    private int locateFromBeginning(int position) {
+      for (int candidate = 0; candidate < segments.length; candidate++) {
+        traversalSteps++;
+        if (contains(candidate, position)) {
+          return candidate;
+        }
+      }
+      throw new IllegalStateException();
+    }
+
+    private int locateByBinarySearch(int position) {
+      int low = 0;
+      int high = segments.length - 1;
+      while (low <= high) {
+        int middle = (low + high) >>> 1;
+        traversalSteps++;
+        if (position < segmentOffsets[middle]) {
+          high = middle - 1;
+        } else if (position >= segmentOffsets[middle + 1]) {
+          low = middle + 1;
+        } else {
+          return middle;
+        }
+      }
+      throw new IllegalStateException();
+    }
+
+    private boolean containsAndCount(int candidateSegment, int position) {
+      traversalSteps++;
+      return contains(candidateSegment, position);
+    }
+
+    private boolean contains(int candidateSegment, int position) {
+      return candidateSegment >= 0
+          && candidateSegment < segments.length
+          && position >= segmentOffsets[candidateSegment]
+          && position < segmentOffsets[candidateSegment + 1];
+    }
   }
 
   static boolean isStorageCompatible(TSDataType expected, TSDataType actual) {

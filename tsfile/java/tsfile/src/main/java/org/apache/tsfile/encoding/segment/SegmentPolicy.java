@@ -32,6 +32,7 @@ public final class SegmentPolicy {
 
   private final int naturalUnitsPerSegment;
   private final int targetSegmentBytes;
+  private final int targetLogicalPositions;
   private final int maxPageBytes;
   private final int maxLogicalPositions;
 
@@ -44,10 +45,26 @@ public final class SegmentPolicy {
       int targetSegmentBytes,
       int maxPageBytes,
       int maxLogicalPositions) {
+    this(
+        naturalUnitsPerSegment,
+        targetSegmentBytes,
+        targetSegmentBytes == 0 ? maxLogicalPositions : targetSegmentBytes,
+        maxPageBytes,
+        maxLogicalPositions);
+  }
+
+  public SegmentPolicy(
+      int naturalUnitsPerSegment,
+      int targetSegmentBytes,
+      int targetLogicalPositions,
+      int maxPageBytes,
+      int maxLogicalPositions) {
     if (naturalUnitsPerSegment <= 0
         || (targetSegmentBytes != 0
             && (targetSegmentBytes < MIN_TARGET_SEGMENT_BYTES
                 || targetSegmentBytes > MAX_TARGET_SEGMENT_BYTES))
+        || targetLogicalPositions <= 0
+        || targetLogicalPositions > maxLogicalPositions
         || maxPageBytes <= 0
         || maxPageBytes > DEFAULT_MAX_PAGE_BYTES
         || maxLogicalPositions <= 0
@@ -56,6 +73,7 @@ public final class SegmentPolicy {
     }
     this.naturalUnitsPerSegment = naturalUnitsPerSegment;
     this.targetSegmentBytes = targetSegmentBytes;
+    this.targetLogicalPositions = targetLogicalPositions;
     this.maxPageBytes = maxPageBytes;
     this.maxLogicalPositions = maxLogicalPositions;
   }
@@ -64,7 +82,9 @@ public final class SegmentPolicy {
     return new SegmentPolicy(1, DEFAULT_MAX_PAGE_BYTES, DEFAULT_MAX_LOGICAL_POSITIONS);
   }
 
-  /** Creates a byte-target policy while retaining natural units as indivisible atoms. */
+  /**
+   * Creates a byte target and an equal logical-position cap for highly compressed natural units.
+   */
   public static SegmentPolicy targetBytes(int targetSegmentBytes) {
     return new SegmentPolicy(
         Integer.MAX_VALUE,
@@ -80,6 +100,10 @@ public final class SegmentPolicy {
   /** Zero means that only the natural-unit count controls grouping. */
   public int getTargetSegmentBytes() {
     return targetSegmentBytes;
+  }
+
+  public int getTargetLogicalPositions() {
+    return targetLogicalPositions;
   }
 
   public int getMaxPageBytes() {

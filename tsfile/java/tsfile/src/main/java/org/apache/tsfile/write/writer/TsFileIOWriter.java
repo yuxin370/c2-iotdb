@@ -209,14 +209,22 @@ public class TsFileIOWriter implements AutoCloseable {
     }
     this.out = FSFactoryProducer.getFileOutputFactory().getTsFileOutput(file.getPath(), false);
     this.file = file;
-    this.authenticatedTsFileConfig = secureConfig;
-    this.dataEncryptParam = new EncryptParameter("org.apache.tsfile.encrypt.UNENCRYPTED", null);
-    setEncryptParam("0", "org.apache.tsfile.encrypt.UNENCRYPTED", null);
-    preserveDataEncryptParam = true;
+    configureAuthenticatedFile(secureConfig);
     if (resourceLogger.isDebugEnabled()) {
       resourceLogger.debug("{} secure writer is opened.", file.getName());
     }
     startFile();
+  }
+
+  /** Configures a subclass that owns file creation before {@link #startFile()} is called. */
+  protected final void configureAuthenticatedFile(AuthenticatedTsFileConfig secureConfig) {
+    if (secureConfig == null || authenticatedTsFileConfig != null || authenticatedSession != null) {
+      throw new IllegalArgumentException();
+    }
+    authenticatedTsFileConfig = secureConfig;
+    dataEncryptParam = new EncryptParameter("org.apache.tsfile.encrypt.UNENCRYPTED", null);
+    setEncryptParam("0", "org.apache.tsfile.encrypt.UNENCRYPTED", null);
+    preserveDataEncryptParam = true;
   }
 
   /**

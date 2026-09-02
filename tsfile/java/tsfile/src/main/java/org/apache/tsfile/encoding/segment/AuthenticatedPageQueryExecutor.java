@@ -24,6 +24,7 @@ import org.apache.tsfile.encoding.segment.QueryIntent.Aggregation;
 import org.apache.tsfile.encoding.segment.QueryIntent.ScanOrder;
 import org.apache.tsfile.encoding.segment.QueryIntent.ValuePredicateCapability;
 import org.apache.tsfile.encoding.segment.QueryPlan.Phase;
+import org.apache.tsfile.encrypt.segment.AuthenticatedQueryExecutionMode;
 import org.apache.tsfile.encrypt.segment.AuthenticatedSegmentContainer;
 import org.apache.tsfile.encrypt.segment.AuthenticatedSegmentSelector;
 import org.apache.tsfile.encrypt.segment.FileCryptoContext;
@@ -39,16 +40,19 @@ import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.read.common.block.column.NullColumn;
 import org.apache.tsfile.read.common.block.column.SegmentedColumnBuilder;
 import org.apache.tsfile.read.filter.basic.EncodedColumnFilterUtils;
+import org.apache.tsfile.read.telemetry.QueryExecutionTelemetry;
+import org.apache.tsfile.utils.BitMap;
 
 import java.io.IOException;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 
 /** Transactional page-query bridge: either a complete authenticated result is returned or none. */
 public final class AuthenticatedPageQueryExecutor {
+
+  @FunctionalInterface
+  public interface SelectionLoader {
+    void load(SegmentSelection selection) throws IOException;
+  }
 
   private final AuthenticatedEncodingPageCodec pageCodec;
   private final AuthenticatedSegmentSelector selector = new AuthenticatedSegmentSelector();
@@ -76,6 +80,69 @@ public final class AuthenticatedPageQueryExecutor {
     if (container == null || intent == null || adapter == null || dataType == null) {
       malformed();
     }
+    return executeInternal(
+        container,
+        intent,
+        adapter,
+        dataType,
+        selection -> {},
+        AuthenticatedQueryExecutionMode.SEGMENT_AEAD_SELECTIVE,
+        QueryExecutionTelemetry.NONE);
+  }
+
+  /** Plans against an authenticated directory and loads only each dependency-closed selection. */
+  public QueryResult executeSelective(
+      AuthenticatedSegmentContainer container,
+      QueryIntent intent,
+      EncodingSegmentAdapter adapter,
+      TSDataType dataType,
+      SelectionLoader loader)
+      throws IOException {
+    if (loader == null) {
+      malformed();
+    }
+    return executeSegmented(
+        container,
+        intent,
+        adapter,
+        dataType,
+        loader,
+        AuthenticatedQueryExecutionMode.SEGMENT_AEAD_SELECTIVE,
+        QueryExecutionTelemetry.NONE);
+  }
+
+  /** Executes one of the two same-layout segment read policies. */
+  public QueryResult executeSegmented(
+      AuthenticatedSegmentContainer container,
+      QueryIntent intent,
+      EncodingSegmentAdapter adapter,
+      TSDataType dataType,
+      SelectionLoader loader,
+      AuthenticatedQueryExecutionMode executionMode,
+      QueryExecutionTelemetry queryTelemetry)
+      throws IOException {
+    if (loader == null
+        || queryTelemetry == null
+        || (executionMode != AuthenticatedQueryExecutionMode.SEGMENT_AEAD_ALL
+            && executionMode != AuthenticatedQueryExecutionMode.SEGMENT_AEAD_SELECTIVE)) {
+      malformed();
+    }
+    return executeInternal(
+        container, intent, adapter, dataType, loader, executionMode, queryTelemetry);
+  }
+
+  private QueryResult executeInternal(
+      AuthenticatedSegmentContainer container,
+      QueryIntent intent,
+      EncodingSegmentAdapter adapter,
+      TSDataType dataType,
+      SelectionLoader loader,
+      AuthenticatedQueryExecutionMode executionMode,
+      QueryExecutionTelemetry queryTelemetry)
+      throws IOException {
+    if (container == null || intent == null || adapter == null || dataType == null) {
+      malformed();
+    }
     QueryPlan initial = extractor.extract(container, intent);
     if (initial.requiresWholePageFallback()) {
       telemetry.record(
@@ -87,12 +154,14 @@ public final class AuthenticatedPageQueryExecutor {
 
     try (VerifiedDependencySet dependencies = new VerifiedDependencySet()) {
       AlignedBitmapIndex bitmap = null;
+      SegmentSelection bitmapSelection = null;
       QueryPlan plan = initial;
       if (plan.getPhase() == Phase.ALIGNED_BITMAP) {
-        SegmentSelection bitmapSelection =
-            selector.select(container.getDirectory(), plan.getSelectionRequirement());
+        bitmapSelection =
+            select(container.getDirectory(), plan.getSelectionRequirement(), executionMode);
+        loader.load(bitmapSelection);
         pageCodec.openDependencyInto(
-            container, bitmapSelection, SegmentKind.ALIGNED_BITMAP, dependencies);
+            container, bitmapSelection, SegmentKind.ALIGNED_BITMAP, dependencies, queryTelemetry);
         bitmap = AlignedBitmapIndex.parse(dependencies.requireKind(SegmentKind.ALIGNED_BITMAP));
         if (bitmap.getRowCount() != container.getDirectory().getLogicalCount()) {
           malformed();
@@ -112,11 +181,16 @@ public final class AuthenticatedPageQueryExecutor {
         result = emptyResult(plan, intent, dataType);
       } else if (plan.getPhase() == Phase.METADATA_ONLY) {
         result = metadataResult(plan, intent, dataType, bitmap);
+        if (bitmapSelection != null) {
+          result = result.withSelection(bitmapSelection);
+        }
       } else {
         SegmentSelection selection =
-            selector.select(container.getDirectory(), plan.getSelectionRequirement());
+            select(container.getDirectory(), plan.getSelectionRequirement(), executionMode);
+        loader.load(selection);
         Column opened =
-            pageCodec.openColumns(container, selection, adapter, dataType, dependencies);
+            pageCodec.openColumns(
+                container, selection, adapter, dataType, dependencies, queryTelemetry);
         CroppedData valueData = cropData(opened, selection, plan.getValueRanges(), dataType);
         CroppedData candidate =
             intent.isAligned()
@@ -133,6 +207,15 @@ public final class AuthenticatedPageQueryExecutor {
       telemetry.record(SecureTelemetry.Event.QUERY_ABORTED, 1, 0);
       throw e;
     }
+  }
+
+  private SegmentSelection select(
+      SegmentDirectory directory,
+      QueryRequirement requirement,
+      AuthenticatedQueryExecutionMode executionMode) {
+    return executionMode == AuthenticatedQueryExecutionMode.SEGMENT_AEAD_ALL
+        ? selector.selectAll(directory)
+        : selector.select(directory, requirement);
   }
 
   /**
@@ -168,15 +251,15 @@ public final class AuthenticatedPageQueryExecutor {
         return PairedQueryResult.fallback(time.getPlan(), availableCiphertextBytes);
       }
       QueryIntent restrictedValue =
-          valueIntent.restrictToLogicalPositions(time.getLogicalPositions());
+          valueIntent.restrictToLogicalRanges(time.getLogicalPositionRanges());
       QueryResult value = execute(valueContainer, restrictedValue, valueAdapter, valueDataType);
       if (!value.isCommitted()) {
         return PairedQueryResult.fallback(value.getPlan(), availableCiphertextBytes);
       }
       Column matchedTime =
-          value.getLogicalPositions().length == 0
+          value.getLogicalPositionCount() == 0
               ? null
-              : selectMatchingTime(time, value.getLogicalPositions());
+              : selectMatchingTime(time, value.getLogicalPositionRanges());
       long authenticatedCiphertextBytes =
           Math.addExact(
               time.getAuthenticatedCiphertextBytes(), value.getAuthenticatedCiphertextBytes());
@@ -202,26 +285,26 @@ public final class AuthenticatedPageQueryExecutor {
         second.getDirectory().getCiphertextAreaLength());
   }
 
-  private static Column selectMatchingTime(QueryResult time, long[] valuePositions) {
+  private static Column selectMatchingTime(QueryResult time, LogicalPositionRanges valuePositions) {
     if (!time.hasColumn()) {
       malformed();
     }
-    long[] timePositions = time.getLogicalPositions();
-    Map<Long, Integer> timeIndex = new HashMap<>();
-    for (int i = 0; i < timePositions.length; i++) {
-      if (timeIndex.put(timePositions[i], i) != null) {
-        malformed();
-      }
+    return selectMatchingColumn(time.getColumn(), time.getLogicalPositionRanges(), valuePositions);
+  }
+
+  private static Column selectMatchingColumn(
+      Column source,
+      LogicalPositionRanges sourcePositions,
+      LogicalPositionRanges selectedPositions) {
+    if (source.getPositionCount() != sourcePositions.getPositionCount()) {
+      malformed();
     }
-    int[] positions = new int[valuePositions.length];
-    for (int i = 0; i < valuePositions.length; i++) {
-      Integer position = timeIndex.get(valuePositions[i]);
-      if (position == null) {
-        malformed();
-      }
-      positions[i] = position;
+    try {
+      return sourcePositions.selectFrom(source, selectedPositions);
+    } catch (IllegalArgumentException e) {
+      malformed();
+      return null;
     }
-    return time.getColumn().getPositions(positions, 0, positions.length);
   }
 
   private static QueryResult emptyResult(QueryPlan plan, QueryIntent intent, TSDataType dataType) {
@@ -229,7 +312,7 @@ public final class AuthenticatedPageQueryExecutor {
         intent.isProjected() && intent.getAggregation() == Aggregation.NONE
             ? NullColumn.create(dataType, 0)
             : null;
-    return QueryResult.committed(plan, column, new long[0], 0, null, 0);
+    return QueryResult.committed(plan, column, LogicalPositionRanges.empty(), 0, null, 0);
   }
 
   private static QueryResult metadataResult(
@@ -239,36 +322,37 @@ public final class AuthenticatedPageQueryExecutor {
           intent.isAligned()
               ? countAlignedNonNull(plan.getRowRanges(), bitmap)
               : plan.getCandidateRowCount();
-      return QueryResult.committed(plan, null, new long[0], count, null, 0);
+      return QueryResult.committed(plan, null, LogicalPositionRanges.empty(), count, null, 0);
     }
-    long[] logicalPositions = positions(plan.getRowRanges());
+    LogicalPositionRanges logicalPositions =
+        LogicalPositionRanges.fromRanges(plan.getRowRanges(), intent.getScanOrder());
     Column column = null;
     if (intent.isProjected()) {
       if (!intent.isAligned() || !plan.getValueRanges().isEmpty()) {
         throw new IllegalStateException("Data-bearing metadata plan");
       }
-      column = NullColumn.create(dataType, logicalPositions.length);
-      if (intent.getScanOrder() == ScanOrder.DESCENDING) {
-        reverse(logicalPositions);
-      }
+      column = NullColumn.create(dataType, logicalPositions.getPositionCount());
     }
-    return QueryResult.committed(plan, column, logicalPositions, logicalPositions.length, null, 0);
+    return QueryResult.committed(
+        plan, column, logicalPositions, logicalPositions.getPositionCount(), null, 0);
   }
 
   private static QueryResult finishData(
       QueryPlan plan, QueryIntent intent, CroppedData candidate, SegmentSelection selection) {
     int positionCount = candidate.column.getPositionCount();
-    boolean[] selected = new boolean[positionCount];
-    Arrays.fill(selected, true);
+    BitMap selected = new BitMap(positionCount);
+    selected.markAll();
 
     if (intent.isTimeColumn() && !intent.getTimeRanges().isEmpty()) {
       if (candidate.column.getDataType() != TSDataType.INT64
           && candidate.column.getDataType() != TSDataType.TIMESTAMP) {
         malformed();
       }
-      for (int i = 0; i < positionCount; i++) {
-        selected[i] = matchesTime(candidate.column.getLong(i), intent.getTimeRanges());
-      }
+      selected =
+          EncodedColumnFilterUtils.satisfy(
+              candidate.column,
+              selected,
+              (column, position) -> matchesTime(column.getLong(position), intent.getTimeRanges()));
     }
     if (intent.getValuePredicateCapability() == ValuePredicateCapability.ENCODED_COLUMN) {
       selected =
@@ -276,44 +360,110 @@ public final class AuthenticatedPageQueryExecutor {
     } else if (intent.getValuePredicateCapability()
         == ValuePredicateCapability.MATERIALIZATION_REQUIRED) {
       for (int i = 0; i < positionCount; i++) {
-        selected[i] =
-            selected[i]
-                && !candidate.column.isNull(i)
-                && intent.getValuePredicate().test(candidate.column, i);
+        if (selected.isMarked(i)
+            && (candidate.column.isNull(i)
+                || !intent.getValuePredicate().test(candidate.column, i))) {
+          selected.unmark(i);
+        }
       }
     }
 
     long offset = plan.isPaginationPending() ? intent.getOffset() : 0;
     long limit = plan.isPaginationPending() ? intent.getLimit() : Long.MAX_VALUE;
-    int[] resultIndexes = selectedIndexes(selected, intent.getScanOrder(), offset, limit);
-    long[] logicalPositions = new long[resultIndexes.length];
-    for (int i = 0; i < resultIndexes.length; i++) {
-      logicalPositions[i] = candidate.logicalPositions[resultIndexes[i]];
-    }
-
-    long resultCount;
-    if (intent.getAggregation() == Aggregation.COUNT) {
-      resultCount = 0;
-      for (int index : resultIndexes) {
-        if (!candidate.column.isNull(index)) {
-          resultCount++;
-        }
-      }
-    } else {
-      resultCount = resultIndexes.length;
-    }
-
-    Column resultColumn = null;
-    if (intent.getAggregation() != Aggregation.COUNT
-        && (intent.isProjected() || intent.getAggregation() != Aggregation.NONE)) {
-      if (isIdentitySelection(resultIndexes, positionCount)) {
-        resultColumn = candidate.column;
-      } else {
-        resultColumn = candidate.column.getPositions(resultIndexes, 0, resultIndexes.length);
-      }
-    }
+    // The aligned non-null window has already chosen the correct end of the bitmap. Keep the
+    // committed page in physical order; the query dataset owns final ascending/descending output.
+    ScanOrder outputOrder =
+        intent.isAlignedNonNullPagination() ? ScanOrder.ASCENDING : intent.getScanOrder();
+    boolean columnRequired =
+        intent.getAggregation() != Aggregation.COUNT
+            && (intent.isProjected() || intent.getAggregation() != Aggregation.NONE);
+    SelectedRows rows = selectRows(candidate, selected, outputOrder, offset, limit, columnRequired);
+    long resultCount =
+        intent.getAggregation() == Aggregation.COUNT ? rows.nonNullCount : rows.positionCount;
     return QueryResult.committed(
-        plan, resultColumn, logicalPositions, resultCount, selection, selectedBytes(selection));
+        plan, rows.column, rows.logicalPositions, resultCount, selection, selectedBytes(selection));
+  }
+
+  private static SelectedRows selectRows(
+      CroppedData candidate,
+      BitMap selected,
+      ScanOrder outputOrder,
+      long offset,
+      long limit,
+      boolean columnRequired) {
+    int selectedCount = countSelected(selected, outputOrder, offset, limit);
+    if (selectedCount == 0) {
+      return new SelectedRows(
+          columnRequired ? NullColumn.create(candidate.column.getDataType(), 0) : null,
+          LogicalPositionRanges.empty(),
+          0,
+          0);
+    }
+
+    LogicalPositionRanges.Builder logicalPositions = LogicalPositionRanges.builder(outputOrder);
+    SegmentedColumnBuilder columnBuilder =
+        columnRequired && outputOrder == ScanOrder.ASCENDING
+            ? new SegmentedColumnBuilder(null, selectedCount, candidate.column.getDataType())
+            : null;
+    int[] descendingIndexes =
+        columnRequired && outputOrder == ScanOrder.DESCENDING ? new int[selectedCount] : null;
+    int position = outputOrder == ScanOrder.ASCENDING ? 0 : selected.getSize() - 1;
+    int step = outputOrder == ScanOrder.ASCENDING ? 1 : -1;
+    long skipped = 0;
+    int output = 0;
+    int nonNullCount = 0;
+    int rangeStart = -1;
+    int rangeLength = 0;
+    while (position >= 0 && position < selected.getSize() && output < selectedCount) {
+      if (!selected.isMarked(position)) {
+        position += step;
+        continue;
+      }
+      if (skipped < offset) {
+        skipped++;
+        position += step;
+        continue;
+      }
+      logicalPositions.addPosition(candidate.logicalPositions.getPosition(position));
+      if (!candidate.column.isNull(position)) {
+        nonNullCount++;
+      }
+      if (columnBuilder != null) {
+        if (rangeStart < 0) {
+          rangeStart = position;
+          rangeLength = 1;
+        } else if (position == rangeStart + rangeLength) {
+          rangeLength++;
+        } else {
+          columnBuilder.appendRange(candidate.column, rangeStart, rangeLength);
+          rangeStart = position;
+          rangeLength = 1;
+        }
+      } else if (descendingIndexes != null) {
+        descendingIndexes[output] = position;
+      }
+      output++;
+      position += step;
+    }
+    if (output != selectedCount) {
+      malformed();
+    }
+    Column resultColumn = null;
+    if (columnBuilder != null) {
+      if (rangeStart >= 0) {
+        columnBuilder.appendRange(candidate.column, rangeStart, rangeLength);
+      }
+      resultColumn =
+          selectedCount == candidate.column.getPositionCount()
+                  && offset == 0
+                  && limit >= selectedCount
+              ? candidate.column
+              : columnBuilder.build();
+    } else if (descendingIndexes != null) {
+      // Descending output is a final ordering boundary; Column has no reverse-region view.
+      resultColumn = candidate.column.getPositions(descendingIndexes, 0, descendingIndexes.length);
+    }
+    return new SelectedRows(resultColumn, logicalPositions.build(), selectedCount, nonNullCount);
   }
 
   private static CroppedData cropData(
@@ -321,9 +471,12 @@ public final class AuthenticatedPageQueryExecutor {
       SegmentSelection selection,
       List<QueryRequirement.LogicalRange> exactRanges,
       TSDataType dataType) {
+    int selectedCount = Math.toIntExact(countSelectedPositions(selection, exactRanges));
+    SegmentedColumnBuilder cropped = new SegmentedColumnBuilder(null, selectedCount, dataType);
+    LogicalPositionRanges.Builder logicalPositions =
+        LogicalPositionRanges.builder(ScanOrder.ASCENDING);
     int openedOffset = 0;
-    List<Integer> sourcePositions = new ArrayList<>();
-    List<Long> logicalPositions = new ArrayList<>();
+    int output = 0;
     for (SegmentDirectory.Entry entry : selection.getSelectedEntries()) {
       SegmentDescriptor descriptor = entry.getDescriptor();
       if (!isDataSegment(descriptor.getSegmentKind())) {
@@ -334,9 +487,12 @@ public final class AuthenticatedPageQueryExecutor {
       for (QueryRequirement.LogicalRange range : exactRanges) {
         long start = Math.max(segmentStart, range.getStartInclusive());
         long end = Math.min(segmentEnd, range.getEndExclusive());
-        for (long logical = start; logical < end; logical++) {
-          sourcePositions.add(Math.addExact(openedOffset, Math.toIntExact(logical - segmentStart)));
-          logicalPositions.add(logical);
+        if (start < end) {
+          int length = Math.toIntExact(end - start);
+          cropped.appendRange(
+              opened, Math.addExact(openedOffset, Math.toIntExact(start - segmentStart)), length);
+          logicalPositions.addRange(start, end);
+          output = Math.addExact(output, length);
         }
       }
       openedOffset = Math.addExact(openedOffset, descriptor.getLogicalCount());
@@ -344,17 +500,32 @@ public final class AuthenticatedPageQueryExecutor {
     if (openedOffset != opened.getPositionCount()) {
       malformed();
     }
-    int[] positions = new int[sourcePositions.size()];
-    long[] logical = new long[logicalPositions.size()];
-    for (int i = 0; i < positions.length; i++) {
-      positions[i] = sourcePositions.get(i);
-      logical[i] = logicalPositions.get(i);
+    if (output != selectedCount) {
+      malformed();
     }
-    Column cropped =
-        positions.length == 0
-            ? NullColumn.create(dataType, 0)
-            : opened.getPositions(positions, 0, positions.length);
-    return new CroppedData(cropped, logical);
+    Column croppedColumn = selectedCount == opened.getPositionCount() ? opened : cropped.build();
+    return new CroppedData(croppedColumn, logicalPositions.build());
+  }
+
+  private static long countSelectedPositions(
+      SegmentSelection selection, List<QueryRequirement.LogicalRange> exactRanges) {
+    long count = 0;
+    for (SegmentDirectory.Entry entry : selection.getSelectedEntries()) {
+      SegmentDescriptor descriptor = entry.getDescriptor();
+      if (!isDataSegment(descriptor.getSegmentKind())) {
+        continue;
+      }
+      long segmentStart = descriptor.getLogicalStart();
+      long segmentEnd = Math.addExact(segmentStart, descriptor.getLogicalCount());
+      for (QueryRequirement.LogicalRange range : exactRanges) {
+        long start = Math.max(segmentStart, range.getStartInclusive());
+        long end = Math.min(segmentEnd, range.getEndExclusive());
+        if (start < end) {
+          count = Math.addExact(count, end - start);
+        }
+      }
+    }
+    return count;
   }
 
   private static CroppedData rehydrateAligned(
@@ -366,9 +537,8 @@ public final class AuthenticatedPageQueryExecutor {
       malformed();
     }
     int rowCount = Math.toIntExact(count(rowRanges));
-    long[] rows = new long[rowCount];
+    LogicalPositionRanges rows = LogicalPositionRanges.fromRanges(rowRanges, ScanOrder.ASCENDING);
     SegmentedColumnBuilder builder = new SegmentedColumnBuilder(null, rowCount, dataType);
-    int rowOutput = 0;
     int valueInput = 0;
     for (QueryRequirement.LogicalRange range : rowRanges) {
       for (long rowValue = range.getStartInclusive(); rowValue < range.getEndExclusive(); ) {
@@ -380,16 +550,13 @@ public final class AuthenticatedPageQueryExecutor {
           runEnd++;
         }
         int runLength = Math.toIntExact(runEnd - rowValue);
-        for (int i = 0; i < runLength; i++) {
-          rows[rowOutput++] = rowValue + i;
-        }
         if (isNull) {
           builder.appendNulls(runLength);
         } else {
           for (int i = 0; i < runLength; i++) {
             int expectedOrdinal = bitmap.valueOrdinalBefore(row + i);
-            if (valueInput + i >= values.logicalPositions.length
-                || values.logicalPositions[valueInput + i] != expectedOrdinal) {
+            if (valueInput + i >= values.logicalPositions.getPositionCount()
+                || values.logicalPositions.getPosition(valueInput + i) != expectedOrdinal) {
               malformed();
             }
           }
@@ -399,45 +566,28 @@ public final class AuthenticatedPageQueryExecutor {
         rowValue = runEnd;
       }
     }
-    if (valueInput != values.column.getPositionCount() || rowOutput != rowCount) {
+    if (valueInput != values.column.getPositionCount() || rows.getPositionCount() != rowCount) {
       malformed();
     }
     return new CroppedData(builder.build(), rows);
   }
 
-  private static int[] selectedIndexes(
-      boolean[] selected, ScanOrder order, long offset, long limit) {
-    if (limit == 0) {
-      return new int[0];
-    }
-    List<Integer> indexes = new ArrayList<>();
+  private static int countSelected(BitMap selected, ScanOrder order, long offset, long limit) {
     long skipped = 0;
-    if (order == ScanOrder.ASCENDING) {
-      for (int i = 0; i < selected.length && indexes.size() < limit; i++) {
-        if (!selected[i]) {
-          continue;
+    int count = 0;
+    int position = order == ScanOrder.ASCENDING ? 0 : selected.getSize() - 1;
+    int step = order == ScanOrder.ASCENDING ? 1 : -1;
+    while (position >= 0 && position < selected.getSize() && count < limit) {
+      if (selected.isMarked(position)) {
+        if (skipped < offset) {
+          skipped++;
+        } else {
+          count++;
         }
-        if (skipped++ < offset) {
-          continue;
-        }
-        indexes.add(i);
       }
-    } else {
-      for (int i = selected.length - 1; i >= 0 && indexes.size() < limit; i--) {
-        if (!selected[i]) {
-          continue;
-        }
-        if (skipped++ < offset) {
-          continue;
-        }
-        indexes.add(i);
-      }
+      position += step;
     }
-    int[] result = new int[indexes.size()];
-    for (int i = 0; i < result.length; i++) {
-      result[i] = indexes.get(i);
-    }
-    return result;
+    return count;
   }
 
   private static boolean matchesTime(long timestamp, List<QueryRequirement.TimeRange> ranges) {
@@ -447,18 +597,6 @@ public final class AuthenticatedPageQueryExecutor {
       }
     }
     return false;
-  }
-
-  private static boolean isIdentitySelection(int[] indexes, int positionCount) {
-    if (indexes.length != positionCount) {
-      return false;
-    }
-    for (int i = 0; i < indexes.length; i++) {
-      if (indexes[i] != i) {
-        return false;
-      }
-    }
-    return true;
   }
 
   private static long countAlignedNonNull(
@@ -474,19 +612,6 @@ public final class AuthenticatedPageQueryExecutor {
       count = Math.addExact(count, values.getCount());
     }
     return count;
-  }
-
-  private static long[] positions(List<QueryRequirement.LogicalRange> ranges) {
-    long[] result = new long[Math.toIntExact(count(ranges))];
-    int index = 0;
-    for (QueryRequirement.LogicalRange range : ranges) {
-      for (long position = range.getStartInclusive();
-          position < range.getEndExclusive();
-          position++) {
-        result[index++] = position;
-      }
-    }
-    return result;
   }
 
   private static long count(List<QueryRequirement.LogicalRange> ranges) {
@@ -506,18 +631,7 @@ public final class AuthenticatedPageQueryExecutor {
   }
 
   private static boolean isDataSegment(SegmentKind kind) {
-    return kind == SegmentKind.WHOLE_PAGE
-        || kind == SegmentKind.RLE_RUNS
-        || kind == SegmentKind.DICT_IDS
-        || kind == SegmentKind.TS2DIFF_PACKS;
-  }
-
-  private static void reverse(long[] values) {
-    for (int left = 0, right = values.length - 1; left < right; left++, right--) {
-      long temporary = values[left];
-      values[left] = values[right];
-      values[right] = temporary;
-    }
+    return kind.isData();
   }
 
   private static void malformed() {
@@ -526,10 +640,10 @@ public final class AuthenticatedPageQueryExecutor {
 
   private static final class CroppedData {
     private final Column column;
-    private final long[] logicalPositions;
+    private final LogicalPositionRanges logicalPositions;
 
-    private CroppedData(Column column, long[] logicalPositions) {
-      if (column.getPositionCount() != logicalPositions.length) {
+    private CroppedData(Column column, LogicalPositionRanges logicalPositions) {
+      if (column.getPositionCount() != logicalPositions.getPositionCount()) {
         malformed();
       }
       this.column = column;
@@ -537,10 +651,32 @@ public final class AuthenticatedPageQueryExecutor {
     }
   }
 
+  private static final class SelectedRows {
+    private final Column column;
+    private final LogicalPositionRanges logicalPositions;
+    private final int positionCount;
+    private final int nonNullCount;
+
+    private SelectedRows(
+        Column column,
+        LogicalPositionRanges logicalPositions,
+        int positionCount,
+        int nonNullCount) {
+      if (logicalPositions.getPositionCount() != positionCount
+          || (column != null && column.getPositionCount() != positionCount)) {
+        malformed();
+      }
+      this.column = column;
+      this.logicalPositions = logicalPositions;
+      this.positionCount = positionCount;
+      this.nonNullCount = nonNullCount;
+    }
+  }
+
   public static final class QueryResult {
     private final QueryPlan plan;
     private final Column column;
-    private final long[] logicalPositions;
+    private final LogicalPositionRanges logicalPositions;
     private final long count;
     private final SegmentSelection selection;
     private final long authenticatedCiphertextBytes;
@@ -550,15 +686,23 @@ public final class AuthenticatedPageQueryExecutor {
     private QueryResult(
         QueryPlan plan,
         Column column,
-        long[] logicalPositions,
+        LogicalPositionRanges logicalPositions,
         long count,
         SegmentSelection selection,
         long authenticatedCiphertextBytes,
         long availableCiphertextBytes,
         boolean committed) {
+      if (plan == null
+          || logicalPositions == null
+          || (column != null && column.getPositionCount() != logicalPositions.getPositionCount())
+          || count < 0
+          || authenticatedCiphertextBytes < 0
+          || availableCiphertextBytes < 0) {
+        malformed();
+      }
       this.plan = plan;
       this.column = column;
-      this.logicalPositions = Arrays.copyOf(logicalPositions, logicalPositions.length);
+      this.logicalPositions = logicalPositions;
       this.count = count;
       this.selection = selection;
       this.authenticatedCiphertextBytes = authenticatedCiphertextBytes;
@@ -569,7 +713,7 @@ public final class AuthenticatedPageQueryExecutor {
     private static QueryResult committed(
         QueryPlan plan,
         Column column,
-        long[] positions,
+        LogicalPositionRanges positions,
         long count,
         SegmentSelection selection,
         long bytes) {
@@ -577,7 +721,8 @@ public final class AuthenticatedPageQueryExecutor {
     }
 
     private static QueryResult fallback(QueryPlan plan, long availableCiphertextBytes) {
-      return new QueryResult(plan, null, new long[0], 0, null, 0, availableCiphertextBytes, false);
+      return new QueryResult(
+          plan, null, LogicalPositionRanges.empty(), 0, null, 0, availableCiphertextBytes, false);
     }
 
     private QueryResult withAvailableCiphertextBytes(long availableCiphertextBytes) {
@@ -588,6 +733,21 @@ public final class AuthenticatedPageQueryExecutor {
           count,
           selection,
           authenticatedCiphertextBytes,
+          availableCiphertextBytes,
+          committed);
+    }
+
+    private QueryResult withSelection(SegmentSelection selected) {
+      if (selected == null || selection != null || authenticatedCiphertextBytes != 0) {
+        malformed();
+      }
+      return new QueryResult(
+          plan,
+          column,
+          logicalPositions,
+          count,
+          selected,
+          selectedBytes(selected),
           availableCiphertextBytes,
           committed);
     }
@@ -612,7 +772,19 @@ public final class AuthenticatedPageQueryExecutor {
     }
 
     public long[] getLogicalPositions() {
-      return Arrays.copyOf(logicalPositions, logicalPositions.length);
+      return logicalPositions.toArray();
+    }
+
+    public LogicalPositionRanges getLogicalPositionRanges() {
+      return logicalPositions;
+    }
+
+    public int getLogicalPositionCount() {
+      return logicalPositions.getPositionCount();
+    }
+
+    public boolean hasSameLogicalPositions(QueryResult other) {
+      return other != null && logicalPositions.hasSamePositions(other.logicalPositions);
     }
 
     public long getCount() {

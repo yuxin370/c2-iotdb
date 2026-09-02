@@ -29,16 +29,20 @@ import org.apache.tsfile.file.header.PageHeader;
 import org.apache.tsfile.file.metadata.enums.EncryptionType;
 import org.apache.tsfile.file.metadata.statistics.Statistics;
 import org.apache.tsfile.i18n.Messages;
+import org.apache.tsfile.read.CompressedDomainReadConfig;
 import org.apache.tsfile.read.common.Chunk;
 import org.apache.tsfile.read.common.TimeRange;
 import org.apache.tsfile.read.filter.basic.Filter;
 import org.apache.tsfile.read.reader.page.LazyLoadPageData;
 import org.apache.tsfile.read.reader.page.PageReader;
+import org.apache.tsfile.read.telemetry.QueryExecutionTelemetry;
 
 import java.io.IOException;
 import java.io.Serializable;
+import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.util.List;
+import java.util.Objects;
 import java.util.function.LongConsumer;
 
 public class ChunkReader extends AbstractChunkReader {
@@ -49,14 +53,27 @@ public class ChunkReader extends AbstractChunkReader {
 
   private final EncryptParameter encryptParam;
 
+  private final QueryExecutionTelemetry queryTelemetry;
+
   @SuppressWarnings("unchecked")
   public ChunkReader(
       Chunk chunk, long readStopTime, Filter queryFilter, LongConsumer filterRowsRecorder) {
+    this(chunk, readStopTime, queryFilter, filterRowsRecorder, QueryExecutionTelemetry.NONE);
+  }
+
+  @SuppressWarnings("unchecked")
+  public ChunkReader(
+      Chunk chunk,
+      long readStopTime,
+      Filter queryFilter,
+      LongConsumer filterRowsRecorder,
+      QueryExecutionTelemetry queryTelemetry) {
     super(readStopTime, queryFilter, filterRowsRecorder);
     this.chunkHeader = chunk.getHeader();
     this.chunkDataBuffer = chunk.getData();
     this.deleteIntervalList = chunk.getDeleteIntervalList();
     this.encryptParam = chunk.getEncryptParam();
+    this.queryTelemetry = Objects.requireNonNull(queryTelemetry, "queryTelemetry");
     initAllPageReaders(chunk.getChunkStatistic());
   }
 
@@ -83,6 +100,7 @@ public class ChunkReader extends AbstractChunkReader {
   private void initAllPageReaders(Statistics<? extends Serializable> chunkStatistic) {
     // construct next satisfied page header
     while (chunkDataBuffer.remaining() > 0) {
+      queryTelemetry.recordPageSelection(1, 0);
       // deserialize a PageHeader from chunkDataBuffer
       PageHeader pageHeader;
       if (((byte) (chunkHeader.getChunkType() & 0x3F)) == MetaMarker.ONLY_ONE_PAGE_CHUNK_HEADER) {
@@ -101,6 +119,8 @@ public class ChunkReader extends AbstractChunkReader {
       if (pageDeleted(pageHeader)) {
         skipCurrentPage(pageHeader);
       } else {
+        queryTelemetry.recordPageSelection(0, 1);
+        queryTelemetry.recordPageReaderOpen();
         pageReaderList.add(constructPageReader(pageHeader));
       }
     }
@@ -148,15 +168,29 @@ public class ChunkReader extends AbstractChunkReader {
     // through directly accessing the buffer array
     int currentPagePosition = chunkDataBuffer.position();
     skipCurrentPage(pageHeader);
+    LazyLoadPageData pageData =
+        new LazyLoadPageData(
+            chunkDataBuffer.array(),
+            currentPagePosition,
+            unCompressor,
+            encryptParam,
+            queryTelemetry);
+    if (!CompressedDomainReadConfig.isLateDecompressionEnabled()) {
+      try {
+        pageData.preload(pageHeader);
+      } catch (IOException e) {
+        throw new UncheckedIOException("Failed to eagerly decompress page data", e);
+      }
+    }
     PageReader reader =
         new PageReader(
             pageHeader,
-            new LazyLoadPageData(
-                chunkDataBuffer.array(), currentPagePosition, unCompressor, encryptParam),
+            pageData,
             chunkHeader.getDataType(),
             chunkHeader.calculateDecoderForNonTimeChunk(),
             getConfiguredTimeDecoder(),
             queryFilter);
+    reader.setQueryExecutionTelemetry(queryTelemetry);
     reader.setDeleteIntervalList(deleteIntervalList);
     return reader;
   }
@@ -184,8 +218,19 @@ public class ChunkReader extends AbstractChunkReader {
   public static ByteBuffer uncompressPageData(
       PageHeader pageHeader, IUnCompressor unCompressor, ByteBuffer compressedPageData)
       throws IOException {
+    return uncompressPageData(
+        pageHeader, unCompressor, compressedPageData, QueryExecutionTelemetry.NONE);
+  }
+
+  public static ByteBuffer uncompressPageData(
+      PageHeader pageHeader,
+      IUnCompressor unCompressor,
+      ByteBuffer compressedPageData,
+      QueryExecutionTelemetry queryTelemetry)
+      throws IOException {
     int compressedPageBodyLength = pageHeader.getCompressedSize();
     byte[] uncompressedPageData = new byte[pageHeader.getUncompressedSize()];
+    long startNanos = System.nanoTime();
     try {
       unCompressor.uncompress(
           compressedPageData.array(),
@@ -202,6 +247,12 @@ public class ChunkReader extends AbstractChunkReader {
               pageHeader,
               e.getMessage()),
           e);
+    } finally {
+      queryTelemetry.recordOuterDecompression(
+          compressedPageBodyLength,
+          pageHeader.getUncompressedSize(),
+          System.nanoTime() - startNanos,
+          true);
     }
     compressedPageData.position(compressedPageData.position() + compressedPageBodyLength);
     return ByteBuffer.wrap(uncompressedPageData);
@@ -213,8 +264,20 @@ public class ChunkReader extends AbstractChunkReader {
       ByteBuffer compressedPageData,
       IDecryptor decryptor)
       throws IOException {
+    return decryptAndUncompressPageData(
+        pageHeader, unCompressor, compressedPageData, decryptor, QueryExecutionTelemetry.NONE);
+  }
+
+  public static ByteBuffer decryptAndUncompressPageData(
+      PageHeader pageHeader,
+      IUnCompressor unCompressor,
+      ByteBuffer compressedPageData,
+      IDecryptor decryptor,
+      QueryExecutionTelemetry queryTelemetry)
+      throws IOException {
     int compressedPageBodyLength = pageHeader.getCompressedSize();
     byte[] uncompressedPageData = new byte[pageHeader.getUncompressedSize()];
+    long startNanos = System.nanoTime();
     try {
       ByteBuffer decryptedPageData = PageDataCrypto.decrypt(compressedPageData, decryptor);
       unCompressor.uncompress(
@@ -232,6 +295,12 @@ public class ChunkReader extends AbstractChunkReader {
               pageHeader,
               e.getMessage()),
           e);
+    } finally {
+      queryTelemetry.recordOuterDecompression(
+          compressedPageBodyLength,
+          pageHeader.getUncompressedSize(),
+          System.nanoTime() - startNanos,
+          true);
     }
     compressedPageData.position(compressedPageData.position() + compressedPageBodyLength);
     return ByteBuffer.wrap(uncompressedPageData);
@@ -240,12 +309,24 @@ public class ChunkReader extends AbstractChunkReader {
   public static ByteBuffer deserializePageData(
       PageHeader pageHeader, ByteBuffer chunkBuffer, ChunkHeader chunkHeader, IDecryptor decryptor)
       throws IOException {
+    return deserializePageData(
+        pageHeader, chunkBuffer, chunkHeader, decryptor, QueryExecutionTelemetry.NONE);
+  }
+
+  public static ByteBuffer deserializePageData(
+      PageHeader pageHeader,
+      ByteBuffer chunkBuffer,
+      ChunkHeader chunkHeader,
+      IDecryptor decryptor,
+      QueryExecutionTelemetry queryTelemetry)
+      throws IOException {
     IUnCompressor unCompressor = IUnCompressor.getUnCompressor(chunkHeader.getCompressionType());
     ByteBuffer compressedPageBody = readCompressedPageData(pageHeader, chunkBuffer);
     if (decryptor == null || decryptor.getEncryptionType() == EncryptionType.UNENCRYPTED) {
-      return uncompressPageData(pageHeader, unCompressor, compressedPageBody);
+      return uncompressPageData(pageHeader, unCompressor, compressedPageBody, queryTelemetry);
     } else {
-      return decryptAndUncompressPageData(pageHeader, unCompressor, compressedPageBody, decryptor);
+      return decryptAndUncompressPageData(
+          pageHeader, unCompressor, compressedPageBody, decryptor, queryTelemetry);
     }
   }
 

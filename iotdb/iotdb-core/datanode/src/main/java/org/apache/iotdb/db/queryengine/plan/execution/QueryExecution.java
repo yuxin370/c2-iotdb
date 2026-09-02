@@ -49,6 +49,7 @@ import org.apache.iotdb.db.queryengine.plan.planner.plan.FragmentInstance;
 import org.apache.iotdb.db.queryengine.plan.planner.plan.LogicalQueryPlan;
 import org.apache.iotdb.db.queryengine.plan.planner.plan.node.PlanNodeUtil;
 import org.apache.iotdb.db.queryengine.plan.scheduler.IScheduler;
+import org.apache.iotdb.db.storageengine.dataregion.security.ConfidentialQueryMetricsService;
 import org.apache.iotdb.db.utils.SetThreadName;
 import org.apache.iotdb.mpp.rpc.thrift.TFragmentInstanceId;
 import org.apache.iotdb.rpc.RpcUtils;
@@ -163,6 +164,11 @@ public class QueryExecution implements IQueryExecution {
         });
     this.stopped = new AtomicBoolean(false);
     this.resultHandleCleanUp = new AtomicBoolean(false);
+    ConfidentialQueryMetricsService.getInstance()
+        .register(
+            context.getQueryId().getId(),
+            context.getSession() == null ? -1 : context.getSession().getSessionId(),
+            context.getSql());
   }
 
   @FunctionalInterface
@@ -556,7 +562,12 @@ public class QueryExecution implements IQueryExecution {
 
   @Override
   public Optional<TsBlock> getBatchResult() throws IoTDBException {
-    return getResult(this::getDeserializedTsBlock);
+    Optional<TsBlock> result = getResult(this::getDeserializedTsBlock);
+    if (result.isPresent()) {
+      ConfidentialQueryMetricsService.getInstance()
+          .recordResultRows(getQueryId(), result.get().getPositionCount());
+    }
+    return result;
   }
 
   private TsBlock getDeserializedTsBlock() {
@@ -565,7 +576,19 @@ public class QueryExecution implements IQueryExecution {
 
   @Override
   public Optional<ByteBuffer> getByteBufferBatchResult() throws IoTDBException {
-    return getResult(this::getSerializedTsBlock);
+    Optional<ByteBuffer> result = getResult(this::getSerializedTsBlock);
+    if (result.isPresent() && ConfidentialQueryMetricsService.getInstance().isEnabled()) {
+      ConfidentialQueryMetricsService.getInstance()
+          .recordResultRows(getQueryId(), serializedPositionCount(result.get()));
+    }
+    return result;
+  }
+
+  static int serializedPositionCount(ByteBuffer serializedTsBlock) {
+    ByteBuffer input = serializedTsBlock.duplicate();
+    int valueColumnCount = input.getInt();
+    input.position(Math.addExact(input.position(), valueColumnCount));
+    return input.getInt();
   }
 
   private ByteBuffer getSerializedTsBlock() throws IoTDBException {

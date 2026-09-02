@@ -179,8 +179,10 @@ public final class DeltaEncodedColumn implements Column {
    */
   public DeltaEncodedColumn toFloatingPoint(
       TSDataType floatingPointType, double divisor, boolean rawFloatingPointBits) {
-    if ((floatingPointType != TSDataType.FLOAT || !isIntBacked(dataType))
-        && (floatingPointType != TSDataType.DOUBLE || isIntBacked(dataType))) {
+    boolean compatibleRawWidth =
+        floatingPointType == TSDataType.FLOAT ? isIntBacked(dataType) : !isIntBacked(dataType);
+    if ((floatingPointType != TSDataType.FLOAT && floatingPointType != TSDataType.DOUBLE)
+        || (rawFloatingPointBits && !compatibleRawWidth)) {
       throw new IllegalArgumentException(
           Messages.format("error.read.delta_col_unsupported_type", floatingPointType));
     }

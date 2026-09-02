@@ -1,0 +1,98 @@
+{
+  "reference_variant": "CompressIoTDB",
+  "uncompressed_variant": "Uncompressed",
+  "variants": [
+    {
+      "id": "CompressIoTDB",
+      "cli": [
+        "bash",
+        "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/current/ccdb-paper-compressiotdb-runtime-20260825/sbin/start-cli.sh"
+      ],
+      "host": "127.0.0.1",
+      "port": 7169,
+      "username": "root",
+      "password": "root",
+      "storage_roots": [
+        "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/datasets/baseline-compressed-paired-v2/sequence/root.air.wf",
+        "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/datasets/baseline-compressed-paired-v2/sequence/root.amp",
+        "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/datasets/baseline-compressed-paired-v2/sequence/root.cm",
+        "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/datasets/baseline-compressed-paired-v2/sequence/root.lr",
+        "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/datasets/baseline-compressed-paired-v2/sequence/root.sg",
+        "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/datasets/baseline-compressed-paired-v2/sequence/root.test_5",
+        "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/datasets/baseline-compressed-paired-v2/unsequence/root.air.wf",
+        "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/datasets/baseline-compressed-paired-v2/unsequence/root.amp",
+        "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/datasets/baseline-compressed-paired-v2/unsequence/root.lr"
+      ]
+    },
+    {
+      "id": "IoTDB",
+      "cli": [
+        "bash",
+        "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/current/ccdb-paper-official-compressed-runtime-20260825/sbin/start-cli.sh"
+      ],
+      "host": "127.0.0.1",
+      "port": 7069,
+      "username": "root",
+      "password": "root",
+      "storage_roots": [
+        "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/datasets/baseline-compressed-paired-v2/sequence/root.air.wf",
+        "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/datasets/baseline-compressed-paired-v2/sequence/root.amp",
+        "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/datasets/baseline-compressed-paired-v2/sequence/root.cm",
+        "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/datasets/baseline-compressed-paired-v2/sequence/root.lr",
+        "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/datasets/baseline-compressed-paired-v2/sequence/root.sg",
+        "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/datasets/baseline-compressed-paired-v2/sequence/root.test_5",
+        "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/datasets/baseline-compressed-paired-v2/unsequence/root.air.wf",
+        "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/datasets/baseline-compressed-paired-v2/unsequence/root.amp",
+        "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/datasets/baseline-compressed-paired-v2/unsequence/root.lr"
+      ]
+    },
+    {
+      "id": "Uncompressed",
+      "cli": [
+        "bash",
+        "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/current/ccdb-paper-uncompressed-runtime-20260825/sbin/start-cli.sh"
+      ],
+      "host": "127.0.0.1",
+      "port": 6969,
+      "username": "root",
+      "password": "root",
+      "path_rewrites": {
+        "root.test_5": "root.test_p_5"
+      },
+      "storage_roots": [
+        "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/datasets/baseline-uncompressed/sequence/root.air.wf",
+        "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/datasets/baseline-uncompressed/sequence/root.amp",
+        "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/datasets/baseline-uncompressed/sequence/root.cm",
+        "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/datasets/baseline-uncompressed/sequence/root.lr",
+        "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/datasets/baseline-uncompressed/sequence/root.sg",
+        "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/datasets/baseline-uncompressed/sequence/root.test_p_5",
+        "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/datasets/baseline-uncompressed/unsequence/root.air.wf",
+        "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/datasets/baseline-uncompressed/unsequence/root.amp",
+        "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/datasets/baseline-uncompressed/unsequence/root.lr",
+        "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/datasets/baseline-uncompressed/unsequence/root.test_p_5"
+      ]
+    },
+    {
+      "id": "Secure-Paper",
+      "cli": [
+        "bash",
+        "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/current/ccdb-paper-secure-paired-runtime-20260825/sbin/start-cli.sh"
+      ],
+      "host": "127.0.0.1",
+      "port": 7269,
+      "username": "root",
+      "password": "root",
+      "storage_roots": [
+        "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/datasets/secure-page-preserving-paired-v2/sequence/root.air.wf",
+        "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/datasets/secure-page-preserving-paired-v2/sequence/root.amp",
+        "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/datasets/secure-page-preserving-paired-v2/sequence/root.cm",
+        "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/datasets/secure-page-preserving-paired-v2/sequence/root.lr",
+        "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/datasets/secure-page-preserving-paired-v2/sequence/root.sg",
+        "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/datasets/secure-page-preserving-paired-v2/sequence/root.test_5",
+        "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/datasets/secure-page-preserving-paired-v2/unsequence/root.air.wf",
+        "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/datasets/secure-page-preserving-paired-v2/unsequence/root.amp",
+        "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/datasets/secure-page-preserving-paired-v2/unsequence/root.lr"
+      ]
+    }
+  ]
+}

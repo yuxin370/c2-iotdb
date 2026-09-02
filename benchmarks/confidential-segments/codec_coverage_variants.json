@@ -1,0 +1,24 @@
+{
+  "schema_version": "CCDB-CODEC-COVERAGE-1",
+  "iotdb_version": "2.0.11-SNAPSHOT",
+  "reference_variant": "SEGMENT_AEAD_SELECTIVE",
+  "query_catalog": "/home/tangyuxin/iotdb-homo/confidential-compressiotdb/benchmarks/confidential-segments/codec_coverage_queries.json",
+  "dataset_manifest": "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/current/ccdb-paper-segmented-codec-coverage-v2-runtime-20260827/conversion-manifest.tsv",
+  "measurement": {
+    "warmups": 1,
+    "measurements": 2,
+    "seed": 20260827,
+    "result_classification": "FORMAL_CORRECTNESS"
+  },
+  "variants": [
+    {
+      "id": "SEGMENT_AEAD_SELECTIVE",
+      "layout": "SEGMENTED_AUTHENTICATED",
+      "runtime_root": "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/current/ccdb-paper-segmented-codec-coverage-v2-runtime-20260827",
+      "dataset_root": "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/datasets/codec-coverage-selective-v2",
+      "jdbc_url": "jdbc:iotdb://127.0.0.1:7469/",
+      "username": "root",
+      "password": "root"
+    }
+  ]
+}

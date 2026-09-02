@@ -1,0 +1,91 @@
+{
+  "contract_version": 1,
+  "purpose": "Mechanism-only range and position queries; not part of the Q1-Q10/QT1-QT3 paper table.",
+  "time_domain": {
+    "start_inclusive": 1000000000000,
+    "end_exclusive": 1150000000000,
+    "source": "Frozen root.test_5 generation interval",
+    "sub_full_range_anchor": 1030000123456,
+    "boundary_policy": "Sub-100% ranges use a fixed non-page-aligned internal anchor"
+  },
+  "real_queries": [],
+  "synthetic_queries": [
+    {
+      "id": "RLE_TIME_001",
+      "encoding": "RLE",
+      "selection_fraction": 0.001,
+      "sql": "SELECT AVG(s_0) FROM root.test_5.g_0.d_0 WHERE time >= 1030000123456 AND time < 1030150123456"
+    },
+    {
+      "id": "RLE_TIME_01",
+      "encoding": "RLE",
+      "selection_fraction": 0.01,
+      "sql": "SELECT AVG(s_0) FROM root.test_5.g_0.d_0 WHERE time >= 1030000123456 AND time < 1031500123456"
+    },
+    {
+      "id": "RLE_TIME_10",
+      "encoding": "RLE",
+      "selection_fraction": 0.1,
+      "sql": "SELECT AVG(s_0) FROM root.test_5.g_0.d_0 WHERE time >= 1030000123456 AND time < 1045000123456"
+    },
+    {
+      "id": "RLE_TIME_50",
+      "encoding": "RLE",
+      "selection_fraction": 0.5,
+      "sql": "SELECT AVG(s_0) FROM root.test_5.g_0.d_0 WHERE time >= 1030000123456 AND time < 1105000123456"
+    },
+    {
+      "id": "RLE_TIME_100",
+      "encoding": "RLE",
+      "selection_fraction": 1.0,
+      "sql": "SELECT AVG(s_0) FROM root.test_5.g_0.d_0 WHERE time >= 1000000000000 AND time < 1150000000000"
+    },
+    {
+      "id": "RLE_SCAN_TIME_001",
+      "encoding": "RLE",
+      "selection_fraction": 0.001,
+      "mechanism_requirement": "COMPRESSED_COLUMN_SCAN",
+      "sql": "SELECT AVG(s_0 + 0) FROM root.test_5.g_0.d_0 WHERE time >= 1030000123456 AND time < 1030150123456"
+    },
+    {
+      "id": "RLE_SCAN_TIME_01",
+      "encoding": "RLE",
+      "selection_fraction": 0.01,
+      "mechanism_requirement": "COMPRESSED_COLUMN_SCAN",
+      "sql": "SELECT AVG(s_0 + 0) FROM root.test_5.g_0.d_0 WHERE time >= 1030000123456 AND time < 1031500123456"
+    },
+    {
+      "id": "RLE_SCAN_TIME_10",
+      "encoding": "RLE",
+      "selection_fraction": 0.1,
+      "mechanism_requirement": "COMPRESSED_COLUMN_SCAN",
+      "sql": "SELECT AVG(s_0 + 0) FROM root.test_5.g_0.d_0 WHERE time >= 1030000123456 AND time < 1045000123456"
+    },
+    {
+      "id": "RLE_SCAN_TIME_50",
+      "encoding": "RLE",
+      "selection_fraction": 0.5,
+      "mechanism_requirement": "COMPRESSED_COLUMN_SCAN",
+      "sql": "SELECT AVG(s_0 + 0) FROM root.test_5.g_0.d_0 WHERE time >= 1030000123456 AND time < 1105000123456"
+    },
+    {
+      "id": "RLE_SCAN_TIME_100",
+      "encoding": "RLE",
+      "selection_fraction": 1.0,
+      "mechanism_requirement": "COMPRESSED_COLUMN_SCAN",
+      "sql": "SELECT AVG(s_0 + 0) FROM root.test_5.g_0.d_0 WHERE time >= 1000000000000 AND time < 1150000000000"
+    },
+    {
+      "id": "RLE_SLICE_1000",
+      "encoding": "RLE",
+      "selection_kind": "logical_position_window",
+      "sql": "SELECT s_0 FROM root.test_5.g_0.d_0 LIMIT 1000 OFFSET 75000123"
+    },
+    {
+      "id": "RLE_WINDOW_01",
+      "encoding": "RLE",
+      "selection_fraction": 0.01,
+      "sql": "SELECT AVG(s_0) FROM root.test_5.g_0.d_0 WHERE time >= 1030000123456 AND time < 1031500123456 GROUP BY ([1030000123456, 1031500123456), 1d)"
+    }
+  ]
+}

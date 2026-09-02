@@ -19,11 +19,18 @@
 
 package org.apache.tsfile.encrypt.segment;
 
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 
 /** Authenticated dependency-table record shared by segment descriptors. */
 public final class DirectoryDependency {
+
+  private static final byte[] ID_DOMAIN =
+      "CCDB-AS-1.0/DEPENDENCY-ID\0".getBytes(StandardCharsets.US_ASCII);
 
   private final SegmentKind kind;
   private final byte[] id;
@@ -59,6 +66,37 @@ public final class DirectoryDependency {
 
   public byte[] getRoot() {
     return Arrays.copyOf(root, root.length);
+  }
+
+  public static DirectoryDependency forProducer(
+      PageIdentity identity, SegmentKind kind, int producerOrdinal, byte[] root) {
+    return new DirectoryDependency(kind, deriveId(identity, kind, producerOrdinal, root), 1, root);
+  }
+
+  public static byte[] deriveId(
+      PageIdentity identity, SegmentKind kind, int producerOrdinal, byte[] root) {
+    if (identity == null
+        || kind == null
+        || producerOrdinal < 0
+        || root == null
+        || root.length != 32) {
+      throw new SecureFormatException(SecureFormatError.MALFORMED_SECURE_FORMAT);
+    }
+    try {
+      MessageDigest digest = MessageDigest.getInstance("SHA-256");
+      digest.update(ID_DOMAIN);
+      digest.update(identity.serialize());
+      digest.update(kind.getId());
+      digest.update(
+          ByteBuffer.allocate(Integer.BYTES)
+              .order(ByteOrder.BIG_ENDIAN)
+              .putInt(producerOrdinal)
+              .array());
+      digest.update(root);
+      return Arrays.copyOf(digest.digest(), 16);
+    } catch (NoSuchAlgorithmException e) {
+      throw new SecureFormatException(SecureFormatError.KEY_UNAVAILABLE, e);
+    }
   }
 
   boolean matches(SegmentDescriptor descriptor) {

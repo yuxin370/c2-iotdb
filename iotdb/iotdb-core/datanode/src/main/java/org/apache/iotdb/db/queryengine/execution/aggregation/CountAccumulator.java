@@ -39,6 +39,11 @@ public class CountAccumulator implements Accumulator {
     // do nothing
   }
 
+  @Override
+  public boolean supportsCompressedInput() {
+    return true;
+  }
+
   // Column should be like: | Time | Value |
   @Override
   public void addInput(Column[] columns, BitMap bitMap) {

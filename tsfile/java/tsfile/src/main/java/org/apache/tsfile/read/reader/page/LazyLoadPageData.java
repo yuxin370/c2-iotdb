@@ -26,9 +26,11 @@ import org.apache.tsfile.encrypt.IDecryptor;
 import org.apache.tsfile.encrypt.PageDataCrypto;
 import org.apache.tsfile.file.header.PageHeader;
 import org.apache.tsfile.i18n.Messages;
+import org.apache.tsfile.read.telemetry.QueryExecutionTelemetry;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.Objects;
 
 public class LazyLoadPageData {
   /** Reference to the data of original chunkDataBuffer. * */
@@ -42,24 +44,57 @@ public class LazyLoadPageData {
 
   private IDecryptor decryptor;
 
+  private final QueryExecutionTelemetry queryTelemetry;
+
+  private ByteBuffer preloadedPageData;
+
   public LazyLoadPageData(byte[] data, int offset, IUnCompressor unCompressor) {
-    this.chunkData = data;
-    this.pageDataOffset = offset;
-    this.unCompressor = unCompressor;
-    this.encryptParam = EncryptUtils.getEncryptParameter();
+    this(
+        data,
+        offset,
+        unCompressor,
+        EncryptUtils.getEncryptParameter(),
+        QueryExecutionTelemetry.NONE);
   }
 
   public LazyLoadPageData(
       byte[] data, int offset, IUnCompressor unCompressor, EncryptParameter encryptParam) {
+    this(data, offset, unCompressor, encryptParam, QueryExecutionTelemetry.NONE);
+  }
+
+  public LazyLoadPageData(
+      byte[] data,
+      int offset,
+      IUnCompressor unCompressor,
+      EncryptParameter encryptParam,
+      QueryExecutionTelemetry queryTelemetry) {
     this.chunkData = data;
     this.pageDataOffset = offset;
     this.unCompressor = unCompressor;
     this.encryptParam = encryptParam;
+    this.queryTelemetry = Objects.requireNonNull(queryTelemetry, "queryTelemetry");
   }
 
   public ByteBuffer uncompressPageData(PageHeader pageHeader) throws IOException {
+    if (preloadedPageData != null) {
+      ByteBuffer result = preloadedPageData;
+      preloadedPageData = null;
+      return result;
+    }
+    return uncompressPageData(pageHeader, false);
+  }
+
+  /** Eagerly performs outer decompression while the page reader is being constructed. */
+  public void preload(PageHeader pageHeader) throws IOException {
+    if (preloadedPageData == null) {
+      preloadedPageData = uncompressPageData(pageHeader, true);
+    }
+  }
+
+  private ByteBuffer uncompressPageData(PageHeader pageHeader, boolean eager) throws IOException {
     byte[] uncompressedPageData = new byte[pageHeader.getUncompressedSize()];
     ByteBuffer decryptedPageData = PageDataCrypto.decrypt(pageData(pageHeader), getDecryptor());
+    long startNanos = System.nanoTime();
     try {
       unCompressor.uncompress(
           decryptedPageData.array(),
@@ -75,6 +110,12 @@ public class LazyLoadPageData {
               pageHeader.getCompressedSize(),
               pageHeader,
               e.getMessage()));
+    } finally {
+      queryTelemetry.recordOuterDecompression(
+          pageHeader.getCompressedSize(),
+          pageHeader.getUncompressedSize(),
+          System.nanoTime() - startNanos,
+          eager);
     }
     return ByteBuffer.wrap(uncompressedPageData);
   }

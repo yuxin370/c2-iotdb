@@ -28,6 +28,7 @@ import org.apache.tsfile.read.filter.basic.Filter;
 import org.apache.tsfile.read.reader.page.AbstractAlignedPageReader;
 import org.apache.tsfile.read.reader.page.LazyLoadPageData;
 import org.apache.tsfile.read.reader.page.TablePageReader;
+import org.apache.tsfile.read.telemetry.QueryExecutionTelemetry;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -46,6 +47,17 @@ public class TableChunkReader extends AbstractAlignedChunkReader {
       LongConsumer filterRowsRecorder)
       throws IOException {
     super(timeChunk, valueChunkList, readStopTime, queryFilter, filterRowsRecorder);
+  }
+
+  public TableChunkReader(
+      Chunk timeChunk,
+      List<Chunk> valueChunkList,
+      long readStopTime,
+      Filter queryFilter,
+      LongConsumer filterRowsRecorder,
+      QueryExecutionTelemetry queryTelemetry)
+      throws IOException {
+    super(timeChunk, valueChunkList, readStopTime, queryFilter, filterRowsRecorder, queryTelemetry);
   }
 
   public TableChunkReader(Chunk timeChunk, List<Chunk> valueChunkList, Filter queryFilter)

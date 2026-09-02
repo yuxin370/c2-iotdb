@@ -33,6 +33,7 @@ import org.apache.iotdb.db.utils.datastructure.PatternTreeMapFactory.ModsSeriali
 import org.apache.iotdb.db.utils.datastructure.TVList;
 
 import org.apache.tsfile.file.metadata.IDeviceID;
+import org.apache.tsfile.read.telemetry.QueryExecutionTelemetry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -226,6 +227,11 @@ public class QueryContext {
 
   public long getQueryId() {
     return queryId;
+  }
+
+  /** Query-local read telemetry; standalone and non-query contexts retain the no-op default. */
+  public QueryExecutionTelemetry getQueryExecutionTelemetry() {
+    return QueryExecutionTelemetry.NONE;
   }
 
   public boolean isDebug() {

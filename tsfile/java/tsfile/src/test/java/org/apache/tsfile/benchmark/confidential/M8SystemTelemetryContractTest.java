@@ -79,8 +79,7 @@ public class M8SystemTelemetryContractTest {
         assertEquals("M8 telemetry row width", header.length, row.length);
         assertEquals(variant, value(row, columns, "variant"));
         assertEquals(cacheMode, value(row, columns, "cache_mode"));
-        boolean pagination =
-            "offset_10_limit_100".equals(value(row, columns, "workload"));
+        boolean pagination = "offset_10_limit_100".equals(value(row, columns, "workload"));
         if (pagination) {
           assertEquals("1.000000", value(row, columns, "selectivity"));
           assertEquals("100", value(row, columns, "actual_rows"));
@@ -89,7 +88,7 @@ public class M8SystemTelemetryContractTest {
         long selected = longValue(row, columns, "selected_ciphertext_bytes");
         long available = longValue(row, columns, "available_ciphertext_bytes");
         long opened = longValue(row, columns, "opened_segment_count");
-        assertEquals(selected, longValue(row, columns, "authenticated_bytes_opened"));
+        long authenticatedOpened = longValue(row, columns, "authenticated_bytes_opened");
         assertEquals(opened, longValue(row, columns, "segments_opened"));
         assertEquals(opened, longValue(row, columns, "opened_segments"));
 
@@ -101,20 +100,34 @@ public class M8SystemTelemetryContractTest {
           assertEquals(0, selected);
           assertEquals(0, available);
           assertEquals(0, opened);
+          assertEquals(0, authenticatedOpened);
           continue;
         }
 
         assertTrue(mode.startsWith("AUTHENTICATED_"));
-        assertTrue("authenticated available ciphertext", available > 0);
         assertTrue("selected ciphertext must be available", selected <= available);
         if ("AUTHENTICATED_WHOLE_PAGE_FALLBACK".equals(mode)) {
           assertFalse("fallback reason is required", "NONE".equals(reason));
-          assertTrue("fallback must open a segment", opened > 0);
+          assertEquals("fallback selection must not scan for telemetry", 0, selected);
+          assertEquals("fallback availability must not scan for telemetry", 0, available);
+          assertEquals("fallback segment count must not scan for telemetry", 0, opened);
+          assertEquals(
+              "fallback byte count is unavailable before execution", 0, authenticatedOpened);
+        } else if ("AUTHENTICATED_ENCODED_PARTIAL_FALLBACK".equals(mode)) {
+          assertFalse("partial fallback reason is required", "NONE".equals(reason));
+          assertEquals("encoded hand-off has no selective byte count", 0, selected);
+          assertTrue("encoded hand-off records page availability", available > 0);
+          assertEquals("encoded hand-off has no selected segment count", 0, opened);
+          assertTrue("encoded hand-off authenticates its page", authenticatedOpened > 0);
         } else {
           assertEquals("NONE", reason);
+          assertTrue("authenticated available ciphertext", available > 0);
+          assertTrue(
+              "physical authenticated reads cover selected frames",
+              authenticatedOpened >= selected);
           assertTrue("selected ciphertext must open a segment", selected == 0 || opened > 0);
           if (pagination) {
-            assertEquals("AUTHENTICATED_SELECTIVE_MATERIALIZED", mode);
+            assertEquals("AUTHENTICATED_SELECTIVE_DIRECT", mode);
           }
         }
       }

@@ -96,4 +96,9 @@ public interface Accumulator {
   default int getPartialResultSize() {
     return 1;
   }
+
+  /** Whether raw encoded value columns are consumed without row-wise materialization. */
+  default boolean supportsCompressedInput() {
+    return false;
+  }
 }

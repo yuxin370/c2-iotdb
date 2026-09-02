@@ -19,10 +19,11 @@
 
 package org.apache.tsfile.encrypt.segment;
 
+import org.apache.tsfile.read.telemetry.QueryExecutionTelemetry;
+
 import javax.crypto.AEADBadTagException;
 import javax.crypto.Cipher;
 import javax.crypto.spec.GCMParameterSpec;
-import javax.crypto.spec.SecretKeySpec;
 
 import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
@@ -45,7 +46,6 @@ public final class AuthenticatedSegmentContainerCodec {
   private static final int PERFORMANCE_FLAG = 1;
   private static final int TAG_SIZE = SegmentDescriptor.GCM_TAG_SIZE;
   private static final int TAG_BITS = TAG_SIZE * Byte.SIZE;
-  private static final String TRANSFORMATION = "AES/GCM/NoPadding";
   private static final int DEFAULT_DIRECTORY_CACHE_ENTRIES = 64;
 
   private final FileCryptoContext context;
@@ -76,12 +76,11 @@ public final class AuthenticatedSegmentContainerCodec {
             directory.getCiphertextAreaLength(),
             directoryKeyEpoch,
             directoryNonceCounter);
-    byte[] key = context.deriveKey(KeyPurpose.DIRECTORY, directoryKeyEpoch);
     byte[] storedDirectory = null;
     byte[] tag = null;
     try {
       Cipher cipher =
-          directoryCipher(Cipher.ENCRYPT_MODE, key, directoryKeyEpoch, directoryNonceCounter);
+          directoryCipher(Cipher.ENCRYPT_MODE, directoryKeyEpoch, directoryNonceCounter);
       updateDirectoryAad(
           cipher, header, directory.getPageIdentity(), leakageMode, plaintextDirectory);
       byte[] result =
@@ -110,7 +109,6 @@ public final class AuthenticatedSegmentContainerCodec {
     } catch (GeneralSecurityException e) {
       throw new SecureFormatException(SecureFormatError.KEY_UNAVAILABLE, e);
     } finally {
-      Arrays.fill(key, (byte) 0);
       Arrays.fill(plaintextDirectory, (byte) 0);
       if (storedDirectory != null) {
         Arrays.fill(storedDirectory, (byte) 0);
@@ -122,42 +120,123 @@ public final class AuthenticatedSegmentContainerCodec {
   }
 
   public AuthenticatedSegmentContainer open(ByteBuffer source, PageIdentity expectedIdentity) {
+    return open(source, expectedIdentity, QueryExecutionTelemetry.NONE);
+  }
+
+  public AuthenticatedSegmentContainer open(
+      ByteBuffer source, PageIdentity expectedIdentity, QueryExecutionTelemetry queryTelemetry) {
+    if (queryTelemetry == null) {
+      malformed();
+    }
     if (source == null || expectedIdentity == null || source.remaining() > MAX_CONTAINER_SIZE) {
       malformed();
     }
+    ByteBuffer input = source.slice().asReadOnlyBuffer();
+    if (input.remaining() < HEADER_SIZE) {
+      malformed();
+    }
+    ByteBuffer header = input.duplicate();
+    header.limit(HEADER_SIZE);
+    int directoryRecordLength = authenticatedDirectoryRecordLength(header);
+    if (directoryRecordLength > input.remaining()) {
+      malformed();
+    }
+    ByteBuffer authenticatedRecord = input.duplicate();
+    authenticatedRecord.limit(directoryRecordLength);
+    AuthenticatedSegmentContainer container =
+        openDirectory(authenticatedRecord, expectedIdentity, source.remaining(), queryTelemetry);
+    input.position(directoryRecordLength);
+    List<EncryptedSegment> segments =
+        materializeAndPreflight(container.getDirectory(), input.slice().asReadOnlyBuffer());
+    container.installSegments(segments);
+    context
+        .telemetry()
+        .record(
+            SecureTelemetry.Event.CIPHERTEXT_PREFLIGHT_VERIFIED,
+            segments.size(),
+            container.getDirectory().getCiphertextAreaLength());
+    source.position(source.position() + source.remaining());
+    return container;
+  }
+
+  /** Returns the exact ASC1 header/directory/tag length without reading the ciphertext area. */
+  public static int authenticatedDirectoryRecordLength(ByteBuffer encodedHeader) {
+    if (encodedHeader == null || encodedHeader.remaining() != HEADER_SIZE) {
+      malformed();
+    }
+    byte[] header = readBytes(encodedHeader.slice(), HEADER_SIZE);
+    return authenticatedRecordLength(parseHeader(header));
+  }
+
+  /**
+   * Authenticates only the ASC1 header/directory/tag prefix for a container of {@code totalLength}.
+   */
+  public AuthenticatedSegmentContainer openDirectory(
+      ByteBuffer authenticatedRecord, PageIdentity expectedIdentity, long totalLength) {
+    return openDirectory(
+        authenticatedRecord, expectedIdentity, totalLength, QueryExecutionTelemetry.NONE);
+  }
+
+  public AuthenticatedSegmentContainer openDirectory(
+      ByteBuffer authenticatedRecord,
+      PageIdentity expectedIdentity,
+      long totalLength,
+      QueryExecutionTelemetry queryTelemetry) {
+    if (authenticatedRecord == null
+        || expectedIdentity == null
+        || queryTelemetry == null
+        || totalLength < 0
+        || totalLength > MAX_CONTAINER_SIZE) {
+      malformed();
+    }
     context.verifyIdentity(expectedIdentity);
-    ByteBuffer input = source.slice().order(ByteOrder.BIG_ENDIAN);
-    byte[] key = null;
+    ByteBuffer input = authenticatedRecord.slice().order(ByteOrder.BIG_ENDIAN);
     byte[] storedDirectory = null;
     byte[] tag = null;
     byte[] plaintextDirectory = null;
+    long indexStartNanos = System.nanoTime();
+    long aeadStartNanos = -1;
+    long ciphertextPayloadBytes = 0;
+    long aadBytes = 0;
+    boolean indexAuthenticated = false;
     try {
       byte[] header = readBytes(input, HEADER_SIZE);
       Header parsed = parseHeader(header);
-      long expectedLength =
-          checkedAdd(
-              HEADER_SIZE + (long) parsed.directoryStoredLength + TAG_SIZE,
-              parsed.ciphertextAreaLength);
-      if (expectedLength != source.remaining()) {
+      int expectedRecordLength = authenticatedRecordLength(parsed);
+      long expectedLength = checkedAdd(expectedRecordLength, parsed.ciphertextAreaLength);
+      if (expectedLength != totalLength
+          || authenticatedRecord.remaining() != expectedRecordLength) {
         malformed();
       }
       storedDirectory = readBytes(input, parsed.directoryStoredLength);
       tag = readBytes(input, TAG_SIZE);
-      ByteBuffer authenticatedRecord =
+      if (input.hasRemaining()) {
+        malformed();
+      }
+      ByteBuffer cacheRecord =
           ByteBuffer.allocate(HEADER_SIZE + parsed.directoryStoredLength + TAG_SIZE)
               .put(header)
               .put(storedDirectory)
               .put(tag);
-      authenticatedRecord.flip();
-      SegmentDirectory directory = directoryCache.get(expectedIdentity, authenticatedRecord);
+      cacheRecord.flip();
+      SegmentDirectory directory = directoryCache.get(expectedIdentity, cacheRecord);
       if (directory == null) {
         context
             .telemetry()
-            .record(SecureTelemetry.Event.DIRECTORY_CACHE_MISS, 1, authenticatedRecord.remaining());
-        key = context.deriveKey(KeyPurpose.DIRECTORY, parsed.directoryKeyEpoch);
+            .record(SecureTelemetry.Event.DIRECTORY_CACHE_MISS, 1, cacheRecord.remaining());
+        ciphertextPayloadBytes =
+            parsed.leakageMode == LeakageMode.STRICT ? storedDirectory.length : 0;
+        aadBytes =
+            Math.addExact(
+                Math.addExact(AAD_DOMAIN.length + HEADER_SIZE, expectedIdentity.serialize().length),
+                parsed.leakageMode == LeakageMode.PERFORMANCE ? storedDirectory.length : 0);
+        aeadStartNanos = System.nanoTime();
         Cipher cipher =
             directoryCipher(
-                Cipher.DECRYPT_MODE, key, parsed.directoryKeyEpoch, parsed.directoryNonceCounter);
+                Cipher.DECRYPT_MODE,
+                parsed.directoryKeyEpoch,
+                parsed.directoryNonceCounter,
+                queryTelemetry);
         updateDirectoryAad(cipher, header, expectedIdentity, parsed.leakageMode, storedDirectory);
         if (parsed.leakageMode == LeakageMode.STRICT) {
           plaintextDirectory = cipher.doFinal(join(storedDirectory, tag));
@@ -168,11 +247,21 @@ public final class AuthenticatedSegmentContainerCodec {
           }
           plaintextDirectory = Arrays.copyOf(storedDirectory, storedDirectory.length);
         }
-        directory = SegmentDirectoryCodec.deserialize(ByteBuffer.wrap(plaintextDirectory));
+        queryTelemetry.recordDirectoryAeadSuccess(
+            ciphertextPayloadBytes,
+            aadBytes,
+            parsed.leakageMode == LeakageMode.STRICT ? plaintextDirectory.length : 0,
+            1,
+            System.nanoTime() - aeadStartNanos);
+        queryTelemetry.recordPlaintextBufferBytes(plaintextDirectory.length);
+        directory =
+            SegmentDirectoryCodec.deserialize(
+                ByteBuffer.wrap(plaintextDirectory), expectedIdentity);
       } else {
         context
             .telemetry()
-            .record(SecureTelemetry.Event.DIRECTORY_CACHE_HIT, 1, authenticatedRecord.remaining());
+            .record(SecureTelemetry.Event.DIRECTORY_CACHE_HIT, 1, cacheRecord.remaining());
+        queryTelemetry.recordDirectoryAeadCacheHit();
       }
       if (!MessageDigest.isEqual(
           expectedIdentity.serialize(), directory.getPageIdentity().serialize())) {
@@ -183,42 +272,35 @@ public final class AuthenticatedSegmentContainerCodec {
         malformed();
       }
       if (plaintextDirectory != null) {
-        directoryCache.put(expectedIdentity, authenticatedRecord, directory);
+        directoryCache.put(expectedIdentity, cacheRecord, directory);
       }
-
-      ByteBuffer ciphertextArea = input.slice().asReadOnlyBuffer();
-      List<EncryptedSegment> segments = materializeAndPreflight(directory, ciphertextArea);
-      context
-          .telemetry()
-          .record(SecureTelemetry.Event.DIRECTORY_VERIFIED, 1, authenticatedRecordLength(parsed));
-      context
-          .telemetry()
-          .record(
-              SecureTelemetry.Event.CIPHERTEXT_PREFLIGHT_VERIFIED,
-              segments.size(),
-              parsed.ciphertextAreaLength);
-      input.position(input.limit());
-      int authenticatedRecordLength = authenticatedRecordLength(parsed);
-      ByteBuffer authenticatedDirectoryRecord = source.slice();
-      authenticatedDirectoryRecord.limit(authenticatedRecordLength);
-      source.position(source.position() + source.remaining());
+      context.telemetry().record(SecureTelemetry.Event.DIRECTORY_VERIFIED, 1, expectedRecordLength);
+      indexAuthenticated = true;
       return new AuthenticatedSegmentContainer(
           parsed.leakageMode,
           parsed.directoryKeyEpoch,
           parsed.directoryNonceCounter,
           directory,
-          segments,
-          authenticatedDirectoryRecord);
+          authenticatedRecord);
     } catch (AEADBadTagException e) {
+      queryTelemetry.recordDirectoryAeadFailure(
+          ciphertextPayloadBytes,
+          aadBytes,
+          1,
+          aeadStartNanos < 0 ? 0 : System.nanoTime() - aeadStartNanos);
       throw new SecureFormatException(SecureFormatError.AUTHENTICATION_FAILED, e);
     } catch (BufferUnderflowException | ArithmeticException e) {
       throw new SecureFormatException(SecureFormatError.MALFORMED_SECURE_FORMAT, e);
     } catch (GeneralSecurityException e) {
+      queryTelemetry.recordDirectoryAeadFailure(
+          ciphertextPayloadBytes,
+          aadBytes,
+          1,
+          aeadStartNanos < 0 ? 0 : System.nanoTime() - aeadStartNanos);
       throw new SecureFormatException(SecureFormatError.AUTHENTICATION_FAILED, e);
     } finally {
-      if (key != null) {
-        Arrays.fill(key, (byte) 0);
-      }
+      queryTelemetry.recordAuthenticatedIndexLookup(System.nanoTime() - indexStartNanos);
+      queryTelemetry.recordAuthenticatedIndexResult(indexAuthenticated);
       if (storedDirectory != null) {
         Arrays.fill(storedDirectory, (byte) 0);
       }
@@ -229,6 +311,38 @@ public final class AuthenticatedSegmentContainerCodec {
         Arrays.fill(plaintextDirectory, (byte) 0);
       }
     }
+  }
+
+  /** Verifies and installs only query-selected frames into a sparse container. */
+  public void installSelectedFrames(
+      AuthenticatedSegmentContainer container, List<EncryptedSegment> segments) {
+    if (container == null || segments == null) {
+      malformed();
+    }
+    List<SegmentDirectory.Entry> entries = container.getDirectory().getEntries();
+    for (EncryptedSegment segment : segments) {
+      if (segment == null) {
+        malformed();
+      }
+      int ordinal = segment.getDescriptor().getSegmentOrdinal();
+      if (ordinal < 0 || ordinal >= entries.size()) {
+        malformed();
+      }
+      SegmentDirectory.Entry entry = entries.get(ordinal);
+      if (!MessageDigest.isEqual(
+              entry.getDescriptor().serialize(), segment.getDescriptor().serialize())
+          || !entry.digestMatches(SegmentHashes.sha256(segment.getCiphertext()))) {
+        throw new SecureFormatException(SecureFormatError.AUTHENTICATION_FAILED);
+      }
+    }
+    container.installSegments(segments);
+    long bytes = 0;
+    for (EncryptedSegment segment : segments) {
+      bytes = Math.addExact(bytes, segment.getDescriptor().getCiphertextLength());
+    }
+    context
+        .telemetry()
+        .record(SecureTelemetry.Event.CIPHERTEXT_PREFLIGHT_VERIFIED, segments.size(), bytes);
   }
 
   private void verifyFrames(SegmentDirectory directory, List<EncryptedSegment> segments) {
@@ -270,13 +384,22 @@ public final class AuthenticatedSegmentContainerCodec {
     return segments;
   }
 
-  private Cipher directoryCipher(int mode, byte[] key, int keyEpoch, long nonceCounter)
+  private Cipher directoryCipher(int mode, int keyEpoch, long nonceCounter)
       throws GeneralSecurityException {
-    Cipher cipher = Cipher.getInstance(TRANSFORMATION);
-    cipher.init(
+    return directoryCipher(mode, keyEpoch, nonceCounter, QueryExecutionTelemetry.NONE);
+  }
+
+  private Cipher directoryCipher(
+      int mode, int keyEpoch, long nonceCounter, QueryExecutionTelemetry queryTelemetry)
+      throws GeneralSecurityException {
+    Cipher cipher = context.cipher();
+    context.initCipher(
+        cipher,
         mode,
-        new SecretKeySpec(key, "AES"),
-        new GCMParameterSpec(TAG_BITS, context.nonce(keyEpoch, nonceCounter)));
+        KeyPurpose.DIRECTORY,
+        keyEpoch,
+        new GCMParameterSpec(TAG_BITS, context.nonce(keyEpoch, nonceCounter)),
+        queryTelemetry);
     return cipher;
   }
 

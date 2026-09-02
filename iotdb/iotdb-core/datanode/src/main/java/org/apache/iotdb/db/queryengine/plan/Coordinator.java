@@ -157,6 +157,7 @@ import org.apache.iotdb.db.queryengine.plan.statement.IConfigStatement;
 import org.apache.iotdb.db.queryengine.plan.statement.Statement;
 import org.apache.iotdb.db.queryengine.plan.statement.pipe.PipeEnrichedStatement;
 import org.apache.iotdb.db.queryengine.udf.InternalQueryExecutor;
+import org.apache.iotdb.db.storageengine.dataregion.security.ConfidentialQueryMetricsService;
 import org.apache.iotdb.db.utils.SetThreadName;
 
 import org.apache.thrift.TBase;
@@ -908,6 +909,11 @@ public class Coordinator {
             t,
             queryExecution.isDebug());
       }
+      ConfidentialQueryMetricsService.getInstance()
+          .complete(
+              queryExecution.getQueryId(),
+              queryExecution.getTotalExecutionTime(),
+              t == null ? "SUCCESS" : "FAILED");
     }
   }
 

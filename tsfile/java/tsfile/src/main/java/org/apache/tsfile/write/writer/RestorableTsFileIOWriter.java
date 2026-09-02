@@ -21,6 +21,7 @@ package org.apache.tsfile.write.writer;
 
 import org.apache.tsfile.common.conf.TSFileDescriptor;
 import org.apache.tsfile.encrypt.EncryptParameter;
+import org.apache.tsfile.encrypt.segment.AuthenticatedTsFileConfig;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.exception.NotCompatibleTsFileException;
 import org.apache.tsfile.file.metadata.ChunkGroupMetadata;
@@ -89,6 +90,12 @@ public class RestorableTsFileIOWriter extends TsFileIOWriter {
     this(file, true, param);
   }
 
+  /** Opens a DataNode-owned authenticated file without introducing another writer hierarchy. */
+  public RestorableTsFileIOWriter(File file, AuthenticatedTsFileConfig secureConfig)
+      throws IOException {
+    this(file, true, secureConfig);
+  }
+
   /**
    * @param file a given tsfile path you want to (continue to) write
    * @throws IOException if write failed, or the file is broken but autoRepair==false.
@@ -137,6 +144,9 @@ public class RestorableTsFileIOWriter extends TsFileIOWriter {
       return;
     }
 
+    // A partial authenticated generation cannot be truncated and reused safely: its last
+    // committed manifest is no longer available to derive a fresh nonce domain. The secure reader
+    // therefore fails closed; recovery must create a new file identity from WAL/source data.
     try {
       if (file.exists()) {
         try (TsFileSequenceReader reader =
@@ -163,6 +173,42 @@ public class RestorableTsFileIOWriter extends TsFileIOWriter {
             }
           }
         }
+      }
+    } catch (Exception e) {
+      out.close();
+      throw e;
+    }
+  }
+
+  public RestorableTsFileIOWriter(
+      File file, boolean truncate, AuthenticatedTsFileConfig secureConfig) throws IOException {
+    if (file == null || secureConfig == null) {
+      throw new IllegalArgumentException();
+    }
+    if (logger.isDebugEnabled()) {
+      logger.debug(Messages.get("log.write.writer_opened"), file.getName());
+    }
+    this.file = file;
+    this.out = FSFactoryProducer.getFileOutputFactory().getTsFileOutput(file.getPath(), true);
+    configureAuthenticatedFile(secureConfig);
+
+    if (file.length() == 0) {
+      startFile();
+      crashed = true;
+      canWrite = true;
+      return;
+    }
+
+    try {
+      try (TsFileSequenceReader reader =
+          new TsFileSequenceReader(file.getAbsolutePath(), secureConfig)) {
+        // The authenticated reader constructor has already verified the prefix, manifest, and
+        // standard metadata. Calling the v4 recovery self-check here would attempt to open the
+        // one-shot manifest session a second time.
+        crashed = false;
+        canWrite = false;
+        out.close();
+        return;
       }
     } catch (Exception e) {
       out.close();

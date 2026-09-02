@@ -1,0 +1,49 @@
+{
+  "schema_version": "CCDB-SEGMENTED-SAME-FILE-1",
+  "iotdb_version": "2.0.11-SNAPSHOT",
+  "reference_variant": "SEGMENT_AEAD_ALL",
+  "query_catalog": "/home/tangyuxin/iotdb-homo/confidential-compressiotdb/benchmarks/confidential-segments/paper_queries.json",
+  "dataset_manifest": "/home/tangyuxin/iotdb-homo/confidential-compressiotdb/benchmarks/confidential-segments/paper_dataset_manifest.json",
+  "measurement": {
+    "warmups": 5,
+    "measurements": 10,
+    "seed": 20260827,
+    "client_jvm_options": [
+      "-Xms512m",
+      "-Xmx2g",
+      "-Duser.timezone=Asia/Shanghai"
+    ]
+  },
+  "variants": [
+    {
+      "id": "SEGMENT_AEAD_ALL",
+      "layout": "SEGMENTED_AUTHENTICATED",
+      "runtime_root": "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/current/ccdb-paper-secure-segmented-runtime-20260827",
+      "dataset_root": "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/datasets/secure-segmented-paired-v3",
+      "jdbc_url": "jdbc:iotdb://127.0.0.1:7469/",
+      "username": "root",
+      "password": "root",
+      "security": {
+        "authenticated_format": true,
+        "master_key_required": true,
+        "selective_segments": false,
+        "shared_chunk_cache": false
+      }
+    },
+    {
+      "id": "SEGMENT_AEAD_SELECTIVE",
+      "layout": "SEGMENTED_AUTHENTICATED",
+      "runtime_root": "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/current/ccdb-paper-secure-segmented-runtime-20260827",
+      "dataset_root": "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/datasets/secure-segmented-paired-v3",
+      "jdbc_url": "jdbc:iotdb://127.0.0.1:7469/",
+      "username": "root",
+      "password": "root",
+      "security": {
+        "authenticated_format": true,
+        "master_key_required": true,
+        "selective_segments": true,
+        "shared_chunk_cache": false
+      }
+    }
+  ]
+}

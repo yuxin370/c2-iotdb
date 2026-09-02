@@ -27,18 +27,10 @@ import org.apache.tsfile.encrypt.segment.SegmentHashes;
 import org.apache.tsfile.encrypt.segment.SegmentKind;
 
 import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
-import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
-import java.util.Arrays;
 
 /** Immutable reference to one earlier authenticated encoding dependency. */
 public final class SegmentDependency {
-
-  private static final byte[] ID_DOMAIN =
-      "CCDB-AS-1.0/DEPENDENCY-ID\0".getBytes(StandardCharsets.US_ASCII);
-  private static final int VERSION_1 = 1;
 
   private final DirectoryDependency directoryRecord;
 
@@ -58,27 +50,44 @@ public final class SegmentDependency {
       throw new SecureFormatException(SecureFormatError.MALFORMED_SECURE_FORMAT);
     }
     byte[] root = SegmentHashes.sha256(producerPlaintext.duplicate());
-    byte[] id = dependencyId(identity, producerKind, producerOrdinal, root);
-    return new SegmentDependency(new DirectoryDependency(producerKind, id, VERSION_1, root));
+    return new SegmentDependency(
+        DirectoryDependency.forProducer(identity, producerKind, producerOrdinal, root));
   }
 
   public DirectoryDependency getDirectoryRecord() {
     return directoryRecord;
   }
 
-  private static byte[] dependencyId(
-      PageIdentity identity, SegmentKind kind, int ordinal, byte[] root) {
-    try {
-      MessageDigest digest = MessageDigest.getInstance("SHA-256");
-      digest.update(ID_DOMAIN);
-      digest.update(identity.serialize());
-      digest.update(kind.getId());
-      digest.update(
-          ByteBuffer.allocate(Integer.BYTES).order(ByteOrder.BIG_ENDIAN).putInt(ordinal).array());
-      digest.update(root);
-      return Arrays.copyOf(digest.digest(), 16);
-    } catch (NoSuchAlgorithmException e) {
-      throw new SecureFormatException(SecureFormatError.KEY_UNAVAILABLE, e);
-    }
+  public static boolean matchesProducer(
+      PageIdentity identity,
+      org.apache.tsfile.encrypt.segment.SegmentDescriptor descriptor,
+      DirectoryDependency dependency,
+      byte[] plaintextRoot) {
+    return identity != null
+        && descriptor != null
+        && matchesProducer(
+            identity,
+            descriptor.getSegmentKind(),
+            descriptor.getSegmentOrdinal(),
+            dependency,
+            plaintextRoot);
+  }
+
+  public static boolean matchesProducer(
+      PageIdentity identity,
+      SegmentKind producerKind,
+      int producerOrdinal,
+      DirectoryDependency dependency,
+      byte[] plaintextRoot) {
+    return identity != null
+        && producerKind != null
+        && producerOrdinal >= 0
+        && dependency != null
+        && plaintextRoot != null
+        && producerKind == dependency.getKind()
+        && MessageDigest.isEqual(dependency.getRoot(), plaintextRoot)
+        && MessageDigest.isEqual(
+            dependency.getId(),
+            DirectoryDependency.deriveId(identity, producerKind, producerOrdinal, plaintextRoot));
   }
 }

@@ -39,6 +39,9 @@ public final class PlaintextSegmentSpec {
   private final int codecParameter0;
   private final int codecParameter1;
   private final SegmentDependency dependency;
+  private final int featureFlags;
+  private final int encodingId;
+  private final int dataTypeId;
 
   public PlaintextSegmentSpec(
       SegmentKind kind,
@@ -51,12 +54,46 @@ public final class PlaintextSegmentSpec {
       int codecParameter0,
       int codecParameter1,
       SegmentDependency dependency) {
+    this(
+        kind,
+        plaintext,
+        logicalStart,
+        logicalCount,
+        hasTimeRange,
+        timeMin,
+        timeMax,
+        codecParameter0,
+        codecParameter1,
+        dependency,
+        0,
+        -1,
+        -1);
+  }
+
+  public PlaintextSegmentSpec(
+      SegmentKind kind,
+      ByteBuffer plaintext,
+      long logicalStart,
+      int logicalCount,
+      boolean hasTimeRange,
+      long timeMin,
+      long timeMax,
+      int codecParameter0,
+      int codecParameter1,
+      SegmentDependency dependency,
+      int featureFlags,
+      int encodingId,
+      int dataTypeId) {
     if (kind == null
         || plaintext == null
         || logicalStart < 0
         || logicalCount < 0
         || (hasTimeRange && timeMin > timeMax)
-        || (!hasTimeRange && (timeMin != 0 || timeMax != 0))) {
+        || (!hasTimeRange && (timeMin != 0 || timeMax != 0))
+        || encodingId < -1
+        || encodingId > 0xFFFF
+        || dataTypeId < -1
+        || dataTypeId > 0xFFFF) {
       throw new SecureFormatException(SecureFormatError.MALFORMED_SECURE_FORMAT);
     }
     this.kind = kind;
@@ -70,6 +107,9 @@ public final class PlaintextSegmentSpec {
     this.codecParameter0 = codecParameter0;
     this.codecParameter1 = codecParameter1;
     this.dependency = dependency;
+    this.featureFlags = featureFlags;
+    this.encodingId = encodingId;
+    this.dataTypeId = dataTypeId;
   }
 
   public SegmentKind getKind() {
@@ -114,5 +154,17 @@ public final class PlaintextSegmentSpec {
 
   public SegmentDependency getDependency() {
     return dependency;
+  }
+
+  public int getFeatureFlags() {
+    return featureFlags;
+  }
+
+  public int getEncodingId() {
+    return encodingId;
+  }
+
+  public int getDataTypeId() {
+    return dataTypeId;
   }
 }

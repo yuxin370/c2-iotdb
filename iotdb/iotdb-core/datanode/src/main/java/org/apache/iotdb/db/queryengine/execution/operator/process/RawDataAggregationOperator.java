@@ -23,6 +23,7 @@ import org.apache.iotdb.calc.execution.operator.Operator;
 import org.apache.iotdb.commons.queryengine.execution.MemoryEstimationHelper;
 import org.apache.iotdb.db.queryengine.execution.aggregation.TreeAggregator;
 import org.apache.iotdb.db.queryengine.execution.aggregation.timerangeiterator.ITimeRangeIterator;
+import org.apache.iotdb.db.queryengine.execution.aggregation.timerangeiterator.SingleTimeWindowIterator;
 import org.apache.iotdb.db.queryengine.execution.operator.OperatorContext;
 import org.apache.iotdb.db.queryengine.execution.operator.window.IWindow;
 import org.apache.iotdb.db.queryengine.execution.operator.window.IWindowManager;
@@ -55,6 +56,8 @@ public class RawDataAggregationOperator extends SingleInputAggregationOperator {
 
   private final IWindowManager windowManager;
 
+  private final boolean hasMultipleWindows;
+
   // needSkip is the signal to determine whether to skip the points out of current window to get
   // endTime when the resultSet needs to output endTime.
   // If the resultSet needs endTime, needSkip will be set to true when the operator is skipping the
@@ -77,6 +80,7 @@ public class RawDataAggregationOperator extends SingleInputAggregationOperator {
       WindowParameter windowParameter) {
     super(operatorContext, aggregators, child, ascending, maxReturnSize);
     this.windowManager = genWindowManager(windowParameter, timeRangeIterator, ascending);
+    this.hasMultipleWindows = !(timeRangeIterator instanceof SingleTimeWindowIterator);
     this.resultTsBlockBuilder = windowManager.createResultTsBlockBuilder(aggregators);
   }
 
@@ -203,6 +207,10 @@ public class RawDataAggregationOperator extends SingleInputAggregationOperator {
             continue;
           }
 
+          aggregator.recordEncodedInput(inputRegion, operatorContext, "Aggregation");
+          if (hasMultipleWindows) {
+            aggregator.recordEncodedInput(inputRegion, operatorContext, "Window");
+          }
           aggregator.processTsBlock(inputRegion, needProcess);
         }
         int lastReadRowIndex = lastIndexToProcess + 1;

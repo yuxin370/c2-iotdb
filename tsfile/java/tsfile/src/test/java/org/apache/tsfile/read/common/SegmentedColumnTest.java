@@ -41,7 +41,45 @@ public class SegmentedColumnTest {
     Assert.assertEquals(9, column.getPositionCount());
     Assert.assertEquals(4, column.getSegmentCount());
     Assert.assertArrayEquals(new int[] {0, 2, 6, 8, 9}, segmentOffsets(column));
+    Assert.assertArrayEquals(new int[] {1, 2, 7, 7, 7, 7, 0, 0, 9}, column.getInts());
     assertValues(column, new Integer[] {1, 2, 7, 7, 7, 7, null, null, 9});
+  }
+
+  @Test
+  public void testQueryLocalCursorHandlesSequentialRandomAndLayoutChanges() {
+    SegmentedColumn column = createColumn();
+    SegmentedColumn.Cursor cursor = column.cursor();
+
+    Assert.assertEquals(0, cursor.locate(0));
+    Assert.assertEquals(0, cursor.locate(1));
+    Assert.assertEquals(1, cursor.locate(2));
+    Assert.assertEquals(1, cursor.locate(5));
+    Assert.assertEquals(2, cursor.locate(6));
+    Assert.assertEquals(3, cursor.locate(8));
+    Assert.assertEquals(0, cursor.locate(1));
+    Assert.assertEquals(1, cursor.offsetInSegment(3));
+
+    column.reverse();
+    Assert.assertEquals(0, cursor.locate(0));
+    Assert.assertEquals(3, cursor.locate(8));
+  }
+
+  @Test
+  public void testHintIndexAblationRetainsResultsAndCountsTraversalWork() {
+    SegmentedColumn column = createColumn();
+    SegmentedColumn.Cursor hinted = column.cursor(true);
+    SegmentedColumn.Cursor restartFromBeginning = column.cursor(false);
+    int[] positions = {0, 1, 2, 5, 6, 8};
+
+    for (int position : positions) {
+      Assert.assertEquals(hinted.locate(position), restartFromBeginning.locate(position));
+    }
+
+    Assert.assertTrue(hinted.isHintIndexEnabled());
+    Assert.assertFalse(restartFromBeginning.isHintIndexEnabled());
+    Assert.assertEquals(positions.length, hinted.getLookupCount());
+    Assert.assertEquals(positions.length, restartFromBeginning.getLookupCount());
+    Assert.assertTrue(hinted.getTraversalSteps() < restartFromBeginning.getTraversalSteps());
   }
 
   @Test
@@ -166,6 +204,16 @@ public class SegmentedColumnTest {
     Assert.assertSame(ids, ((DictionaryColumn) projection).getRawIds());
     Assert.assertEquals(1, ((DictionaryColumn) projection).getRawIdsOffset());
     assertValues(projection, new Integer[] {11, 21, 21, 11});
+
+    builder = new SegmentedColumnBuilder(null, dictionary.getPositionCount(), TSDataType.INT32);
+    for (int position = 0; position < dictionary.getPositionCount(); position++) {
+      builder.appendRange(dictionary, position, 1);
+    }
+    Column coalesced = builder.build();
+    Assert.assertTrue(coalesced instanceof DictionaryColumn);
+    Assert.assertSame(
+        ((DictionaryColumn) dictionary).getRawIds(), ((DictionaryColumn) coalesced).getRawIds());
+    assertValues(coalesced, new Integer[] {20, 10, 20, 20, 10});
   }
 
   private static SegmentedColumn createColumn() {

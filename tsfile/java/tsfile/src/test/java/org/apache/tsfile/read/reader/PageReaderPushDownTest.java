@@ -26,6 +26,7 @@ import org.apache.tsfile.encoding.encoder.DeltaBinaryEncoder;
 import org.apache.tsfile.encoding.encoder.IntRleEncoder;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.file.header.PageHeader;
+import org.apache.tsfile.read.CompressedDomainReadConfig;
 import org.apache.tsfile.read.common.block.TsBlock;
 import org.apache.tsfile.read.common.block.column.DeltaEncodedColumn;
 import org.apache.tsfile.read.common.block.column.RunLengthEncodedColumn;
@@ -219,6 +220,36 @@ public class PageReaderPushDownTest {
     Assert.assertTrue(containsOnlyRleSegments(column));
     Assert.assertTrue(countPhysicalValues(column) < logicalPositionCount / 1_000);
     Assert.assertEquals(7, column.getInt(logicalPositionCount - 1));
+  }
+
+  @Test
+  public void testCompressedDomainAblationUsesScalarColumn() throws IOException {
+    PageWriter pageWriter = new PageWriter();
+    pageWriter.setTimeEncoder(new DeltaBinaryEncoder.LongDeltaEncoder());
+    pageWriter.setValueEncoder(new IntRleEncoder());
+    pageWriter.initStatistics(TSDataType.INT32);
+    for (int i = 0; i < 1_000; i++) {
+      pageWriter.write(i, 7);
+    }
+
+    System.setProperty(CompressedDomainReadConfig.COMPRESSED_DOMAIN_ENABLED_PROPERTY, "false");
+    try {
+      IPageReader pageReader =
+          new PageReader(
+              new PageHeader(0, 0, pageWriter.getStatistics()),
+              ByteBuffer.wrap(pageWriter.getUncompressedBytes().array()),
+              TSDataType.INT32,
+              new IntRleDecoder(),
+              new DeltaBinaryDecoder.LongDeltaDecoder());
+      Column column = pageReader.getAllSatisfiedData().getColumn(0);
+
+      Assert.assertFalse(column instanceof RunLengthEncodedColumn);
+      Assert.assertFalse(column instanceof SegmentedColumn);
+      Assert.assertEquals(1_000, column.getPositionCount());
+      Assert.assertEquals(7, column.getInt(999));
+    } finally {
+      System.clearProperty(CompressedDomainReadConfig.COMPRESSED_DOMAIN_ENABLED_PROPERTY);
+    }
   }
 
   private static boolean containsOnlyRleSegments(Column column) {

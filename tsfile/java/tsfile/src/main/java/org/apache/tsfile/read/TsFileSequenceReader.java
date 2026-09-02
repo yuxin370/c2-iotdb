@@ -87,13 +87,25 @@ import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.read.common.BatchData;
 import org.apache.tsfile.read.common.Chunk;
 import org.apache.tsfile.read.common.Path;
-import org.apache.tsfile.read.common.block.column.NullColumn;
+import org.apache.tsfile.read.common.TimeRange;
+import org.apache.tsfile.read.common.block.TsBlock;
+import org.apache.tsfile.read.common.block.TsBlockBuilder;
+import org.apache.tsfile.read.common.block.column.SegmentedColumnBuilder;
 import org.apache.tsfile.read.controller.CachedChunkLoaderImpl;
 import org.apache.tsfile.read.controller.MetadataQuerierByFileImpl;
+import org.apache.tsfile.read.filter.basic.Filter;
+import org.apache.tsfile.read.reader.IChunkReader;
+import org.apache.tsfile.read.reader.IPageReader;
 import org.apache.tsfile.read.reader.TsFileInput;
+import org.apache.tsfile.read.reader.chunk.EncodedColumnChunkReader;
+import org.apache.tsfile.read.reader.page.EncodedColumnPageReader;
+import org.apache.tsfile.read.reader.page.LazyEncodedColumnPageReader;
 import org.apache.tsfile.read.reader.page.PageReader;
 import org.apache.tsfile.read.reader.page.TimePageReader;
 import org.apache.tsfile.read.reader.page.ValuePageReader;
+import org.apache.tsfile.read.reader.series.PaginationController;
+import org.apache.tsfile.read.telemetry.ColumnEncodingClassifier;
+import org.apache.tsfile.read.telemetry.QueryExecutionTelemetry;
 import org.apache.tsfile.utils.BloomFilter;
 import org.apache.tsfile.utils.Pair;
 import org.apache.tsfile.utils.PublicBAOS;
@@ -113,6 +125,7 @@ import java.io.Serializable;
 import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Deque;
@@ -169,11 +182,19 @@ public class TsFileSequenceReader implements AutoCloseable {
 
   private AuthenticatedTsFileReaderSession authenticatedSession;
 
+  private AuthenticatedSelectiveQueryEngine authenticatedSelectiveQueryEngine;
+
   private long lastPageHeaderOffset = -1;
 
   private ByteBuffer lastExactPageHeader;
 
   private final Set<Long> authenticatedPageBodiesOpened = new HashSet<>();
+
+  private AuthenticatedSelectivePageSource authenticatedSelectivePageSource;
+
+  private boolean authenticatedGenerationFullyVerified;
+
+  private long authenticatedSelectivePhysicalBytesRead;
 
   private DeserializeConfig deserializeConfig = new DeserializeConfig();
   private volatile boolean cacheTableSchemaMap = false;
@@ -199,6 +220,16 @@ public class TsFileSequenceReader implements AutoCloseable {
   /** Opens an explicit feature-on TsFile version-5 CCDB-AS-1.0 reader. */
   public TsFileSequenceReader(String file, AuthenticatedTsFileConfig secureConfig)
       throws IOException {
+    this(file, null, null, secureConfig);
+  }
+
+  /** Opens an authenticated reader while retaining the DataNode I/O and legacy encryption hooks. */
+  public TsFileSequenceReader(
+      String file,
+      LongConsumer ioSizeRecorder,
+      EncryptParameter firstEncryptParam,
+      AuthenticatedTsFileConfig secureConfig)
+      throws IOException {
     if (secureConfig == null) {
       throw new IllegalArgumentException("secureConfig must be non-null");
     }
@@ -206,11 +237,14 @@ public class TsFileSequenceReader implements AutoCloseable {
       resourceLogger.debug("{} secure reader is opened. {}", file, getClass().getName());
     }
     this.file = file;
+    if (firstEncryptParam != null) {
+      this.firstEncryptParam = firstEncryptParam;
+    }
     this.authenticatedTsFileConfig = secureConfig;
     tsFileInput = FSFactoryProducer.getFileInputFactory().getTsFileInput(file);
     try {
-      loadFileVersion(null);
-      loadMetadataSize(null);
+      loadFileVersion(ioSizeRecorder);
+      loadMetadataSize(ioSizeRecorder);
     } catch (Throwable e) {
       tsFileInput.close();
       throw e;
@@ -602,6 +636,9 @@ public class TsFileSequenceReader implements AutoCloseable {
     AuthenticatedFileManifest authenticatedManifest =
         authenticatedSession.openManifest(readExact(manifestOffset, manifestLength));
     FileManifestV1 manifest = authenticatedManifest.getManifest();
+    authenticatedGenerationFullyVerified = false;
+    authenticatedSelectivePageSource =
+        new AuthenticatedSelectivePageSource(this, authenticatedSession, manifest);
     long metadataOffset = manifest.getStandardMetadataOffset();
     long metadataLength = manifest.getStandardMetadataLength();
     if (metadataOffset < dataStartOffset
@@ -696,6 +733,402 @@ public class TsFileSequenceReader implements AutoCloseable {
   }
 
   /**
+   * Builds the standard chunk-reader bridge for the two same-layout segmented AEAD policies.
+   * Returns {@code null} when the configured reader is not in a segmented experiment mode.
+   */
+  public IChunkReader createAuthenticatedSegmentChunkReader(
+      ChunkMetadata chunkMetadata, Filter globalTimeFilter, QueryExecutionTelemetry queryTelemetry)
+      throws IOException {
+    AuthenticatedQueryExecutionMode mode = getAuthenticatedQueryExecutionMode();
+    if (authenticatedSession == null
+        || (mode != AuthenticatedQueryExecutionMode.SEGMENT_AEAD_ALL
+            && mode != AuthenticatedQueryExecutionMode.SEGMENT_AEAD_SELECTIVE)) {
+      return null;
+    }
+    if (chunkMetadata == null || queryTelemetry == null) {
+      throw new IllegalArgumentException();
+    }
+    QueryIntent.Builder timeIntent =
+        QueryIntent.builder(0)
+            .timeColumn()
+            .segmentFeatureFlags(
+                SegmentDescriptor.STREAM_ROLE_MASK, SegmentDescriptor.STREAM_ROLE_TIME);
+    if (globalTimeFilter != null) {
+      for (TimeRange range : globalTimeFilter.getTimeRanges()) {
+        timeIntent.addTimeRange(range.getMin(), range.getMax());
+      }
+    }
+    queryTelemetry.recordChunkRead(file, chunkMetadata.getOffsetOfChunkHeader());
+    queryTelemetry.recordChunkSelection(1, 1);
+    QueryIntent unresolvedTimeIntent = timeIntent.build();
+    StoredAuthenticatedChunk chunk =
+        readStoredAuthenticatedChunk(
+            chunkMetadata,
+            page ->
+                AuthenticatedSelectiveQueryEngine.manifestPageMatchesTime(
+                    page, unresolvedTimeIntent.getTimeRanges()),
+            queryTelemetry);
+    if (chunk.pages.isEmpty()) {
+      return new EncodedColumnChunkReader(Collections.emptyList());
+    }
+    StoredAuthenticatedPage identityPage = chunk.pages.get(0);
+    int columnOrdinal = identityPage.manifestPage.getPageIdentity().getColumnOrdinal();
+    QueryIntent resolvedTimeIntent = unresolvedTimeIntent.forColumnOrdinal(columnOrdinal);
+    QueryIntent valueIntent =
+        QueryIntent.builder(columnOrdinal)
+            .segmentFeatureFlags(
+                SegmentDescriptor.STREAM_ROLE_MASK, SegmentDescriptor.STREAM_ROLE_VALUE)
+            .build();
+    EncodingSegmentAdapter timeAdapter =
+        EncodingSegmentAdapters.create(authenticatedTimeEncoding(), TSDataType.INT64, false, true);
+    EncodingSegmentAdapter valueAdapter =
+        EncodingSegmentAdapters.create(
+            chunk.header.getEncodingType(), chunk.header.getDataType(), false, false);
+    if (timeAdapter == null || valueAdapter == null) {
+      throw new UnsupportedOperationException(
+          "segmented authenticated query requires supported time and value encodings");
+    }
+    List<TSDataType> valueTypes = Collections.singletonList(chunkMetadata.getDataType());
+    List<IPageReader> pages = new ArrayList<>(chunk.pages.size());
+    for (StoredAuthenticatedPage storedPage : chunk.pages) {
+      Statistics<? extends Serializable> pageStatistics =
+          manifestPageStatistics(storedPage.manifestPage, chunkMetadata);
+      LazyEncodedColumnPageReader page =
+          new LazyEncodedColumnPageReader(
+              valueTypes,
+              pageStatistics,
+              pageStatistics,
+              Collections.singletonList(pageStatistics),
+              (recordFilter, pagination, ascending, filterRowsRecorder, telemetry) ->
+                  loadAuthenticatedNonAlignedPage(
+                      storedPage,
+                      resolvedTimeIntent,
+                      valueIntent,
+                      timeAdapter,
+                      valueAdapter,
+                      chunk.header.getDataType(),
+                      normalizedDeletionIntervals(chunkMetadata.getDeleteIntervalList()),
+                      recordFilter,
+                      pagination,
+                      ascending,
+                      filterRowsRecorder,
+                      telemetry));
+      page.setQueryExecutionTelemetry(queryTelemetry);
+      pages.add(page);
+      queryTelemetry.recordPageReaderOpen();
+    }
+    return new EncodedColumnChunkReader(pages);
+  }
+
+  static List<TimeRange> normalizedDeletionIntervals(List<TimeRange> deletionIntervals) {
+    return deletionIntervals == null ? Collections.emptyList() : deletionIntervals;
+  }
+
+  private TsBlock loadAuthenticatedNonAlignedPage(
+      StoredAuthenticatedPage storedPage,
+      QueryIntent timeIntent,
+      QueryIntent valueIntent,
+      EncodingSegmentAdapter timeAdapter,
+      EncodingSegmentAdapter valueAdapter,
+      TSDataType valueDataType,
+      List<TimeRange> deletionIntervals,
+      Filter recordFilter,
+      PaginationController pagination,
+      boolean ascending,
+      LongConsumer filterRowsRecorder,
+      QueryExecutionTelemetry queryTelemetry)
+      throws IOException {
+    boolean preApplyWindow = recordFilter == null;
+    long initialOffset = preApplyWindow ? pagination.getCurOffset() : 0;
+    long initialLimit =
+        preApplyWindow && pagination.hasSetLimit() ? pagination.getCurLimit() : Long.MAX_VALUE;
+    AuthenticatedQueryWindow queryWindow =
+        new AuthenticatedQueryWindow(initialOffset, initialLimit);
+    AuthenticatedSelectiveQueryEngine.PageResult result =
+        authenticatedSelectiveQueryEngine()
+            .queryNonAlignedPage(
+                storedPage,
+                timeIntent,
+                valueIntent,
+                timeAdapter,
+                valueAdapter,
+                valueDataType,
+                ascending,
+                queryWindow,
+                deletionIntervals,
+                queryTelemetry);
+    if (!result.isCommitted()) {
+      throw new UnsupportedOperationException(
+          "segmented authenticated query requires a supported direct page layout");
+    }
+    if (preApplyWindow) {
+      long consumedOffset = initialOffset - queryWindow.getRemainingOffset();
+      if (consumedOffset > 0) {
+        pagination.consumeOffset(consumedOffset);
+      }
+      if (pagination.hasSetLimit() && result.getPositionCount() > 0) {
+        pagination.consumeLimit(result.getPositionCount());
+      }
+    }
+    if (result.getPositionCount() == 0) {
+      return new TsBlockBuilder(Collections.singletonList(valueDataType)).build();
+    }
+    List<org.apache.tsfile.block.column.Column> values = result.getValueColumns();
+    if (values.size() != 1) {
+      throw new SecureFormatException(SecureFormatError.IDENTITY_MISMATCH);
+    }
+    EncodedColumnPageReader delegate =
+        new EncodedColumnPageReader(result.getTimeColumn(), values.get(0), valueDataType);
+    recordDirectSlice(queryTelemetry, values, initialOffset, initialLimit);
+    delegate.setQueryExecutionTelemetry(queryTelemetry);
+    if (recordFilter != null) {
+      delegate.addRecordFilter(recordFilter);
+    }
+    if (!preApplyWindow) {
+      delegate.setLimitOffset(pagination);
+    }
+    return delegate.getAllSatisfiedData(filterRowsRecorder);
+  }
+
+  @SuppressWarnings({"rawtypes", "unchecked"})
+  private static Statistics<? extends Serializable> manifestPageStatistics(
+      FileManifestV1.PageRecord page, ChunkMetadata chunkMetadata) {
+    Statistics statistics = Statistics.getStatsByType(chunkMetadata.getDataType());
+    long startTime =
+        (page.getSelectionFlags() & SegmentDescriptor.TIME_RANGE_PRESENT) == 0
+            ? chunkMetadata.getStartTime()
+            : page.getTimeMin();
+    long endTime =
+        (page.getSelectionFlags() & SegmentDescriptor.TIME_RANGE_PRESENT) == 0
+            ? chunkMetadata.getEndTime()
+            : page.getTimeMax();
+    statistics.setStartTime(startTime);
+    statistics.setEndTime(endTime);
+    statistics.setCount(page.getLogicalCount());
+    return statistics;
+  }
+
+  /** Builds the standard aligned chunk-reader bridge over authenticated encoded columns. */
+  public IChunkReader createAuthenticatedAlignedSegmentChunkReader(
+      AbstractAlignedChunkMetadata alignedChunkMetadata,
+      Filter globalTimeFilter,
+      QueryExecutionTelemetry queryTelemetry)
+      throws IOException {
+    AuthenticatedQueryExecutionMode mode = getAuthenticatedQueryExecutionMode();
+    if (authenticatedSession == null
+        || (mode != AuthenticatedQueryExecutionMode.SEGMENT_AEAD_ALL
+            && mode != AuthenticatedQueryExecutionMode.SEGMENT_AEAD_SELECTIVE)) {
+      return null;
+    }
+    if (alignedChunkMetadata == null || queryTelemetry == null) {
+      throw new IllegalArgumentException();
+    }
+    ChunkMetadata timeMetadata = (ChunkMetadata) alignedChunkMetadata.getTimeChunkMetadata();
+    List<ChunkMetadata> valueMetadata = new ArrayList<>();
+    List<TSDataType> valueTypes = new ArrayList<>();
+    List<List<TimeRange>> valueDeletions = new ArrayList<>();
+    for (IChunkMetadata metadata : alignedChunkMetadata.getValueChunkMetadataList()) {
+      if (!(metadata instanceof ChunkMetadata)) {
+        queryTelemetry.recordOperatorMode(
+            "authenticated-segment-aligned-reader",
+            "Scan",
+            "ALIGNED",
+            "PARTIAL",
+            "missing_aligned_value_chunk",
+            0,
+            0);
+        return null;
+      }
+      ChunkMetadata value = (ChunkMetadata) metadata;
+      valueMetadata.add(value);
+      valueTypes.add(value.getDataType());
+      valueDeletions.add(deleteIntervalsOrEmpty(value));
+    }
+    QueryIntent.Builder timeIntent = QueryIntent.builder(0).timeColumn();
+    if (globalTimeFilter != null) {
+      for (TimeRange range : globalTimeFilter.getTimeRanges()) {
+        timeIntent.addTimeRange(range.getMin(), range.getMax());
+      }
+    }
+    List<QueryIntent> valueIntents = new ArrayList<>(valueMetadata.size());
+    for (int index = 0; index < valueMetadata.size(); index++) {
+      valueIntents.add(QueryIntent.builder(index).aligned().build());
+    }
+    queryTelemetry.recordChunkSelection(valueMetadata.size() + 1L, valueMetadata.size() + 1L);
+    queryTelemetry.recordChunkRead(file, timeMetadata.getOffsetOfChunkHeader());
+    for (ChunkMetadata metadata : valueMetadata) {
+      queryTelemetry.recordChunkRead(file, metadata.getOffsetOfChunkHeader());
+    }
+    List<Statistics<? extends Serializable>> valueStatistics = new ArrayList<>();
+    for (ChunkMetadata metadata : valueMetadata) {
+      valueStatistics.add(metadata.getStatistics());
+    }
+    LazyEncodedColumnPageReader page =
+        new LazyEncodedColumnPageReader(
+            valueTypes,
+            timeMetadata.getStatistics(),
+            timeMetadata.getStatistics(),
+            valueStatistics,
+            (recordFilter, pagination, ascending, filterRowsRecorder, telemetry) ->
+                loadAuthenticatedAlignedChunk(
+                    timeMetadata,
+                    valueMetadata,
+                    timeIntent.build(),
+                    valueIntents,
+                    valueTypes,
+                    deleteIntervalsOrEmpty(timeMetadata),
+                    valueDeletions,
+                    recordFilter,
+                    pagination,
+                    ascending,
+                    filterRowsRecorder,
+                    telemetry));
+    page.setQueryExecutionTelemetry(queryTelemetry);
+    queryTelemetry.recordPageReaderOpen();
+    return new EncodedColumnChunkReader(Collections.singletonList(page));
+  }
+
+  private static List<TimeRange> deleteIntervalsOrEmpty(ChunkMetadata metadata) {
+    List<TimeRange> intervals = metadata.getDeleteIntervalList();
+    return intervals == null ? Collections.emptyList() : intervals;
+  }
+
+  private TsBlock loadAuthenticatedAlignedChunk(
+      ChunkMetadata timeMetadata,
+      List<ChunkMetadata> valueMetadata,
+      QueryIntent timeIntent,
+      List<QueryIntent> valueIntents,
+      List<TSDataType> valueTypes,
+      List<TimeRange> rowDeletionIntervals,
+      List<List<TimeRange>> valueDeletionIntervals,
+      Filter recordFilter,
+      PaginationController pagination,
+      boolean ascending,
+      LongConsumer filterRowsRecorder,
+      QueryExecutionTelemetry queryTelemetry)
+      throws IOException {
+    boolean preApplyWindow = recordFilter == null;
+    long initialOffset = preApplyWindow ? pagination.getCurOffset() : 0;
+    long initialLimit =
+        preApplyWindow && pagination.hasSetLimit() ? pagination.getCurLimit() : Long.MAX_VALUE;
+    AuthenticatedQueryWindow queryWindow =
+        new AuthenticatedQueryWindow(initialOffset, initialLimit);
+    List<AuthenticatedSelectiveQueryEngine.PageResult> results =
+        authenticatedSelectiveQueryEngine()
+            .queryAligned(
+                timeMetadata,
+                valueMetadata,
+                timeIntent,
+                valueIntents,
+                ascending,
+                queryWindow,
+                rowDeletionIntervals,
+                valueDeletionIntervals,
+                queryTelemetry);
+    int positionCount = 0;
+    for (AuthenticatedSelectiveQueryEngine.PageResult result : results) {
+      if (!result.isCommitted()) {
+        throw new UnsupportedOperationException(
+            "segmented authenticated query requires a supported aligned page layout");
+      }
+      positionCount = Math.addExact(positionCount, result.getPositionCount());
+    }
+    if (preApplyWindow) {
+      long consumedOffset = initialOffset - queryWindow.getRemainingOffset();
+      if (consumedOffset > 0) {
+        pagination.consumeOffset(consumedOffset);
+      }
+      if (pagination.hasSetLimit() && positionCount > 0) {
+        pagination.consumeLimit(positionCount);
+      }
+    }
+    if (positionCount == 0) {
+      return new TsBlockBuilder(valueTypes).build();
+    }
+    SegmentedColumnBuilder timeBuilder =
+        new SegmentedColumnBuilder(null, positionCount, TSDataType.TIMESTAMP);
+    List<SegmentedColumnBuilder> valueBuilders = new ArrayList<>(valueTypes.size());
+    for (TSDataType valueType : valueTypes) {
+      valueBuilders.add(new SegmentedColumnBuilder(null, positionCount, valueType));
+    }
+    int resultIndex = ascending ? 0 : results.size() - 1;
+    while (resultIndex >= 0 && resultIndex < results.size()) {
+      AuthenticatedSelectiveQueryEngine.PageResult result = results.get(resultIndex);
+      if (result.getPositionCount() == 0) {
+        resultIndex += ascending ? 1 : -1;
+        continue;
+      }
+      timeBuilder.appendRange(result.getTimeColumn(), 0, result.getPositionCount());
+      List<Column> values = result.getValueColumns();
+      if (values.size() != valueBuilders.size()) {
+        throw new SecureFormatException(SecureFormatError.IDENTITY_MISMATCH);
+      }
+      for (int index = 0; index < values.size(); index++) {
+        valueBuilders.get(index).appendRange(values.get(index), 0, result.getPositionCount());
+      }
+      resultIndex += ascending ? 1 : -1;
+    }
+    Column[] values = new Column[valueBuilders.size()];
+    for (int index = 0; index < valueBuilders.size(); index++) {
+      values[index] = valueBuilders.get(index).build();
+    }
+    recordDirectSlice(queryTelemetry, Arrays.asList(values), initialOffset, initialLimit);
+    EncodedColumnPageReader delegate =
+        new EncodedColumnPageReader(timeBuilder.build(), Arrays.asList(values), valueTypes);
+    delegate.setQueryExecutionTelemetry(queryTelemetry);
+    if (recordFilter != null) {
+      delegate.addRecordFilter(recordFilter);
+    }
+    if (!preApplyWindow) {
+      delegate.setLimitOffset(pagination);
+    }
+    return delegate.getAllSatisfiedData(filterRowsRecorder);
+  }
+
+  private static void recordDirectSlice(
+      QueryExecutionTelemetry telemetry,
+      List<Column> values,
+      long initialOffset,
+      long initialLimit) {
+    if (initialOffset == 0 && initialLimit == Long.MAX_VALUE) {
+      return;
+    }
+    Set<String> encodings = new HashSet<>();
+    for (Column value : values) {
+      encodings.addAll(ColumnEncodingClassifier.encodedTypes(value));
+    }
+    for (String encoding : encodings) {
+      telemetry.recordOperatorMode(
+          "authenticated-segment-slice", "Slice", encoding, "DIRECT", "", 0, 0);
+    }
+  }
+
+  void beginAuthenticatedSelectiveIo() {
+    authenticatedSelectivePhysicalBytesRead = 0;
+  }
+
+  long getAuthenticatedSelectivePhysicalBytesRead() {
+    return authenticatedSelectivePhysicalBytesRead;
+  }
+
+  void recordAuthenticatedSelectiveIo(long bytes) {
+    authenticatedSelectivePhysicalBytesRead =
+        Math.addExact(authenticatedSelectivePhysicalBytesRead, bytes);
+  }
+
+  void recordAuthenticatedPageBodyOpened(long bodyOffset) {
+    authenticatedPageBodiesOpened.add(bodyOffset);
+  }
+
+  ByteBuffer readAuthenticatedExact(long offset, int length) throws IOException {
+    return readExact(offset, length);
+  }
+
+  ChunkHeader readAuthenticatedChunkHeader(long offset) throws IOException {
+    return readChunkHeader(offset, null);
+  }
+
+  /**
    * Records one authenticated query that must continue through the fail-closed materialized path.
    */
   void recordAuthenticatedQueryFallback() {
@@ -786,282 +1219,110 @@ public class TsFileSequenceReader implements AutoCloseable {
    * Executes one persisted aligned time chunk and multiple value chunks while sharing the exact
    * authenticated time selection across all projected columns.
    */
-  List<AuthenticatedAlignedPageResult> queryAuthenticatedAlignedColumns(
+  List<AuthenticatedSelectiveQueryEngine.PageResult> queryAuthenticatedAlignedColumns(
       ChunkMetadata timeChunkMetadata,
       List<ChunkMetadata> valueChunkMetadata,
       QueryIntent timeIntent,
       QueryIntent valueIntent)
       throws IOException {
-    if (authenticatedSession == null
-        || timeChunkMetadata == null
-        || valueChunkMetadata == null
-        || valueChunkMetadata.isEmpty()
-        || timeIntent == null
-        || valueIntent == null
-        || !timeIntent.isTimeColumn()
-        || !valueIntent.isAligned()) {
-      throw new SecureFormatException(SecureFormatError.MALFORMED_SECURE_FORMAT);
-    }
+    return queryAuthenticatedAlignedColumns(
+        timeChunkMetadata,
+        valueChunkMetadata,
+        timeIntent,
+        valueIntent,
+        true,
+        new AuthenticatedQueryWindow(0, Long.MAX_VALUE),
+        Collections.emptyList(),
+        Collections.emptyList());
+  }
 
-    StoredAuthenticatedChunk timeChunk = readStoredAuthenticatedChunk(timeChunkMetadata);
-    if (timeChunk.pages.isEmpty() || timeChunk.pages.get(0).manifestPage == null) {
-      throw new SecureFormatException(SecureFormatError.MALFORMED_SECURE_FORMAT);
-    }
-    timeIntent =
-        timeIntent.forColumnOrdinal(
-            timeChunk.pages.get(0).manifestPage.getPageIdentity().getColumnOrdinal());
-    EncodingSegmentAdapter timeAdapter =
-        EncodingSegmentAdapters.create(
-            timeChunk.header.getEncodingType(), TSDataType.INT64, false, true);
-    if (timeAdapter == null) {
-      throw new UnsupportedOperationException("Authenticated time adapter is unavailable");
-    }
-
-    List<StoredAuthenticatedChunk> valueChunks = new ArrayList<>(valueChunkMetadata.size());
-    List<EncodingSegmentAdapter> valueAdapters = new ArrayList<>(valueChunkMetadata.size());
+  /**
+   * Reads only manifest-authenticated pages that can satisfy the time predicate and stops after
+   * enough publishable rows exist to cover the caller's remaining OFFSET/LIMIT window.
+   */
+  List<AuthenticatedSelectiveQueryEngine.PageResult> queryAuthenticatedAlignedColumns(
+      ChunkMetadata timeChunkMetadata,
+      List<ChunkMetadata> valueChunkMetadata,
+      QueryIntent timeIntent,
+      QueryIntent valueIntent,
+      boolean ascending,
+      AuthenticatedQueryWindow queryWindow,
+      List<TimeRange> rowDeletionIntervals,
+      List<List<TimeRange>> valueDeletionIntervals)
+      throws IOException {
     List<QueryIntent> valueIntents = new ArrayList<>(valueChunkMetadata.size());
-    for (ChunkMetadata metadata : valueChunkMetadata) {
-      StoredAuthenticatedChunk valueChunk = readStoredAuthenticatedChunk(metadata);
-      if (!valueChunk.pages.isEmpty() && valueChunk.pages.size() != timeChunk.pages.size()) {
-        throw new SecureFormatException(SecureFormatError.IDENTITY_MISMATCH);
-      }
-      StoredAuthenticatedPage identityPage = firstAuthenticatedPage(valueChunk);
-      EncodingSegmentAdapter adapter = null;
-      QueryIntent resolvedIntent = null;
-      if (identityPage != null) {
-        adapter =
-            EncodingSegmentAdapters.create(
-                valueChunk.header.getEncodingType(), valueChunk.header.getDataType(), true, false);
-        if (adapter == null) {
-          throw new UnsupportedOperationException("Authenticated value adapter is unavailable");
-        }
-        resolvedIntent =
-            valueIntent.forColumnOrdinal(
-                identityPage.manifestPage.getPageIdentity().getColumnOrdinal());
-      }
-      valueChunks.add(valueChunk);
-      valueAdapters.add(adapter);
-      valueIntents.add(resolvedIntent);
+    for (int index = 0; index < valueChunkMetadata.size(); index++) {
+      valueIntents.add(valueIntent);
     }
-
-    List<AuthenticatedAlignedPageResult> results = new ArrayList<>(timeChunk.pages.size());
-    for (int pageIndex = 0; pageIndex < timeChunk.pages.size(); pageIndex++) {
-      StoredAuthenticatedPage timePage = timeChunk.pages.get(pageIndex);
-      if (timePage.container == null) {
-        throw new SecureFormatException(SecureFormatError.MALFORMED_SECURE_FORMAT);
-      }
-      AuthenticatedPageQueryExecutor.QueryResult selectedTime =
-          authenticatedSession.queryPage(
-              timePage.container.duplicate(),
-              timePage.manifestPage.getPageIdentity(),
-              timePage.bodyOffset,
-              timePage.exactHeader.duplicate(),
-              timeIntent,
-              timeAdapter,
-              TSDataType.TIMESTAMP);
-      long availableCiphertextBytes = selectedTime.getAvailableCiphertextBytes();
-      if (!selectedTime.isCommitted()) {
-        results.add(AuthenticatedAlignedPageResult.fallback(availableCiphertextBytes));
-        continue;
-      }
-
-      long[] selectedPositions = selectedTime.getLogicalPositions();
-      List<Column> selectedValues = new ArrayList<>(valueChunks.size());
-      boolean fallback = false;
-      long selectedCiphertextBytes = selectedTime.getAuthenticatedCiphertextBytes();
-      long openedSegmentCount = selectedEntryCount(selectedTime);
-      for (int columnIndex = 0; columnIndex < valueChunks.size(); columnIndex++) {
-        StoredAuthenticatedChunk valueChunk = valueChunks.get(columnIndex);
-        StoredAuthenticatedPage valuePage =
-            valueChunk.pages.isEmpty() ? null : valueChunk.pages.get(pageIndex);
-        if (valuePage == null || valuePage.container == null) {
-          selectedValues.add(
-              NullColumn.create(valueChunk.header.getDataType(), selectedPositions.length));
-          continue;
-        }
-        QueryIntent restrictedValue =
-            valueIntents.get(columnIndex).restrictToLogicalPositions(selectedPositions);
-        AuthenticatedPageQueryExecutor.QueryResult selectedValue =
-            authenticatedSession.queryPage(
-                valuePage.container.duplicate(),
-                valuePage.manifestPage.getPageIdentity(),
-                valuePage.bodyOffset,
-                valuePage.exactHeader.duplicate(),
-                restrictedValue,
-                valueAdapters.get(columnIndex),
-                valueChunk.header.getDataType());
-        availableCiphertextBytes =
-            Math.addExact(availableCiphertextBytes, selectedValue.getAvailableCiphertextBytes());
-        if (!selectedValue.isCommitted()
-            || !java.util.Arrays.equals(selectedPositions, selectedValue.getLogicalPositions())) {
-          fallback = true;
-          break;
-        }
-        selectedCiphertextBytes =
-            Math.addExact(selectedCiphertextBytes, selectedValue.getAuthenticatedCiphertextBytes());
-        openedSegmentCount = Math.addExact(openedSegmentCount, selectedEntryCount(selectedValue));
-        selectedValues.add(selectedValue.getColumn());
-      }
-      results.add(
-          fallback
-              ? AuthenticatedAlignedPageResult.fallback(availableCiphertextBytes)
-              : AuthenticatedAlignedPageResult.committed(
-                  selectedTime.getColumn(),
-                  selectedValues,
-                  selectedCiphertextBytes,
-                  availableCiphertextBytes,
-                  openedSegmentCount));
-    }
-    return Collections.unmodifiableList(results);
+    return queryAuthenticatedAlignedColumns(
+        timeChunkMetadata,
+        valueChunkMetadata,
+        timeIntent,
+        valueIntents,
+        ascending,
+        queryWindow,
+        rowDeletionIntervals,
+        valueDeletionIntervals);
   }
 
-  private static StoredAuthenticatedPage firstAuthenticatedPage(StoredAuthenticatedChunk chunk)
-      throws SecureFormatException {
-    StoredAuthenticatedPage result = null;
-    for (StoredAuthenticatedPage page : chunk.pages) {
-      if ((page.container == null) != (page.manifestPage == null)) {
-        throw new SecureFormatException(SecureFormatError.MALFORMED_SECURE_FORMAT);
-      }
-      if (page.container != null && result == null) {
-        result = page;
-      }
-    }
-    return result;
+  List<AuthenticatedSelectiveQueryEngine.PageResult> queryAuthenticatedAlignedColumns(
+      ChunkMetadata timeChunkMetadata,
+      List<ChunkMetadata> valueChunkMetadata,
+      QueryIntent timeIntent,
+      List<QueryIntent> valueIntents,
+      boolean ascending,
+      AuthenticatedQueryWindow queryWindow,
+      List<TimeRange> rowDeletionIntervals,
+      List<List<TimeRange>> valueDeletionIntervals)
+      throws IOException {
+    return authenticatedSelectiveQueryEngine()
+        .queryAligned(
+            timeChunkMetadata,
+            valueChunkMetadata,
+            timeIntent,
+            valueIntents,
+            ascending,
+            queryWindow,
+            rowDeletionIntervals,
+            valueDeletionIntervals);
   }
 
-  static final class AuthenticatedAlignedPageResult {
-    private final Column timeColumn;
-    private final List<Column> valueColumns;
-    private final long authenticatedCiphertextBytes;
-    private final long availableCiphertextBytes;
-    private final long openedSegmentCount;
-
-    private AuthenticatedAlignedPageResult(
-        Column timeColumn,
-        List<Column> valueColumns,
-        long authenticatedCiphertextBytes,
-        long availableCiphertextBytes,
-        long openedSegmentCount) {
-      this.timeColumn = timeColumn;
-      this.valueColumns =
-          valueColumns == null ? null : Collections.unmodifiableList(new ArrayList<>(valueColumns));
-      this.authenticatedCiphertextBytes = authenticatedCiphertextBytes;
-      this.availableCiphertextBytes = availableCiphertextBytes;
-      this.openedSegmentCount = openedSegmentCount;
-    }
-
-    private static AuthenticatedAlignedPageResult committed(
-        Column timeColumn,
-        List<Column> valueColumns,
-        long authenticatedCiphertextBytes,
-        long availableCiphertextBytes,
-        long openedSegmentCount) {
-      if (timeColumn == null || valueColumns == null || valueColumns.isEmpty()) {
-        throw new SecureFormatException(SecureFormatError.MALFORMED_SECURE_FORMAT);
-      }
-      for (Column value : valueColumns) {
-        if (value == null || value.getPositionCount() != timeColumn.getPositionCount()) {
-          throw new SecureFormatException(SecureFormatError.IDENTITY_MISMATCH);
-        }
-      }
-      return new AuthenticatedAlignedPageResult(
-          timeColumn,
-          valueColumns,
-          authenticatedCiphertextBytes,
-          availableCiphertextBytes,
-          openedSegmentCount);
-    }
-
-    private static AuthenticatedAlignedPageResult fallback(long availableCiphertextBytes) {
-      return new AuthenticatedAlignedPageResult(null, null, 0, availableCiphertextBytes, 0);
-    }
-
-    boolean isCommitted() {
-      return timeColumn != null;
-    }
-
-    Column getTimeColumn() {
-      if (!isCommitted()) {
-        throw new IllegalStateException("Authenticated aligned query requires fallback");
-      }
-      return timeColumn;
-    }
-
-    List<Column> getValueColumns() {
-      if (!isCommitted()) {
-        throw new IllegalStateException("Authenticated aligned query requires fallback");
-      }
-      return valueColumns;
-    }
-
-    long getAuthenticatedCiphertextBytes() {
-      return authenticatedCiphertextBytes;
-    }
-
-    long getAvailableCiphertextBytes() {
-      return availableCiphertextBytes;
-    }
-
-    long getOpenedSegmentCount() {
-      return openedSegmentCount;
-    }
+  /** Executes the independently authenticated time and value streams of a non-aligned page. */
+  List<AuthenticatedSelectiveQueryEngine.PageResult> queryAuthenticatedNonAlignedColumn(
+      ChunkMetadata chunkMetadata,
+      QueryIntent timeIntent,
+      QueryIntent valueIntent,
+      boolean ascending,
+      AuthenticatedQueryWindow queryWindow,
+      List<TimeRange> deletionIntervals)
+      throws IOException {
+    return authenticatedSelectiveQueryEngine()
+        .queryNonAligned(
+            chunkMetadata, timeIntent, valueIntent, ascending, queryWindow, deletionIntervals);
   }
 
-  private static long selectedEntryCount(AuthenticatedPageQueryExecutor.QueryResult result) {
-    return result.getSelection() == null ? 0 : result.getSelection().getSelectedEntries().size();
+  AuthenticatedSelectiveQueryEngine.CountResult countAuthenticatedAlignedColumn(
+      ChunkMetadata valueChunkMetadata, QueryIntent valueIntent, long maximumCount)
+      throws IOException {
+    return authenticatedSelectiveQueryEngine()
+        .countAligned(valueChunkMetadata, valueIntent, maximumCount);
   }
 
-  AuthenticatedCiphertextInventory authenticatedCiphertextInventory() throws IOException {
-    if (authenticatedSession == null) {
-      throw new SecureFormatException(SecureFormatError.MANIFEST_INCOMPLETE);
-    }
-    long ciphertextBytes = 0;
-    long segmentCount = 0;
-    Set<Long> visitedChunks = new HashSet<>();
-    Set<Long> visitedBodies = new HashSet<>();
-    for (IDeviceID device : getAllDevices()) {
-      for (List<ChunkMetadata> chunks : readChunkMetadataInDevice(device).values()) {
-        for (ChunkMetadata chunk : chunks) {
-          if (!visitedChunks.add(chunk.getOffsetOfChunkHeader())) {
-            continue;
-          }
-          StoredAuthenticatedChunk stored = readStoredAuthenticatedChunk(chunk);
-          for (StoredAuthenticatedPage page : stored.pages) {
-            if (page.container == null || !visitedBodies.add(page.bodyOffset)) {
-              continue;
-            }
-            AuthenticatedSegmentContainer container =
-                authenticatedSession.verifyPageContainer(
-                    page.container.duplicate(),
-                    page.manifestPage.getPageIdentity(),
-                    page.bodyOffset,
-                    page.exactHeader.duplicate());
-            ciphertextBytes =
-                Math.addExact(ciphertextBytes, container.getDirectory().getCiphertextAreaLength());
-            segmentCount = Math.addExact(segmentCount, container.getSegments().size());
-          }
-        }
-      }
-    }
-    return new AuthenticatedCiphertextInventory(ciphertextBytes, segmentCount);
+  AuthenticatedSelectiveQueryEngine.CountResult countAuthenticatedNonAlignedColumn(
+      ChunkMetadata chunkMetadata, QueryIntent valueIntent, long maximumCount) throws IOException {
+    return authenticatedSelectiveQueryEngine()
+        .countNonAligned(chunkMetadata, valueIntent, maximumCount);
   }
 
-  static final class AuthenticatedCiphertextInventory {
-    private final long ciphertextBytes;
-    private final long segmentCount;
+  TSEncoding authenticatedTimeEncoding() {
+    return TSEncoding.valueOf(config.getTimeEncoder());
+  }
 
-    private AuthenticatedCiphertextInventory(long ciphertextBytes, long segmentCount) {
-      this.ciphertextBytes = ciphertextBytes;
-      this.segmentCount = segmentCount;
+  private AuthenticatedSelectiveQueryEngine authenticatedSelectiveQueryEngine() {
+    if (authenticatedSelectiveQueryEngine == null) {
+      authenticatedSelectiveQueryEngine = new AuthenticatedSelectiveQueryEngine(this);
     }
-
-    long getCiphertextBytes() {
-      return ciphertextBytes;
-    }
-
-    long getSegmentCount() {
-      return segmentCount;
-    }
+    return authenticatedSelectiveQueryEngine;
   }
 
   /**
@@ -1074,6 +1335,9 @@ public class TsFileSequenceReader implements AutoCloseable {
   public long verifyAllAuthenticatedPages() throws IOException {
     if (authenticatedSession == null) {
       throw new SecureFormatException(SecureFormatError.MANIFEST_INCOMPLETE);
+    }
+    if (authenticatedGenerationFullyVerified) {
+      return authenticatedSession.getManifest().getManifest().getTotalPageCount();
     }
     authenticatedPageBodiesOpened.clear();
     Set<Long> visitedChunks = new HashSet<>();
@@ -1094,6 +1358,7 @@ public class TsFileSequenceReader implements AutoCloseable {
     if (!authenticatedPageBodiesOpened.equals(committedBodies)) {
       throw new SecureFormatException(SecureFormatError.MANIFEST_INCOMPLETE);
     }
+    authenticatedGenerationFullyVerified = true;
     return authenticatedPageBodiesOpened.size();
   }
 
@@ -2762,12 +3027,25 @@ public class TsFileSequenceReader implements AutoCloseable {
    * @param ioSizeRecorder can be null
    */
   public Chunk readMemChunk(long offset, LongConsumer ioSizeRecorder) throws IOException {
+    return readMemChunk(offset, ioSizeRecorder, QueryExecutionTelemetry.NONE);
+  }
+
+  /** Reads one query-selected chunk with explicitly scoped telemetry. */
+  public Chunk readMemChunk(
+      long offset, LongConsumer ioSizeRecorder, QueryExecutionTelemetry queryTelemetry)
+      throws IOException {
+    if (queryTelemetry == null) {
+      throw new IllegalArgumentException("queryTelemetry must be non-null");
+    }
+    queryTelemetry.recordChunkRead(file, offset);
+    queryTelemetry.recordChunkSelection(1, 1);
     try {
       ChunkHeader header = readChunkHeader(offset, ioSizeRecorder);
       long chunkDataOffset = offset + header.getSerializedSize();
       ByteBuffer buffer = readChunk(chunkDataOffset, header.getDataSize(), ioSizeRecorder);
+      queryTelemetry.recordBytesRead((long) header.getSerializedSize() + header.getDataSize());
       if (authenticatedSession != null) {
-        buffer = openAuthenticatedChunkPages(header, buffer, chunkDataOffset, null);
+        buffer = openAuthenticatedChunkPages(header, buffer, chunkDataOffset, null, queryTelemetry);
         header = withDataSize(header, buffer.remaining());
       }
       return new Chunk(header, buffer, getEncryptParam(ioSizeRecorder));
@@ -2939,6 +3217,17 @@ public class TsFileSequenceReader implements AutoCloseable {
       long chunkDataOffset,
       Statistics<? extends Serializable> chunkStatistics)
       throws IOException {
+    return openAuthenticatedChunkPages(
+        chunkHeader, storedChunk, chunkDataOffset, chunkStatistics, QueryExecutionTelemetry.NONE);
+  }
+
+  private ByteBuffer openAuthenticatedChunkPages(
+      ChunkHeader chunkHeader,
+      ByteBuffer storedChunk,
+      long chunkDataOffset,
+      Statistics<? extends Serializable> chunkStatistics,
+      QueryExecutionTelemetry queryTelemetry)
+      throws IOException {
     ByteBuffer input = storedChunk.slice();
     PublicBAOS output = new PublicBAOS();
     if (!input.hasRemaining()) {
@@ -2975,12 +3264,16 @@ public class TsFileSequenceReader implements AutoCloseable {
       ByteBuffer container = input.slice();
       container.limit(pageHeader.getCompressedSize());
       input.position(input.position() + pageHeader.getCompressedSize());
+      queryTelemetry.recordCryptoUnitSelection(1, 1);
       ByteBuffer exactHeader = storedChunk.duplicate();
       exactHeader.position(headerStart).limit(headerEnd);
       exactHeader = exactHeader.slice().asReadOnlyBuffer();
+      long indexStartNanos = System.nanoTime();
       FileManifestV1.PageRecord page = authenticatedPageAt(bodyOffset);
+      queryTelemetry.recordAuthenticatedIndexLookup(System.nanoTime() - indexStartNanos);
       ByteBuffer legacyCompressed =
-          authenticatedSession.openPage(container, page.getPageIdentity(), bodyOffset, exactHeader);
+          authenticatedSession.openPage(
+              container, page.getPageIdentity(), bodyOffset, exactHeader, queryTelemetry);
       ReadWriteForEncodingUtils.writeUnsignedVarInt(pageHeader.getUncompressedSize(), output);
       ReadWriteForEncodingUtils.writeUnsignedVarInt(legacyCompressed.remaining(), output);
       if (!singlePage) {
@@ -3048,43 +3341,112 @@ public class TsFileSequenceReader implements AutoCloseable {
     return new StoredAuthenticatedChunk(header, pages);
   }
 
-  private static final class StoredAuthenticatedChunk {
-    private final ChunkHeader header;
-    private final List<StoredAuthenticatedPage> pages;
+  /**
+   * Resolves pages from the authenticated manifest before reading page bodies. Only matching body
+   * ranges and their exact committed headers are issued to the underlying input.
+   */
+  StoredAuthenticatedChunk readStoredAuthenticatedChunk(
+      ChunkMetadata metadata, java.util.function.Predicate<FileManifestV1.PageRecord> pageSelector)
+      throws IOException {
+    return authenticatedSelectivePageSource().selectChunkPages(metadata, pageSelector);
+  }
 
-    private StoredAuthenticatedChunk(ChunkHeader header, List<StoredAuthenticatedPage> pages) {
+  StoredAuthenticatedChunk readStoredAuthenticatedChunk(
+      ChunkMetadata metadata,
+      java.util.function.Predicate<FileManifestV1.PageRecord> pageSelector,
+      QueryExecutionTelemetry queryTelemetry)
+      throws IOException {
+    return authenticatedSelectivePageSource()
+        .selectChunkPages(metadata, pageSelector, queryTelemetry);
+  }
+
+  AuthenticatedPageQueryExecutor.QueryResult queryAuthenticatedPageSelective(
+      StoredAuthenticatedPage page,
+      QueryIntent intent,
+      EncodingSegmentAdapter adapter,
+      TSDataType dataType)
+      throws IOException {
+    return queryAuthenticatedPageSelective(
+        page, intent, adapter, dataType, QueryExecutionTelemetry.NONE);
+  }
+
+  AuthenticatedPageQueryExecutor.QueryResult queryAuthenticatedPageSelective(
+      StoredAuthenticatedPage page,
+      QueryIntent intent,
+      EncodingSegmentAdapter adapter,
+      TSDataType dataType,
+      QueryExecutionTelemetry queryTelemetry)
+      throws IOException {
+    return openAuthenticatedPageSelective(page, queryTelemetry).query(intent, adapter, dataType);
+  }
+
+  AuthenticatedTsFileReaderSession.SelectivePage openAuthenticatedPageSelective(
+      StoredAuthenticatedPage page) throws IOException {
+    return openAuthenticatedPageSelective(page, QueryExecutionTelemetry.NONE);
+  }
+
+  AuthenticatedTsFileReaderSession.SelectivePage openAuthenticatedPageSelective(
+      StoredAuthenticatedPage page, QueryExecutionTelemetry queryTelemetry) throws IOException {
+    return authenticatedSelectivePageSource().open(page, queryTelemetry);
+  }
+
+  private AuthenticatedSelectivePageSource authenticatedSelectivePageSource() {
+    if (authenticatedSelectivePageSource == null) {
+      throw new SecureFormatException(SecureFormatError.MANIFEST_INCOMPLETE);
+    }
+    return authenticatedSelectivePageSource;
+  }
+
+  static final class StoredAuthenticatedChunk {
+    final ChunkHeader header;
+    final List<StoredAuthenticatedPage> pages;
+    final Map<Integer, StoredAuthenticatedPage> pagesByOrdinal;
+
+    StoredAuthenticatedChunk(ChunkHeader header, List<StoredAuthenticatedPage> pages) {
       this.header = header;
       this.pages = pages;
+      Map<Integer, StoredAuthenticatedPage> indexed = new HashMap<>();
+      for (StoredAuthenticatedPage page : pages) {
+        if (page.manifestPage != null
+            && indexed.put(page.manifestPage.getPageIdentity().getPageOrdinal(), page) != null) {
+          throw new SecureFormatException(SecureFormatError.MALFORMED_SECURE_FORMAT);
+        }
+      }
+      pagesByOrdinal = Collections.unmodifiableMap(indexed);
     }
   }
 
-  private static final class StoredAuthenticatedPage {
-    private final ByteBuffer container;
-    private final long bodyOffset;
-    private final ByteBuffer exactHeader;
-    private final FileManifestV1.PageRecord manifestPage;
+  static final class StoredAuthenticatedPage {
+    final ByteBuffer container;
+    final long bodyOffset;
+    final ByteBuffer exactHeader;
+    final FileManifestV1.PageRecord manifestPage;
+    final long headerSearchStart;
 
-    private StoredAuthenticatedPage(
+    StoredAuthenticatedPage(
         ByteBuffer container,
         long bodyOffset,
         ByteBuffer exactHeader,
         FileManifestV1.PageRecord manifestPage) {
+      this(container, bodyOffset, exactHeader, manifestPage, -1);
+    }
+
+    StoredAuthenticatedPage(
+        ByteBuffer container,
+        long bodyOffset,
+        ByteBuffer exactHeader,
+        FileManifestV1.PageRecord manifestPage,
+        long headerSearchStart) {
       this.container = container;
       this.bodyOffset = bodyOffset;
       this.exactHeader = exactHeader;
       this.manifestPage = manifestPage;
+      this.headerSearchStart = headerSearchStart;
     }
   }
 
   private FileManifestV1.PageRecord authenticatedPageAt(long bodyOffset) {
-    for (FileManifestV1.PageRecord page :
-        authenticatedSession.getManifest().getManifest().getPages()) {
-      if (page.getBodyOffset() == bodyOffset) {
-        authenticatedPageBodiesOpened.add(bodyOffset);
-        return page;
-      }
-    }
-    throw new SecureFormatException(SecureFormatError.MANIFEST_INCOMPLETE);
+    return authenticatedSelectivePageSource().authenticatedPageAt(bodyOffset);
   }
 
   private static ChunkHeader withDataSize(ChunkHeader source, int dataSize) {

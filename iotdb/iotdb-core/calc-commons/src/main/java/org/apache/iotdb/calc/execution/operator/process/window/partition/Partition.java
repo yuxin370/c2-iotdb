@@ -29,11 +29,14 @@ import org.apache.tsfile.read.common.block.TsBlock;
 import org.apache.tsfile.utils.Binary;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 public class Partition {
   private final List<Column[]> segments;
   private int cachedPositionCount = -1;
+  private int[] segmentOffsets;
+  private int hintedSegment;
 
   public Partition(List<TsBlock> tsBlocks, int startIndexInFirstBlock, int endIndexInLastBlock) {
     this.segments = new ArrayList<>(tsBlocks.size());
@@ -208,17 +211,33 @@ public class Partition {
   }
 
   public PartitionIndex getPartitionIndex(int rowIndex) {
-    int segmentIndex = 0;
-    while (segmentIndex < segments.size()
-        && rowIndex >= segments.get(segmentIndex)[0].getPositionCount()) {
-      rowIndex -= segments.get(segmentIndex)[0].getPositionCount();
-      segmentIndex++;
-    }
-
-    if (segmentIndex != segments.size()) {
-      return new PartitionIndex(segmentIndex, rowIndex);
-    } else {
+    ensureSegmentOffsets();
+    if (rowIndex < 0 || rowIndex >= segmentOffsets[segmentOffsets.length - 1]) {
       throw new IndexOutOfBoundsException(CalcMessages.INDEX_OUT_OF_PARTITION_BOUNDS);
+    }
+    int segmentIndex = hintedSegment;
+    if (rowIndex < segmentOffsets[segmentIndex] || rowIndex >= segmentOffsets[segmentIndex + 1]) {
+      if (segmentIndex + 1 < segments.size()
+          && rowIndex >= segmentOffsets[segmentIndex + 1]
+          && rowIndex < segmentOffsets[segmentIndex + 2]) {
+        segmentIndex++;
+      } else {
+        int found = Arrays.binarySearch(segmentOffsets, rowIndex);
+        segmentIndex = found >= 0 ? Math.min(found, segments.size() - 1) : -found - 2;
+      }
+      hintedSegment = segmentIndex;
+    }
+    return new PartitionIndex(segmentIndex, rowIndex - segmentOffsets[segmentIndex]);
+  }
+
+  private void ensureSegmentOffsets() {
+    if (segmentOffsets != null) {
+      return;
+    }
+    segmentOffsets = new int[segments.size() + 1];
+    for (int index = 0; index < segments.size(); index++) {
+      segmentOffsets[index + 1] =
+          Math.addExact(segmentOffsets[index], segments.get(index)[0].getPositionCount());
     }
   }
 

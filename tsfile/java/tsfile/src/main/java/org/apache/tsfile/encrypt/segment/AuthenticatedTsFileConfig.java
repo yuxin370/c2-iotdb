@@ -26,6 +26,8 @@ import java.util.Arrays;
 public final class AuthenticatedTsFileConfig implements AutoCloseable {
 
   public static final long EXTERNAL_GENERATION_UNAVAILABLE = -1L;
+  public static final int ADAPTIVE_SEGMENT_LOGICAL_POSITIONS = 0;
+  public static final int MAX_SEGMENT_LOGICAL_POSITIONS = 16 * 1024 * 1024;
   private static final String DEFAULT_KEY_ID = "local-aes-gcm-v1";
 
   private final byte[] masterKey;
@@ -36,6 +38,7 @@ public final class AuthenticatedTsFileConfig implements AutoCloseable {
   private final SecureTelemetry telemetry;
   private final SegmentLayoutMode segmentLayoutMode;
   private final AuthenticatedQueryExecutionMode queryExecutionMode;
+  private final int segmentTargetLogicalPositions;
   private boolean closed;
 
   private AuthenticatedTsFileConfig(Builder builder) {
@@ -51,6 +54,10 @@ public final class AuthenticatedTsFileConfig implements AutoCloseable {
         || builder.externalGeneration < EXTERNAL_GENERATION_UNAVAILABLE) {
       throw new SecureFormatException(SecureFormatError.KEY_UNAVAILABLE);
     }
+    if (builder.segmentTargetLogicalPositions < ADAPTIVE_SEGMENT_LOGICAL_POSITIONS
+        || builder.segmentTargetLogicalPositions > MAX_SEGMENT_LOGICAL_POSITIONS) {
+      throw new SecureFormatException(SecureFormatError.MALFORMED_SECURE_FORMAT);
+    }
     masterKey = Arrays.copyOf(builder.masterKey, builder.masterKey.length);
     keyId = Arrays.copyOf(builder.keyId, builder.keyId.length);
     leakageMode = builder.leakageMode;
@@ -59,6 +66,7 @@ public final class AuthenticatedTsFileConfig implements AutoCloseable {
     telemetry = builder.telemetry;
     segmentLayoutMode = builder.segmentLayoutMode;
     queryExecutionMode = builder.queryExecutionMode;
+    segmentTargetLogicalPositions = builder.segmentTargetLogicalPositions;
   }
 
   public static Builder builder(byte[] masterKey) {
@@ -112,6 +120,11 @@ public final class AuthenticatedTsFileConfig implements AutoCloseable {
     return queryExecutionMode;
   }
 
+  /** Zero keeps the cost-model default; positive values are controlled writer-side granularity. */
+  public int getSegmentTargetLogicalPositions() {
+    return segmentTargetLogicalPositions;
+  }
+
   /** Mutable construction helper; the resulting configuration owns defensive key copies. */
   public static final class Builder {
     private final byte[] masterKey;
@@ -123,6 +136,7 @@ public final class AuthenticatedTsFileConfig implements AutoCloseable {
     private SegmentLayoutMode segmentLayoutMode = SegmentLayoutMode.ADAPTIVE;
     private AuthenticatedQueryExecutionMode queryExecutionMode =
         AuthenticatedQueryExecutionMode.AUTO;
+    private int segmentTargetLogicalPositions = ADAPTIVE_SEGMENT_LOGICAL_POSITIONS;
 
     private Builder(byte[] masterKey) {
       this.masterKey = masterKey == null ? null : Arrays.copyOf(masterKey, masterKey.length);
@@ -162,6 +176,12 @@ public final class AuthenticatedTsFileConfig implements AutoCloseable {
     /** Overrides automatic query execution only for controlled M8 ablation experiments. */
     public Builder queryExecutionMode(AuthenticatedQueryExecutionMode value) {
       queryExecutionMode = value;
+      return this;
+    }
+
+    /** Overrides only the logical-position cap; encryption and on-disk semantics are unchanged. */
+    public Builder segmentTargetLogicalPositions(int value) {
+      segmentTargetLogicalPositions = value;
       return this;
     }
 

@@ -26,6 +26,14 @@ import java.util.List;
 /** Encoding-agnostic conservative range selector over an authenticated directory. */
 public final class AuthenticatedSegmentSelector {
 
+  /** Selects the complete authenticated page layout without changing segment boundaries. */
+  public SegmentSelection selectAll(SegmentDirectory directory) {
+    if (directory == null) {
+      malformed();
+    }
+    return new SegmentSelection(directory.getEntries(), java.util.Collections.emptyList());
+  }
+
   public SegmentSelection select(SegmentDirectory directory, QueryRequirement requirement) {
     if (directory == null || requirement == null) {
       malformed();
@@ -40,6 +48,9 @@ public final class AuthenticatedSegmentSelector {
         continue;
       }
       if (!requirement.isDataRequired()) {
+        continue;
+      }
+      if (!requirement.matchesFeatureFlags(descriptor.getFeatureFlags())) {
         continue;
       }
       boolean logicalMatch = matchesLogical(descriptor, requirement.getLogicalRanges());
@@ -97,8 +108,11 @@ public final class AuthenticatedSegmentSelector {
       return;
     }
     int producerIndex = -1;
+    int consumerRole = consumer.getFeatureFlags() & SegmentDescriptor.STREAM_ROLE_MASK;
     for (int i = 0; i < consumerIndex; i++) {
-      if (entries.get(i).getDescriptor().getSegmentKind() == dependency.getKind()) {
+      SegmentDescriptor producer = entries.get(i).getDescriptor();
+      if (producer.getSegmentKind() == dependency.getKind()
+          && (producer.getFeatureFlags() & SegmentDescriptor.STREAM_ROLE_MASK) == consumerRole) {
         if (producerIndex >= 0) {
           dependencyFailed();
         }
@@ -175,10 +189,7 @@ public final class AuthenticatedSegmentSelector {
   }
 
   private static boolean isDataSegment(SegmentKind kind) {
-    return kind == SegmentKind.WHOLE_PAGE
-        || kind == SegmentKind.RLE_RUNS
-        || kind == SegmentKind.DICT_IDS
-        || kind == SegmentKind.TS2DIFF_PACKS;
+    return kind.isData();
   }
 
   private static void dependencyFailed() {

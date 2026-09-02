@@ -1,0 +1,58 @@
+{
+  "schema_version": "CCDB-FORMAL-PROTOCOL-1",
+  "approved_at": "2026-09-02",
+  "formal_measurement_enabled": false,
+  "protocol": {
+    "independent_restart_trials": 5,
+    "warmups_per_query_configuration_per_restart": 5,
+    "measurements_per_query_configuration_per_restart": 10,
+    "trial_latency_estimator": "median",
+    "total_measured_observations_per_query_configuration": 50,
+    "total_executions_per_query_configuration": 75
+  },
+  "statistics": {
+    "independent_unit": "restart_trial",
+    "within_restart_observations_are_independent_samples": false,
+    "pairing_key": "restart_id",
+    "ratio_input": "paired_restart_trial_medians",
+    "confidence_interval": [
+      "paired_trial_level_bootstrap",
+      "hierarchical_bootstrap_resampling_restart_then_observation"
+    ],
+    "confidence_level": 0.95
+  },
+  "warmup_sufficiency_check": {
+    "paper_eligible": false,
+    "representative_classes": [
+      "short",
+      "long",
+      "authenticated"
+    ],
+    "cold_start_executions_per_case": 15,
+    "candidate_warmups": [1, 2, 3, 4, 5],
+    "first_post_warmup_block": [6, 7, 8, 9, 10],
+    "reference_post_warmup_block": [11, 12, 13, 14, 15],
+    "maximum_block_median_relative_difference": 0.05,
+    "maximum_theil_sen_end_to_end_drift_relative_to_median": 0.05,
+    "failure_action": "STOP_FOR_PROTOCOL_REVIEW"
+  },
+  "formal_start_gates": {
+    "clean_frozen_source_commit": false,
+    "all_iotdb_2_0_11_variants_built_from_frozen_commit": false,
+    "binary_source_identity_verified": false,
+    "synthetic_1e9_corpus_frozen": false,
+    "segmented_cpu_environment_isolated": false,
+    "warmup_sufficiency_check_passed": false
+  },
+  "preflight_exclusion": {
+    "path": "results/paper-final-preflight-20260902-60f3cde",
+    "paper_eligible": false,
+    "prohibited_uses": [
+      "figures",
+      "tables",
+      "abstract",
+      "conclusion",
+      "paper_latency_claims"
+    ]
+  }
+}

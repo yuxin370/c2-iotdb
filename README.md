@@ -39,10 +39,10 @@ TsFile 当前项目版本为 `2.3.2-SNAPSHOT`，IoTDB 上游 POM 默认引用 `2
 
 ```bash
 cd tsfile
-./mvnw -Pwith-java -pl java/tsfile -am install -DskipTests
+mvn -Pwith-java -pl java/tsfile -am install -DskipTests
 
 cd ../iotdb
-./mvnw -Dtsfile.version=2.3.2-SNAPSHOT -pl iotdb-core/calc-commons -am test
+mvn -Dtsfile.version=2.3.2-SNAPSHOT -pl iotdb-core/calc-commons -am test
 ```
 
 每次后续优化应在 `main` 之上提交；需要审计本项目全部优化时，以 `upstream-baseline` 为比较起点。

@@ -51,6 +51,8 @@ public final class QueryPlan {
   private final List<QueryRequirement.LogicalRange> valueRanges;
   private final boolean paginationPending;
   private final long candidateRowCount;
+  private final long matchedRowCountBeforePagination;
+  private final long paginationOffsetConsumed;
 
   QueryPlan(
       Phase phase,
@@ -58,7 +60,9 @@ public final class QueryPlan {
       QueryRequirement selectionRequirement,
       List<QueryRequirement.LogicalRange> rowRanges,
       List<QueryRequirement.LogicalRange> valueRanges,
-      boolean paginationPending) {
+      boolean paginationPending,
+      long matchedRowCountBeforePagination,
+      long paginationOffsetConsumed) {
     this.phase = phase;
     this.fallbackReason = fallbackReason;
     this.selectionRequirement = selectionRequirement;
@@ -66,6 +70,13 @@ public final class QueryPlan {
     this.valueRanges = immutableCopy(valueRanges);
     this.paginationPending = paginationPending;
     candidateRowCount = count(rowRanges);
+    if (matchedRowCountBeforePagination < 0
+        || paginationOffsetConsumed < 0
+        || paginationOffsetConsumed > matchedRowCountBeforePagination) {
+      throw new IllegalArgumentException();
+    }
+    this.matchedRowCountBeforePagination = matchedRowCountBeforePagination;
+    this.paginationOffsetConsumed = paginationOffsetConsumed;
   }
 
   public Phase getPhase() {
@@ -102,6 +113,16 @@ public final class QueryPlan {
 
   public long getCandidateRowCount() {
     return candidateRowCount;
+  }
+
+  /** Rows matching page visibility before a page-local OFFSET/LIMIT is applied. */
+  public long getMatchedRowCountBeforePagination() {
+    return matchedRowCountBeforePagination;
+  }
+
+  /** Number of matching rows consumed from OFFSET while resolving this page. */
+  public long getPaginationOffsetConsumed() {
+    return paginationOffsetConsumed;
   }
 
   private static List<QueryRequirement.LogicalRange> immutableCopy(

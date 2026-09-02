@@ -446,7 +446,6 @@ def validate_system(
             ("live_heap_bytes", "peak_heap_bytes"),
             ("old_gen_bytes", "peak_old_gen_bytes"),
             ("direct_memory_bytes", "direct_buffer_bytes"),
-            ("selected_ciphertext_bytes", "authenticated_bytes_opened"),
             ("opened_segments", "segments_opened"),
             ("source_identity", "commit"),
             ("source_identity", "final_tree_identity"),
@@ -547,6 +546,7 @@ def validate_query_telemetry(row: dict[str, str], run_id: str) -> None:
     selected = finite_number(row, "selected_ciphertext_bytes")
     available = finite_number(row, "available_ciphertext_bytes")
     opened = finite_number(row, "opened_segments")
+    authenticated_opened = finite_number(row, "authenticated_bytes_opened")
     allowed_modes = {
         "LEGACY_V4",
         "FEATURE_OFF_V4",
@@ -565,14 +565,26 @@ def validate_query_telemetry(row: dict[str, str], run_id: str) -> None:
         "AUTHENTICATED_SELECTIVE_DIRECT",
         "AUTHENTICATED_SELECTIVE_MATERIALIZED",
     }:
-        if available <= 0 or selected > available or (selected > 0 and opened <= 0):
+        if (
+            available <= 0
+            or selected > available
+            or authenticated_opened < selected
+            or (selected > 0 and opened <= 0)
+        ):
             raise EvidenceError(f"inconsistent selective telemetry: {run_id}")
         if float(row["selectivity"]) < 1.0 and selected >= available:
             raise EvidenceError(f"selective query opened all ciphertext: {run_id}")
     elif mode == "AUTHENTICATED_WHOLE_PAGE_FALLBACK":
-        if available <= 0 or selected > available or opened <= 0:
+        unavailable = selected == 0 and available == 0 and opened == 0 and authenticated_opened == 0
+        measured = (
+            available > 0
+            and selected <= available
+            and opened > 0
+            and authenticated_opened >= selected
+        )
+        if not unavailable and not measured:
             raise EvidenceError(f"inconsistent fallback telemetry: {run_id}")
-    elif selected != 0 or available != 0 or opened != 0:
+    elif selected != 0 or available != 0 or opened != 0 or authenticated_opened != 0:
         raise EvidenceError(f"v4 row reports authenticated ciphertext: {run_id}")
 
 

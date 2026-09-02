@@ -117,6 +117,14 @@ public class DeltaEncodedColumnTest {
   }
 
   @Test
+  public void testIntegerPayloadCanBackNumericDoubleView() {
+    DeltaEncodedColumn column = createColumn().toFloatingPoint(TSDataType.DOUBLE, 1, false);
+    Assert.assertEquals(ColumnEncoding.DELTA, column.getEncoding());
+    Assert.assertEquals(TSDataType.DOUBLE, column.getDataType());
+    Assert.assertArrayEquals(new double[] {100, 104, 109, 115}, column.getDoubles(), 0);
+  }
+
+  @Test
   public void testShiftedFirstValueRetainsPackedDeltas() {
     DeltaEncodedColumn region = (DeltaEncodedColumn) createColumn().getRegion(1, 2);
     DeltaEncodedColumn shifted =

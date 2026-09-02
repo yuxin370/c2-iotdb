@@ -536,6 +536,23 @@ public class SeriesScanUtil implements Accountable {
   /////////////////////////////////////////////////////////////////////////////////////////////////
 
   /**
+   * Return whether page-level state has already been prepared, without loading a chunk or advancing
+   * the scan.
+   *
+   * <p>Unlike {@link #hasNextPage()}, this method is a side-effect-free state probe. Aggregation
+   * operators use it at time-slice boundaries so that a prepared chunk remains eligible for
+   * chunk-statistics aggregation instead of being unpacked into page readers merely to check its
+   * state.
+   */
+  public boolean hasCachedPageData() {
+    return hasCachedNextOverlappedPage
+        || firstPageReader != null
+        || !seqPageReaders.isEmpty()
+        || !unSeqPageReaders.isEmpty()
+        || mergeReader.hasNextTimeValuePair();
+  }
+
+  /**
    * This method should be called after hasNextChunk() until no next page, make sure that all
    * overlapped pages are consumed
    */
@@ -903,7 +920,8 @@ public class SeriesScanUtil implements Accountable {
       }
 
       TsBlock tsBlock;
-      if (orderUtils.getAscending()) {
+      if (orderUtils.getAscending()
+          || firstPageReader.getPageReader().supportsScanOrderAwarePagination()) {
         firstPageReader.setLimitOffset(paginationController);
         tsBlock = firstPageReader.getAllSatisfiedPageData(orderUtils.getAscending());
       } else {
@@ -2062,6 +2080,8 @@ public class SeriesScanUtil implements Accountable {
     public TsBlock getAllSatisfiedPageData(boolean ascending) throws IOException {
       long startTime = System.nanoTime();
       try {
+
+        data.setScanOrder(ascending);
 
         TsBlock tsBlock =
             this.context.isVerbose()

@@ -46,7 +46,6 @@ import org.apache.tsfile.write.record.Tablet;
 import org.apache.tsfile.write.schema.IMeasurementSchema;
 import org.apache.tsfile.write.schema.MeasurementSchema;
 import org.apache.tsfile.write.schema.Schema;
-
 import org.junit.Assume;
 import org.junit.Test;
 
@@ -91,8 +90,7 @@ public class M6P0PublicExecutorTest {
   private static final String RESULT_SCHEMA = "CCDB-M6-P0-RESULT-2";
   private static final String B0_SCHEMA = "CCDB-M6-P0-B0-OBSERVATION-1";
   private static final String DEVICE_NAME = "root.confidential.m6.d1";
-  private static final IDeviceID DEVICE =
-      IDeviceID.Factory.DEFAULT_FACTORY.create(DEVICE_NAME);
+  private static final IDeviceID DEVICE = IDeviceID.Factory.DEFAULT_FACTORY.create(DEVICE_NAME);
   private static final String MEASUREMENT = "value";
   private static final int PAGE_POINTS = 32;
   private static final byte[] MASTER_KEY =
@@ -289,10 +287,8 @@ public class M6P0PublicExecutorTest {
     DataSet data = DataSet.create(row);
     String format = row.get("file_format");
     String fixtureVariant = "B0_V4".equals(format) ? "b0" : format.toLowerCase(Locale.ROOT);
-    File fixture =
-        new File(evidence, "fixtures/" + fixtureVariant + "/" + row.key() + ".tsfile");
-    File b0Observation =
-        new File(evidence, "b0-observations/rows/" + row.key() + ".csv");
+    File fixture = new File(evidence, "fixtures/" + fixtureVariant + "/" + row.key() + ".tsfile");
+    File b0Observation = new File(evidence, "b0-observations/rows/" + row.key() + ".csv");
     if ("B0_V4".equals(format)) {
       verifyB0Observation(row, data, evidence, fixture, b0Observation, b0Identity);
     } else {
@@ -355,8 +351,7 @@ public class M6P0PublicExecutorTest {
               + "/"
               + actual.fallbackReason);
     }
-    if (!"NONE".equals(row.get("aggregation_kind"))
-        && !"ENGINE".equals(actual.aggregationLayer)) {
+    if (!"NONE".equals(row.get("aggregation_kind")) && !"ENGINE".equals(actual.aggregationLayer)) {
       throw new AssertionError("main aggregation did not execute in ENGINE");
     }
 
@@ -426,13 +421,13 @@ public class M6P0PublicExecutorTest {
         }
         Object aggregateResult =
             invokeAggregate(
-                reader,
-                expression,
-                aggregation,
-                options,
-                TSDataType.valueOf(row.get("data_type")));
+                reader, expression, aggregation, options, TSDataType.valueOf(row.get("data_type")));
         String layer =
-            aggregateResult.getClass().getMethod("getExecutionLayer").invoke(aggregateResult).toString();
+            aggregateResult
+                .getClass()
+                .getMethod("getExecutionLayer")
+                .invoke(aggregateResult)
+                .toString();
         Object value = aggregateResult.getClass().getMethod("getValue").invoke(aggregateResult);
         long count =
             ((Number)
@@ -546,8 +541,7 @@ public class M6P0PublicExecutorTest {
     } else if ("empty_result".equals(row.get("result_shape"))) {
       expression = new GlobalTimeExpression(TimeFilterApi.gt(data.rows.size()));
     } else if ("tail_pack_or_run".equals(row.get("result_shape"))) {
-      expression =
-          new GlobalTimeExpression(TimeFilterApi.gtEq(Math.max(0, data.rows.size() - 7)));
+      expression = new GlobalTimeExpression(TimeFilterApi.gtEq(Math.max(0, data.rows.size() - 7)));
     } else {
       expression = null;
     }
@@ -665,11 +659,7 @@ public class M6P0PublicExecutorTest {
     }
     MeasurementSchema measurement =
         new MeasurementSchema(
-            MEASUREMENT,
-            type,
-            encoding,
-            CompressionType.UNCOMPRESSED,
-            encodingProperties);
+            MEASUREMENT, type, encoding, CompressionType.UNCOMPRESSED, encodingProperties);
     TSFileConfig config = new TSFileConfig();
     config.setMaxNumberOfPointsInPage(PAGE_POINTS);
     config.setGroupSizeInByte(128 * 1024 * 1024);
@@ -692,9 +682,7 @@ public class M6P0PublicExecutorTest {
           writer.registerTimeseries(new Path(DEVICE), measurement);
         }
         int split =
-            Integer.parseInt(row.get("chunk_count")) > 1
-                ? data.rows.size() / 2
-                : data.rows.size();
+            Integer.parseInt(row.get("chunk_count")) > 1 ? data.rows.size() / 2 : data.rows.size();
         writeTablet(writer, measurement, data.rows.subList(0, split), row);
         if (split < data.rows.size()) {
           writer.flush();
@@ -740,8 +728,10 @@ public class M6P0PublicExecutorTest {
   }
 
   private static Object secureConfig(MatrixRow row) throws Exception {
-    Class<?> configClass = Class.forName("org.apache.tsfile.encrypt.segment.AuthenticatedTsFileConfig");
-    Object builder = configClass.getMethod("builder", byte[].class).invoke(null, (Object) MASTER_KEY);
+    Class<?> configClass =
+        Class.forName("org.apache.tsfile.encrypt.segment.AuthenticatedTsFileConfig");
+    Object builder =
+        configClass.getMethod("builder", byte[].class).invoke(null, (Object) MASTER_KEY);
     long seed = DataSet.seed(row);
     builder
         .getClass()
@@ -758,13 +748,9 @@ public class M6P0PublicExecutorTest {
             .newInstance();
     builder.getClass().getMethod("telemetry", telemetryClass).invoke(builder, telemetry);
     Class<? extends Enum> layoutClass =
-        Class.forName("org.apache.tsfile.encrypt.segment.SegmentLayoutMode")
-            .asSubclass(Enum.class);
+        Class.forName("org.apache.tsfile.encrypt.segment.SegmentLayoutMode").asSubclass(Enum.class);
     Object forcedSegmented = Enum.valueOf(layoutClass, "FORCE_SEGMENTED");
-    builder
-        .getClass()
-        .getMethod("segmentLayoutMode", layoutClass)
-        .invoke(builder, forcedSegmented);
+    builder.getClass().getMethod("segmentLayoutMode", layoutClass).invoke(builder, forcedSegmented);
     return builder.getClass().getMethod("build").invoke(builder);
   }
 
@@ -796,7 +782,9 @@ public class M6P0PublicExecutorTest {
             QueryExpression.create(
                 Collections.singletonList(new Path(DEVICE, MEASUREMENT, true)), null);
         QueryDataSet dataSet =
-            useOptions ? invokeQuery(reader, expression, queryOptions(row, deletions)) : reader.query(expression);
+            useOptions
+                ? invokeQuery(reader, expression, queryOptions(row, deletions))
+                : reader.query(expression);
         return consume(dataSet, TSDataType.valueOf(row.get("data_type")));
       }
     } finally {
@@ -919,11 +907,13 @@ public class M6P0PublicExecutorTest {
       return Collections.emptyList();
     }
     Class<?> pathClass = Class.forName("org.apache.iotdb.commons.path.MeasurementPath");
-    Object path = pathClass.getConstructor(String.class).newInstance(DEVICE_NAME + "." + MEASUREMENT);
+    Object path =
+        pathClass.getConstructor(String.class).newInstance(DEVICE_NAME + "." + MEASUREMENT);
     Class<?> entryClass =
         Class.forName("org.apache.iotdb.db.storageengine.dataregion.modification.ModEntry");
     Class<?> deletionClass =
-        Class.forName("org.apache.iotdb.db.storageengine.dataregion.modification.TreeDeletionEntry");
+        Class.forName(
+            "org.apache.iotdb.db.storageengine.dataregion.modification.TreeDeletionEntry");
     Class<?> modsClass =
         Class.forName("org.apache.iotdb.db.storageengine.dataregion.modification.ModificationFile");
     Object mods = modsClass.getConstructor(File.class, boolean.class).newInstance(file, false);
@@ -943,7 +933,8 @@ public class M6P0PublicExecutorTest {
     List<TimeRange> result = new ArrayList<>();
     try {
       for (Object entry : (List<?>) modsClass.getMethod("getAllMods").invoke(reader)) {
-        long start = ((Number) entry.getClass().getMethod("getStartTime").invoke(entry)).longValue();
+        long start =
+            ((Number) entry.getClass().getMethod("getStartTime").invoke(entry)).longValue();
         long end = ((Number) entry.getClass().getMethod("getEndTime").invoke(entry)).longValue();
         result.add(new TimeRange(start, end));
       }
@@ -987,12 +978,7 @@ public class M6P0PublicExecutorTest {
   }
 
   private static void verifyB0Observation(
-      MatrixRow row,
-      DataSet data,
-      File evidence,
-      File fixture,
-      File observation,
-      String b0Identity)
+      MatrixRow row, DataSet data, File evidence, File fixture, File observation, String b0Identity)
       throws Exception {
     Map<String, String> values = singleCsvRow(observation, B0_HEADER);
     assertEquals(B0_SCHEMA, values.get("schema_version"));
@@ -1015,7 +1001,10 @@ public class M6P0PublicExecutorTest {
       return 0;
     }
     Class<?> inspector = Class.forName("org.apache.tsfile.read.AuthenticatedTsFileInspector");
-    Object report = inspector.getMethod("inspect", File.class, secureConfig.getClass()).invoke(null, fixture, secureConfig);
+    Object report =
+        inspector
+            .getMethod("inspect", File.class, secureConfig.getClass())
+            .invoke(null, fixture, secureConfig);
     return ((Number) report.getClass().getMethod("getPageCount").invoke(report)).longValue();
   }
 
@@ -1049,10 +1038,14 @@ public class M6P0PublicExecutorTest {
       return ByteBuffer.allocate(Long.BYTES).putLong((Long) value).array();
     }
     if (value instanceof Float) {
-      return ByteBuffer.allocate(Integer.BYTES).putInt(Float.floatToRawIntBits((Float) value)).array();
+      return ByteBuffer.allocate(Integer.BYTES)
+          .putInt(Float.floatToRawIntBits((Float) value))
+          .array();
     }
     if (value instanceof Double) {
-      return ByteBuffer.allocate(Long.BYTES).putLong(Double.doubleToRawLongBits((Double) value)).array();
+      return ByteBuffer.allocate(Long.BYTES)
+          .putLong(Double.doubleToRawLongBits((Double) value))
+          .array();
     }
     if (value instanceof Boolean) {
       return new byte[] {(byte) ((Boolean) value ? 1 : 0)};
@@ -1079,8 +1072,7 @@ public class M6P0PublicExecutorTest {
     values.put(
         "writer_identity", "B0_V4".equals(row.get("file_format")) ? b0Identity : sourceIdentity);
     values.put("reader_identity", sourceIdentity);
-    values.put(
-        "b0_reader_identity", "B0_V4".equals(row.get("file_format")) ? b0Identity : "NONE");
+    values.put("b0_reader_identity", "B0_V4".equals(row.get("file_format")) ? b0Identity : "NONE");
     for (String field :
         Arrays.asList(
             "encoding",
@@ -1292,10 +1284,7 @@ public class M6P0PublicExecutorTest {
       }
     }
     Files.writeString(
-        output.toPath(),
-        merged,
-        StandardOpenOption.CREATE,
-        StandardOpenOption.TRUNCATE_EXISTING);
+        output.toPath(), merged, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
   }
 
   private static String shardName(String prefix) {
@@ -1632,7 +1621,8 @@ public class M6P0PublicExecutorTest {
       long offset = Long.parseLong(row.get("offset"));
       long limit = Long.parseLong(row.get("limit"));
       int from = (int) Math.min(offset, values.size());
-      int to = (int) Math.min(values.size(), Math.addExact(from, Math.min(limit, values.size() - from)));
+      int to =
+          (int) Math.min(values.size(), Math.addExact(from, Math.min(limit, values.size() - from)));
       values = new ArrayList<>(values.subList(from, to));
       String aggregation = row.get("aggregation_kind");
       if ("NONE".equals(aggregation)) {
@@ -1825,8 +1815,7 @@ public class M6P0PublicExecutorTest {
       this.chunkCount = chunkCount;
     }
 
-    private static Actual rows(
-        ReadResult result, Report report, long pageCount, long chunkCount) {
+    private static Actual rows(ReadResult result, Report report, long pageCount, long chunkCount) {
       return new Actual(
           result.rowCount, result.digest, "NOT_APPLICABLE", report, pageCount, chunkCount);
     }

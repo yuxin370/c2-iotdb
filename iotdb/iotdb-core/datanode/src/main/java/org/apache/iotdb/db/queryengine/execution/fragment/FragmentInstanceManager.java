@@ -290,7 +290,7 @@ public class FragmentInstanceManager {
 
   private DataNodeQueryContext getOrCreateDataNodeQueryContext(QueryId queryId, int dataNodeFINum) {
     return dataNodeQueryContextMap.computeIfAbsent(
-        queryId, queryId1 -> new DataNodeQueryContext(dataNodeFINum));
+        queryId, queryId1 -> new DataNodeQueryContext(queryId1, dataNodeFINum));
   }
 
   @SuppressWarnings("squid:S1181")

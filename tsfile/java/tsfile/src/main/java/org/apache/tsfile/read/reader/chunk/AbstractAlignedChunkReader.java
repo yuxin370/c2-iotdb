@@ -28,17 +28,20 @@ import org.apache.tsfile.file.MetaMarker;
 import org.apache.tsfile.file.header.ChunkHeader;
 import org.apache.tsfile.file.header.PageHeader;
 import org.apache.tsfile.file.metadata.statistics.Statistics;
+import org.apache.tsfile.read.CompressedDomainReadConfig;
 import org.apache.tsfile.read.common.Chunk;
 import org.apache.tsfile.read.common.TimeRange;
 import org.apache.tsfile.read.filter.basic.Filter;
 import org.apache.tsfile.read.reader.page.AbstractAlignedPageReader;
 import org.apache.tsfile.read.reader.page.LazyLoadPageData;
+import org.apache.tsfile.read.telemetry.QueryExecutionTelemetry;
 
 import java.io.IOException;
 import java.io.Serializable;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.function.LongConsumer;
 
 public abstract class AbstractAlignedChunkReader extends AbstractChunkReader {
@@ -58,6 +61,8 @@ public abstract class AbstractAlignedChunkReader extends AbstractChunkReader {
 
   private final EncryptParameter encryptParam;
 
+  private final QueryExecutionTelemetry queryTelemetry;
+
   @SuppressWarnings("unchecked")
   AbstractAlignedChunkReader(
       Chunk timeChunk,
@@ -65,6 +70,24 @@ public abstract class AbstractAlignedChunkReader extends AbstractChunkReader {
       long readStopTime,
       Filter queryFilter,
       LongConsumer filterRowsRecorder)
+      throws IOException {
+    this(
+        timeChunk,
+        valueChunkList,
+        readStopTime,
+        queryFilter,
+        filterRowsRecorder,
+        QueryExecutionTelemetry.NONE);
+  }
+
+  @SuppressWarnings("unchecked")
+  AbstractAlignedChunkReader(
+      Chunk timeChunk,
+      List<Chunk> valueChunkList,
+      long readStopTime,
+      Filter queryFilter,
+      LongConsumer filterRowsRecorder,
+      QueryExecutionTelemetry queryTelemetry)
       throws IOException {
     super(readStopTime, queryFilter, filterRowsRecorder);
     this.timeChunkHeader = timeChunk.getHeader();
@@ -81,6 +104,7 @@ public abstract class AbstractAlignedChunkReader extends AbstractChunkReader {
           valueChunkStatisticsList.add(chunk == null ? null : chunk.getChunkStatistic());
         });
     this.encryptParam = timeChunk.getEncryptParam();
+    this.queryTelemetry = Objects.requireNonNull(queryTelemetry, "queryTelemetry");
     initAllPageReaders(timeChunk.getChunkStatistic(), valueChunkStatisticsList);
   }
 
@@ -91,12 +115,15 @@ public abstract class AbstractAlignedChunkReader extends AbstractChunkReader {
       throws IOException {
     // construct next satisfied page header
     while (timeChunkDataBuffer.remaining() > 0) {
+      queryTelemetry.recordPageSelection(1, 0);
       // deserialize PageHeader from chunkDataBuffer
       AbstractAlignedPageReader alignedPageReader =
           isSinglePageChunk()
               ? deserializeFromSinglePageChunk(timeChunkStatistics, valueChunkStatisticsList)
               : deserializeFromMultiPageChunk();
       if (alignedPageReader != null) {
+        queryTelemetry.recordPageSelection(0, 1);
+        queryTelemetry.recordPageReaderOpen();
         pageReaderList.add(alignedPageReader);
       }
     }
@@ -197,7 +224,7 @@ public abstract class AbstractAlignedChunkReader extends AbstractChunkReader {
     IDecryptor decrytor = IDecryptor.getDecryptor(encryptParam);
     ByteBuffer timePageData =
         ChunkReader.deserializePageData(
-            timePageHeader, timeChunkDataBuffer, timeChunkHeader, decrytor);
+            timePageHeader, timeChunkDataBuffer, timeChunkHeader, decrytor, queryTelemetry);
 
     List<PageHeader> valuePageHeaderList = new ArrayList<>();
     LazyLoadPageData[] lazyLoadPageDataArray = new LazyLoadPageData[rawValuePageHeaderList.size()];
@@ -238,7 +265,11 @@ public abstract class AbstractAlignedChunkReader extends AbstractChunkReader {
                 valueChunkDataBufferList.get(i).array(),
                 currentPagePosition,
                 IUnCompressor.getUnCompressor(valueChunkHeader.getCompressionType()),
-                encryptParam);
+                encryptParam,
+                queryTelemetry);
+        if (!CompressedDomainReadConfig.isLateDecompressionEnabled()) {
+          lazyLoadPageDataArray[i].preload(valuePageHeader);
+        }
         valueDataTypeList.add(valueChunkHeader.getDataType());
         valueDecoderList.add(valueChunkHeader.calculateDecoderForNonTimeChunk());
         isAllNull = false;
@@ -247,16 +278,19 @@ public abstract class AbstractAlignedChunkReader extends AbstractChunkReader {
     if (canSkip(isAllNull, timePageHeader)) {
       return null;
     }
-    return constructPageReader(
-        timePageHeader,
-        timePageData,
-        getTimeDecoder(timeChunkHeader.getEncodingType()),
-        valuePageHeaderList,
-        lazyLoadPageDataArray,
-        valueDataTypeList,
-        valueDecoderList,
-        queryFilter,
-        valueDeleteIntervalsList);
+    AbstractAlignedPageReader pageReader =
+        constructPageReader(
+            timePageHeader,
+            timePageData,
+            getTimeDecoder(timeChunkHeader.getEncodingType()),
+            valuePageHeaderList,
+            lazyLoadPageDataArray,
+            valueDataTypeList,
+            valueDecoderList,
+            queryFilter,
+            valueDeleteIntervalsList);
+    pageReader.setQueryExecutionTelemetry(queryTelemetry);
+    return pageReader;
   }
 
   abstract boolean canSkip(boolean isAllNull, PageHeader timePageHeader);

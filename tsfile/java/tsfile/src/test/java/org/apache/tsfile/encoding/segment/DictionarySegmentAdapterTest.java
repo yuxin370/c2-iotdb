@@ -251,6 +251,13 @@ public class DictionarySegmentAdapterTest {
       }
 
       SegmentDescriptor descriptor = ids.getDescriptor();
+      SegmentDescriptor wrongDictionaryVersion =
+          descriptor.toBuilder().dependencyVersion(descriptor.getDependencyVersion() + 1).build();
+      expectError(
+          SecureFormatError.AUTHENTICATION_FAILED,
+          () ->
+              segmentCodec.open(new EncryptedSegment(wrongDictionaryVersion, ids.getCiphertext())));
+
       SegmentDescriptor tamperedDescriptor =
           descriptor.toBuilder().dependencyRoot(repeated(32, (byte) 0x33)).build();
       expectError(

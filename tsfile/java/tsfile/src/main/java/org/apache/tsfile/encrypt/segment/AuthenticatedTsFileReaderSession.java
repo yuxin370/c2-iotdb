@@ -24,6 +24,7 @@ import org.apache.tsfile.encoding.segment.AuthenticatedPageQueryExecutor;
 import org.apache.tsfile.encoding.segment.EncodingSegmentAdapter;
 import org.apache.tsfile.encoding.segment.QueryIntent;
 import org.apache.tsfile.enums.TSDataType;
+import org.apache.tsfile.read.telemetry.QueryExecutionTelemetry;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -42,6 +43,7 @@ public final class AuthenticatedTsFileReaderSession implements AutoCloseable {
   private EpochReservationV1 epochReservation;
   private final List<EpochReservationV1> epochReservations = new ArrayList<>();
   private final AuthenticatedEncodingPageCodec pageCodec;
+  private final AuthenticatedPageQueryExecutor queryExecutor;
   private AuthenticatedFileManifest manifest;
 
   private AuthenticatedTsFileReaderSession(
@@ -55,6 +57,7 @@ public final class AuthenticatedTsFileReaderSession implements AutoCloseable {
     this.epochReservation = epochReservation;
     epochReservations.add(epochReservation);
     pageCodec = new AuthenticatedEncodingPageCodec(context);
+    queryExecutor = new AuthenticatedPageQueryExecutor(context, config.getTelemetry());
   }
 
   public static AuthenticatedTsFileReaderSession openPrefix(
@@ -141,13 +144,24 @@ public final class AuthenticatedTsFileReaderSession implements AutoCloseable {
       PageIdentity identity,
       long bodyOffset,
       ByteBuffer exactPageHeader) {
+    return openPage(
+        encodedContainer, identity, bodyOffset, exactPageHeader, QueryExecutionTelemetry.NONE);
+  }
+
+  public ByteBuffer openPage(
+      ByteBuffer encodedContainer,
+      PageIdentity identity,
+      long bodyOffset,
+      ByteBuffer exactPageHeader,
+      QueryExecutionTelemetry queryTelemetry) {
     if (manifest == null) {
       throw new SecureFormatException(SecureFormatError.MANIFEST_INCOMPLETE);
     }
     int encodedLength = encodedContainer.remaining();
-    AuthenticatedSegmentContainer container = pageCodec.open(encodedContainer, identity);
+    AuthenticatedSegmentContainer container =
+        pageCodec.open(encodedContainer, identity, queryTelemetry);
     manifest.verifyPage(identity, bodyOffset, encodedLength, exactPageHeader, container);
-    return pageCodec.openExactEncodedPage(container, identity);
+    return pageCodec.openExactEncodedPage(container, identity, queryTelemetry);
   }
 
   /**
@@ -166,8 +180,73 @@ public final class AuthenticatedTsFileReaderSession implements AutoCloseable {
       throws IOException {
     AuthenticatedSegmentContainer container =
         openAndVerifyContainer(encodedContainer, identity, bodyOffset, exactPageHeader);
-    return new AuthenticatedPageQueryExecutor(context)
-        .execute(container, intent, adapter, dataType);
+    return queryExecutor.execute(container, intent, adapter, dataType);
+  }
+
+  /**
+   * Executes a direct query after authenticating the directory prefix and reading only selected
+   * segment frames from the caller's positional source.
+   */
+  public AuthenticatedPageQueryExecutor.QueryResult queryPageSelective(
+      ByteBuffer authenticatedDirectoryRecord,
+      PageIdentity identity,
+      long bodyOffset,
+      long totalBodyLength,
+      ByteBuffer exactPageHeader,
+      QueryIntent intent,
+      EncodingSegmentAdapter adapter,
+      TSDataType dataType,
+      AuthenticatedSegmentFrameSource frameSource)
+      throws IOException {
+    return openSelectivePage(
+            authenticatedDirectoryRecord,
+            identity,
+            bodyOffset,
+            totalBodyLength,
+            exactPageHeader,
+            frameSource)
+        .query(intent, adapter, dataType);
+  }
+
+  /** Opens one query-scoped page whose verified directory and ciphertext frames can be reused. */
+  public SelectivePage openSelectivePage(
+      ByteBuffer authenticatedDirectoryRecord,
+      PageIdentity identity,
+      long bodyOffset,
+      long totalBodyLength,
+      ByteBuffer exactPageHeader,
+      AuthenticatedSegmentFrameSource frameSource) {
+    return openSelectivePage(
+        authenticatedDirectoryRecord,
+        identity,
+        bodyOffset,
+        totalBodyLength,
+        exactPageHeader,
+        frameSource,
+        QueryExecutionTelemetry.NONE);
+  }
+
+  /** Opens one query-scoped page with explicit read policy and query-local telemetry. */
+  public SelectivePage openSelectivePage(
+      ByteBuffer authenticatedDirectoryRecord,
+      PageIdentity identity,
+      long bodyOffset,
+      long totalBodyLength,
+      ByteBuffer exactPageHeader,
+      AuthenticatedSegmentFrameSource frameSource,
+      QueryExecutionTelemetry queryTelemetry) {
+    if (frameSource == null) {
+      malformed();
+    }
+    AuthenticatedSegmentContainer container =
+        openAndVerifyDirectory(
+            authenticatedDirectoryRecord,
+            identity,
+            bodyOffset,
+            totalBodyLength,
+            exactPageHeader,
+            queryTelemetry);
+    return new SelectivePage(container, frameSource, segmentExecutionMode(), queryTelemetry);
   }
 
   /** Opens a page for nonce/format inspection without exposing plaintext or key material. */
@@ -201,15 +280,125 @@ public final class AuthenticatedTsFileReaderSession implements AutoCloseable {
     AuthenticatedSegmentContainer valueContainer =
         openAndVerifyContainer(
             encodedValueContainer, valueIdentity, valueBodyOffset, exactValuePageHeader);
-    return new AuthenticatedPageQueryExecutor(context)
-        .executePaired(
-            timeContainer,
-            timeIntent,
-            timeAdapter,
-            valueContainer,
-            valueIntent,
-            valueAdapter,
-            valueDataType);
+    return queryExecutor.executePaired(
+        timeContainer,
+        timeIntent,
+        timeAdapter,
+        valueContainer,
+        valueIntent,
+        valueAdapter,
+        valueDataType);
+  }
+
+  private AuthenticatedSegmentContainer openAndVerifyDirectory(
+      ByteBuffer authenticatedDirectoryRecord,
+      PageIdentity identity,
+      long bodyOffset,
+      long totalBodyLength,
+      ByteBuffer exactPageHeader,
+      QueryExecutionTelemetry queryTelemetry) {
+    if (manifest == null) {
+      throw new SecureFormatException(SecureFormatError.MANIFEST_INCOMPLETE);
+    }
+    AuthenticatedSegmentContainer container =
+        pageCodec.openDirectory(
+            authenticatedDirectoryRecord, identity, totalBodyLength, queryTelemetry);
+    manifest.verifyPage(identity, bodyOffset, totalBodyLength, exactPageHeader, container);
+    return container;
+  }
+
+  private void installSelection(
+      AuthenticatedSegmentContainer container,
+      SegmentSelection selection,
+      AuthenticatedSegmentFrameSource frameSource,
+      QueryExecutionTelemetry queryTelemetry)
+      throws IOException {
+    if (selection == null || frameSource == null) {
+      malformed();
+    }
+    List<SegmentDirectory.Entry> missing = new ArrayList<>();
+    for (SegmentDirectory.Entry entry : selection.getSelectedEntries()) {
+      if (!container.hasSegment(entry.getDescriptor().getSegmentOrdinal())) {
+        missing.add(entry);
+      }
+    }
+    if (missing.isEmpty()) {
+      return;
+    }
+    SegmentSelection missingSelection = new SegmentSelection(missing, Collections.emptyList());
+    List<EncryptedSegment> loaded = new ArrayList<>(missing.size());
+    int entryIndex = 0;
+    for (SegmentSelection.PhysicalRange range : missingSelection.getPhysicalRanges()) {
+      long length = Math.subtractExact(range.getEndExclusive(), range.getStartInclusive());
+      ByteBuffer ciphertext = frameSource.read(range.getStartInclusive(), Math.toIntExact(length));
+      if (ciphertext == null || ciphertext.remaining() != length) {
+        throw new SecureFormatException(SecureFormatError.MANIFEST_INCOMPLETE);
+      }
+      queryTelemetry.recordBytesRead(length);
+      while (entryIndex < missing.size()) {
+        SegmentDescriptor descriptor = missing.get(entryIndex).getDescriptor();
+        long frameStart = descriptor.getCiphertextOffset();
+        long frameEnd = Math.addExact(frameStart, descriptor.getCiphertextLength());
+        if (frameStart < range.getStartInclusive() || frameEnd > range.getEndExclusive()) {
+          break;
+        }
+        int relativeStart = Math.toIntExact(frameStart - range.getStartInclusive());
+        ByteBuffer frame = ciphertext.asReadOnlyBuffer();
+        frame.position(relativeStart).limit(relativeStart + descriptor.getCiphertextLength());
+        loaded.add(new EncryptedSegment(descriptor, frame.slice().asReadOnlyBuffer()));
+        entryIndex++;
+      }
+    }
+    if (entryIndex != missing.size()) {
+      throw new SecureFormatException(SecureFormatError.MALFORMED_SECURE_FORMAT);
+    }
+    pageCodec.installSelectedFrames(container, loaded);
+  }
+
+  public final class SelectivePage {
+    private final AuthenticatedSegmentContainer container;
+    private final AuthenticatedSegmentFrameSource frameSource;
+    private final AuthenticatedQueryExecutionMode executionMode;
+    private final QueryExecutionTelemetry queryTelemetry;
+
+    private SelectivePage(
+        AuthenticatedSegmentContainer container,
+        AuthenticatedSegmentFrameSource frameSource,
+        AuthenticatedQueryExecutionMode executionMode,
+        QueryExecutionTelemetry queryTelemetry) {
+      this.container = container;
+      this.frameSource = frameSource;
+      this.executionMode = executionMode;
+      this.queryTelemetry = queryTelemetry;
+    }
+
+    public AuthenticatedPageQueryExecutor.QueryResult query(
+        QueryIntent intent, EncodingSegmentAdapter adapter, TSDataType dataType)
+        throws IOException {
+      int loadedBefore = container.getLoadedSegmentCount();
+      try {
+        return queryExecutor.executeSegmented(
+            container,
+            intent,
+            adapter,
+            dataType,
+            selection -> installSelection(container, selection, frameSource, queryTelemetry),
+            executionMode,
+            queryTelemetry);
+      } finally {
+        long loaded = container.getLoadedSegmentCount() - loadedBefore;
+        queryTelemetry.recordSegmentSelection(container.getDirectory().getEntries().size(), loaded);
+        queryTelemetry.recordCryptoUnitSelection(
+            container.getDirectory().getEntries().size(), loaded);
+      }
+    }
+  }
+
+  private AuthenticatedQueryExecutionMode segmentExecutionMode() {
+    AuthenticatedQueryExecutionMode configured = config.getQueryExecutionMode();
+    return configured == AuthenticatedQueryExecutionMode.SEGMENT_AEAD_ALL
+        ? configured
+        : AuthenticatedQueryExecutionMode.SEGMENT_AEAD_SELECTIVE;
   }
 
   private AuthenticatedSegmentContainer openAndVerifyContainer(

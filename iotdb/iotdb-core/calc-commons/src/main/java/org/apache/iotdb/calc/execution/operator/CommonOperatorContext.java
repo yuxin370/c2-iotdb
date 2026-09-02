@@ -118,6 +118,20 @@ public abstract class CommonOperatorContext implements Accountable {
     // DataNode FragmentInstanceContext. DataNode OperatorContext overrides this to forward costs.
   }
 
+  public boolean isConfidentialQueryTelemetryEnabled() {
+    return false;
+  }
+
+  public void recordEncodedOperator(
+      String operatorType,
+      String encoding,
+      String mode,
+      String fallbackReason,
+      long materializedRows,
+      long materializedBytes) {
+    // DataNode OperatorContext overrides this query-local experimental hook.
+  }
+
   public void recordNextCalled() {
     this.nextCalledCount++;
   }

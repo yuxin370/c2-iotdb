@@ -27,11 +27,18 @@ public final class VerifiedCompressedSegment implements AutoCloseable {
 
   private final SegmentDescriptor descriptor;
   private final byte[] plaintext;
+  private final FileCryptoContext context;
   private boolean closed;
 
   VerifiedCompressedSegment(SegmentDescriptor descriptor, byte[] plaintext) {
+    this(descriptor, plaintext, null);
+  }
+
+  VerifiedCompressedSegment(
+      SegmentDescriptor descriptor, byte[] plaintext, FileCryptoContext context) {
     this.descriptor = descriptor;
     this.plaintext = plaintext;
+    this.context = context;
   }
 
   public SegmentDescriptor getDescriptor() {
@@ -47,7 +54,11 @@ public final class VerifiedCompressedSegment implements AutoCloseable {
   @Override
   public synchronized void close() {
     if (!closed) {
-      Arrays.fill(plaintext, (byte) 0);
+      if (context == null) {
+        Arrays.fill(plaintext, (byte) 0);
+      } else {
+        context.releasePlaintextBuffer(plaintext);
+      }
       closed = true;
     }
   }

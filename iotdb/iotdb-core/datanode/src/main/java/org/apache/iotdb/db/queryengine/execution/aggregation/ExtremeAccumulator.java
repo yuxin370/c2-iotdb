@@ -46,6 +46,11 @@ public class ExtremeAccumulator implements Accumulator {
   }
 
   @Override
+  public boolean supportsCompressedInput() {
+    return true;
+  }
+
+  @Override
   public void addInput(Column[] columns, BitMap bitMap) {
     switch (seriesDataType) {
       case INT32:

@@ -370,6 +370,10 @@ public final class AuthenticatedTsFileWriterSession implements AutoCloseable {
     return config.getSegmentLayoutMode();
   }
 
+  public int getSegmentTargetLogicalPositions() {
+    return config.getSegmentTargetLogicalPositions();
+  }
+
   private void ensureActive() {
     if (manifestSealed) {
       throw new SecureFormatException(SecureFormatError.MANIFEST_INCOMPLETE);

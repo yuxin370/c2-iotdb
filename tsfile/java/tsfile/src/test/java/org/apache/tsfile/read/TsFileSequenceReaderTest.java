@@ -36,6 +36,7 @@ import org.apache.tsfile.file.metadata.IDeviceID.Factory;
 import org.apache.tsfile.file.metadata.TableSchema;
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
 import org.apache.tsfile.read.common.Path;
+import org.apache.tsfile.read.common.TimeRange;
 import org.apache.tsfile.utils.BloomFilter;
 import org.apache.tsfile.utils.FileGenerator;
 import org.apache.tsfile.utils.Pair;
@@ -73,6 +74,13 @@ public class TsFileSequenceReaderTest {
 
   private static final String FILE_PATH = FileGenerator.outputDataFile;
   private TsFileReader tsFile;
+
+  @Test
+  public void testNullDeleteIntervalsRepresentNoDeletion() {
+    Assert.assertTrue(TsFileSequenceReader.normalizedDeletionIntervals(null).isEmpty());
+    List<TimeRange> intervals = Collections.singletonList(new TimeRange(1, 2));
+    Assert.assertSame(intervals, TsFileSequenceReader.normalizedDeletionIntervals(intervals));
+  }
 
   @Before
   public void before() throws IOException {

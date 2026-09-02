@@ -28,7 +28,8 @@ public enum SegmentKind {
   DICT_VALUES(5),
   DICT_IDS(6),
   TS2DIFF_PACKS(7),
-  AUTHENTICATED_STATISTICS(8);
+  AUTHENTICATED_STATISTICS(8),
+  PLAIN_VALUES(9);
 
   private final byte id;
 
@@ -38,6 +39,14 @@ public enum SegmentKind {
 
   public byte getId() {
     return id;
+  }
+
+  public boolean isData() {
+    return this == WHOLE_PAGE
+        || this == RLE_RUNS
+        || this == DICT_IDS
+        || this == TS2DIFF_PACKS
+        || this == PLAIN_VALUES;
   }
 
   public static SegmentKind fromId(byte id) {

@@ -36,8 +36,6 @@ import java.util.Arrays;
 /** Verifies a completed authenticated TsFile and prints a key-free JSON report. */
 public final class AuthenticatedTsFileInspectTool {
 
-  private static final String DEFAULT_KEY_ENV = "TSFILE_AUTH_MASTER_KEY_HEX";
-
   private AuthenticatedTsFileInspectTool() {}
 
   public static void main(String[] args) {
@@ -45,8 +43,10 @@ public final class AuthenticatedTsFileInspectTool {
     byte[] masterKey = null;
     try {
       CommandLine commandLine = new DefaultParser().parse(options, args);
-      String environmentName = commandLine.getOptionValue("master-key-env", DEFAULT_KEY_ENV);
-      masterKey = decodeHex(System.getenv(environmentName));
+      String environmentName =
+          commandLine.getOptionValue(
+              "master-key-env", AuthenticatedTsFileToolSupport.DEFAULT_KEY_ENV);
+      masterKey = AuthenticatedTsFileToolSupport.decodeHex(System.getenv(environmentName));
       AuthenticatedTsFileConfig.Builder builder = AuthenticatedTsFileConfig.builder(masterKey);
       if (commandLine.hasOption("key-id")) {
         builder.keyId(commandLine.getOptionValue("key-id"));
@@ -92,25 +92,5 @@ public final class AuthenticatedTsFileInspectTool {
     options.addOption(
         Option.builder().longOpt("leakage-mode").hasArg().desc("STRICT or PERFORMANCE").build());
     return options;
-  }
-
-  private static byte[] decodeHex(String value) {
-    if (value == null
-        || value.length() < 32
-        || value.length() > 8192
-        || (value.length() & 1) != 0) {
-      throw new IllegalArgumentException();
-    }
-    byte[] result = new byte[value.length() / 2];
-    for (int i = 0; i < result.length; i++) {
-      int high = Character.digit(value.charAt(i * 2), 16);
-      int low = Character.digit(value.charAt(i * 2 + 1), 16);
-      if (high < 0 || low < 0) {
-        Arrays.fill(result, (byte) 0);
-        throw new IllegalArgumentException();
-      }
-      result[i] = (byte) ((high << 4) | low);
-    }
-    return result;
   }
 }

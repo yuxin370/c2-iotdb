@@ -1,0 +1,88 @@
+{
+  "schema_version": "CCDB-FORMAL-VARIANTS-1",
+  "iotdb_version": "2.0.11-SNAPSHOT",
+  "binary_policy": "Every runtime is copied from one distribution built after the source commit is frozen; runtime JAR hashes must be identical.",
+  "formal_measurement_enabled": false,
+  "profiles": {
+    "Uncompressed": {
+      "physical_representation": "PLAIN_UNCOMPRESSED",
+      "runtime_role": "uncompressed",
+      "system_properties": {
+        "tsfile.compressed_domain.enabled": false,
+        "tsfile.late_decompression.enabled": true,
+        "tsfile.hint_index.enabled": true
+      }
+    },
+    "IoTDB": {
+      "physical_representation": "LIGHTWEIGHT_ENCODED_GENERAL_COMPRESSED",
+      "runtime_role": "compressed",
+      "system_properties": {
+        "tsfile.compressed_domain.enabled": false,
+        "tsfile.late_decompression.enabled": true,
+        "tsfile.hint_index.enabled": true
+      }
+    },
+    "CompressIoTDB-NoLate": {
+      "physical_representation": "LIGHTWEIGHT_ENCODED_GENERAL_COMPRESSED",
+      "runtime_role": "compressed",
+      "system_properties": {
+        "tsfile.compressed_domain.enabled": true,
+        "tsfile.late_decompression.enabled": false,
+        "tsfile.hint_index.enabled": true
+      }
+    },
+    "CompressIoTDB": {
+      "physical_representation": "LIGHTWEIGHT_ENCODED_GENERAL_COMPRESSED",
+      "runtime_role": "compressed",
+      "system_properties": {
+        "tsfile.compressed_domain.enabled": true,
+        "tsfile.late_decompression.enabled": true,
+        "tsfile.hint_index.enabled": true
+      }
+    },
+    "HintIndex-disabled": {
+      "physical_representation": "LIGHTWEIGHT_ENCODED_GENERAL_COMPRESSED",
+      "runtime_role": "compressed",
+      "system_properties": {
+        "tsfile.compressed_domain.enabled": true,
+        "tsfile.late_decompression.enabled": true,
+        "tsfile.hint_index.enabled": false
+      }
+    },
+    "Whole-Page": {
+      "physical_representation": "PAGE_PRESERVING_AUTHENTICATED",
+      "runtime_role": "whole-page",
+      "system_properties": {
+        "tsfile.compressed_domain.enabled": true,
+        "tsfile.late_decompression.enabled": true,
+        "tsfile.hint_index.enabled": true
+      }
+    },
+    "Segment-All": {
+      "physical_representation": "SEGMENTED_AUTHENTICATED",
+      "runtime_role": "segmented",
+      "authenticated_query_mode": "ALL",
+      "system_properties": {
+        "tsfile.compressed_domain.enabled": true,
+        "tsfile.late_decompression.enabled": true,
+        "tsfile.hint_index.enabled": true
+      }
+    },
+    "Segment-Selective": {
+      "physical_representation": "SEGMENTED_AUTHENTICATED",
+      "runtime_role": "segmented",
+      "authenticated_query_mode": "SELECTIVE",
+      "system_properties": {
+        "tsfile.compressed_domain.enabled": true,
+        "tsfile.late_decompression.enabled": true,
+        "tsfile.hint_index.enabled": true
+      }
+    }
+  },
+  "required_startup_evidence": [
+    "runtime distribution SHA-256 manifest",
+    "DataNode command line containing the three execution properties",
+    "query telemetry containing the matching execution-mode booleans",
+    "dataset identity manifest"
+  ]
+}

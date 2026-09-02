@@ -177,33 +177,42 @@ public abstract class AbstractSeriesAggregationScanOperator extends AbstractData
         return Optional.of(true);
       }
 
-      if (readAndCalcFromPage()) {
+      if (seriesScanUtil.hasCachedPageData() && readAndCalcFromPage()) {
         updateResultTsBlock();
         return Optional.of(true);
       }
 
-      // only when all the page data has been consumed, we need to read the chunk data
-      if (!seriesScanUtil.hasNextPage() && readAndCalcFromChunk()) {
+      // Resume cached pages before advancing to another chunk. Do not use hasNextPage() as a state
+      // probe here because it unpacks the current chunk and makes chunk statistics unavailable.
+      if (seriesScanUtil.hasCachedPageData()) {
+        return Optional.of(false);
+      }
+
+      if (readAndCalcFromChunk()) {
         updateResultTsBlock();
         return Optional.of(true);
+      }
+
+      if (seriesScanUtil.hasCachedPageData()) {
+        return Optional.of(false);
       }
 
       // only when all the page and chunk data has been consumed, we need to read the file data
-      Optional<Boolean> b;
-      if (!seriesScanUtil.hasNextPage()) {
-        b = seriesScanUtil.hasNextChunk();
-        if (!b.isPresent()) {
-          return b;
-        }
-        if (!b.get() && readAndCalcFromFile()) {
-          updateResultTsBlock();
-          return Optional.of(true);
-        }
+      Optional<Boolean> b = seriesScanUtil.hasNextChunk();
+      if (!b.isPresent()) {
+        return b;
+      }
+      if (b.get()) {
+        return Optional.of(false);
+      }
+      if (readAndCalcFromFile()) {
+        updateResultTsBlock();
+        return Optional.of(true);
       }
 
       // If the TimeRange is (Long.MIN_VALUE, Long.MAX_VALUE), for Aggregators like countAggregator,
       // we have to consume all the data before we finish the aggregation calculation.
-      if (seriesScanUtil.hasNextPage()) {
+      if (seriesScanUtil.hasCachedPageData()) {
         return Optional.of(false);
       }
       b = seriesScanUtil.hasNextChunk();
@@ -247,6 +256,14 @@ public abstract class AbstractSeriesAggregationScanOperator extends AbstractData
   private boolean calcFromRawData(TsBlock tsBlock) {
     long startTime = System.nanoTime();
     try {
+      if (tsBlock != null) {
+        for (TreeAggregator aggregator : aggregators) {
+          aggregator.recordEncodedInput(tsBlock, operatorContext, "Aggregation");
+          if (isGroupByQuery) {
+            aggregator.recordEncodedInput(tsBlock, operatorContext, "Window");
+          }
+        }
+      }
       Pair<Boolean, TsBlock> calcResult =
           calculateAggregationFromRawData(tsBlock, aggregators, curTimeRange, ascending);
       inputTsBlock = calcResult.getRight();

@@ -66,6 +66,7 @@ import org.apache.tsfile.file.metadata.IDeviceID;
 import org.apache.tsfile.read.common.TimeRange;
 import org.apache.tsfile.read.filter.basic.Filter;
 import org.apache.tsfile.read.filter.factory.FilterFactory;
+import org.apache.tsfile.read.telemetry.QueryExecutionTelemetry;
 import org.apache.tsfile.utils.Pair;
 import org.apache.tsfile.utils.RamUsageEstimator;
 import org.slf4j.Logger;
@@ -546,6 +547,13 @@ public class FragmentInstanceContext extends QueryContext {
 
   public DataNodeQueryContext getDataNodeQueryContext() {
     return dataNodeQueryContext;
+  }
+
+  @Override
+  public QueryExecutionTelemetry getQueryExecutionTelemetry() {
+    return dataNodeQueryContext == null
+        ? QueryExecutionTelemetry.NONE
+        : dataNodeQueryContext.getQueryExecutionTelemetry();
   }
 
   public FragmentInstanceInfo getInstanceInfo() {

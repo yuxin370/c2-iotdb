@@ -20,6 +20,7 @@
 package org.apache.tsfile.encrypt.segment;
 
 import org.apache.tsfile.block.column.Column;
+import org.apache.tsfile.file.metadata.enums.CompressionType;
 
 import org.junit.Test;
 
@@ -30,7 +31,9 @@ import java.util.Arrays;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 
 public class AuthenticatedSegmentCodecTest {
 
@@ -100,7 +103,32 @@ public class AuthenticatedSegmentCodecTest {
               SecureFormatException.class,
               () -> codec.open(new EncryptedSegment(moved, encrypted.getCiphertext())));
       assertEquals(SecureFormatError.AUTHENTICATION_FAILED, moveFailure.getError());
+
+      assertDescriptorTamperFails(codec, encrypted, descriptor.toBuilder().logicalStart(1).build());
+      assertDescriptorTamperFails(
+          codec, encrypted, descriptor.toBuilder().logicalCount(plaintext.length - 1).build());
+      assertDescriptorTamperFails(
+          codec, encrypted, descriptor.toBuilder().segmentOrdinal(3).build());
+      assertDescriptorTamperFails(
+          codec,
+          encrypted,
+          descriptor.toBuilder()
+              .measurementIdentityCommitment(
+                  SegmentHashes.sha256(
+                      ByteBuffer.wrap("other-column".getBytes(StandardCharsets.UTF_8))))
+              .build());
     }
+  }
+
+  private static void assertDescriptorTamperFails(
+      AuthenticatedSegmentCodec codec,
+      EncryptedSegment encrypted,
+      SegmentDescriptor tamperedDescriptor) {
+    SecureFormatException failure =
+        assertThrows(
+            SecureFormatException.class,
+            () -> codec.open(new EncryptedSegment(tamperedDescriptor, encrypted.getCiphertext())));
+    assertEquals(SecureFormatError.AUTHENTICATION_FAILED, failure.getError());
   }
 
   @Test
@@ -173,6 +201,96 @@ public class AuthenticatedSegmentCodecTest {
   public void testStorageAndVerifiedStatesAreNotColumns() {
     assertFalse(Column.class.isAssignableFrom(EncryptedSegment.class));
     assertFalse(Column.class.isAssignableFrom(VerifiedCompressedSegment.class));
+  }
+
+  @Test
+  public void testFileScopedCryptoCacheAndWipeablePoolAreBoundedCapabilities() {
+    FileCryptoContext context = context(ROOT_DEK);
+    AuthenticatedSegmentCodec codec = new AuthenticatedSegmentCodec(context);
+    byte[] plaintext = "reusable plaintext buffer".getBytes(StandardCharsets.UTF_8);
+    SegmentDescriptor first = descriptor(SegmentKind.TS2DIFF_PACKS, 4, plaintext.length);
+    SegmentDescriptor second = first.toBuilder().segmentOrdinal(6).nonceCounter(7).build();
+
+    EncryptedSegment firstEncrypted = codec.seal(first, plaintext);
+    EncryptedSegment secondEncrypted = codec.seal(second, plaintext);
+    assertFalse(
+        Arrays.equals(
+            bytes(firstEncrypted.getCiphertext()), bytes(secondEncrypted.getCiphertext())));
+    assertEquals(1, context.derivedKeyCacheSizeForTest());
+    assertSame(context.cipher(), context.cipher());
+
+    try (VerifiedCompressedSegment opened = codec.open(firstEncrypted)) {
+      assertArrayEquals(plaintext, bytes(opened.getPlaintext()));
+    }
+    assertEquals(plaintext.length, context.pooledPlaintextBytesForTest());
+    byte[] pooled = context.borrowPlaintextBuffer(plaintext.length);
+    for (byte value : pooled) {
+      assertEquals(0, value);
+    }
+    Arrays.fill(pooled, (byte) 0x5A);
+    context.releasePlaintextBuffer(pooled);
+    assertEquals(plaintext.length, context.pooledPlaintextBytesForTest());
+
+    byte[] outstanding = context.borrowPlaintextBuffer(plaintext.length);
+    Arrays.fill(outstanding, (byte) 0x33);
+    context.close();
+    for (byte value : outstanding) {
+      assertEquals(0, value);
+    }
+    assertEquals(0, context.derivedKeyCacheSizeForTest());
+    assertEquals(0, context.pooledPlaintextBytesForTest());
+    assertTrue(
+        assertThrows(SecureFormatException.class, () -> codec.open(secondEncrypted)).getError()
+            == SecureFormatError.KEY_UNAVAILABLE);
+  }
+
+  @Test
+  public void testFileScopedCachesRemainBounded() {
+    try (FileCryptoContext context = context(ROOT_DEK)) {
+      for (int epoch = 2; epoch <= 129; epoch++) {
+        context.registerEpoch(epoch, epoch);
+        context.derivedKey(KeyPurpose.SEGMENT, epoch);
+      }
+      assertEquals(64, context.derivedKeyCacheSizeForTest());
+
+      byte[][] buffers = new byte[300][];
+      for (int index = 0; index < buffers.length; index++) {
+        buffers[index] = context.borrowPlaintextBuffer(1);
+      }
+      for (byte[] buffer : buffers) {
+        context.releasePlaintextBuffer(buffer);
+      }
+      assertEquals(256, context.pooledPlaintextBytesForTest());
+    }
+  }
+
+  @Test
+  public void testAuthenticatedSegmentLocalCompressionRoundTrip() throws Exception {
+    byte[] plaintext = new byte[4096];
+    Arrays.fill(plaintext, (byte) 0x2A);
+    ByteBuffer frame =
+        SegmentCompressionFrame.compressIfBeneficial(
+            ByteBuffer.wrap(plaintext), CompressionType.SNAPPY);
+    assertTrue(frame != null && frame.remaining() < plaintext.length);
+    int frameLength = frame.remaining();
+
+    SegmentDescriptor descriptor =
+        descriptor(SegmentKind.TS2DIFF_PACKS, 4, frame.remaining()).toBuilder()
+            .featureFlags(
+                SegmentDescriptor.SEGMENT_LOCAL_COMPRESSION_LAYOUT
+                    | SegmentDescriptor.SEGMENT_PAYLOAD_COMPRESSED)
+            .compressionId(Byte.toUnsignedInt(CompressionType.SNAPPY.serialize()))
+            .ciphertextLength(frame.remaining() + SegmentDescriptor.GCM_TAG_SIZE)
+            .plaintextLength(frame.remaining())
+            .build();
+    try (FileCryptoContext context = context(ROOT_DEK)) {
+      AuthenticatedSegmentCodec codec = new AuthenticatedSegmentCodec(context);
+      EncryptedSegment encrypted = codec.seal(descriptor, frame);
+      try (VerifiedCompressedSegment verified = codec.open(encrypted)) {
+        assertArrayEquals(plaintext, bytes(verified.getPlaintext()));
+      }
+      assertEquals(plaintext.length + frameLength, context.pooledPlaintextBytesForTest());
+    }
   }
 
   @Test

@@ -19,12 +19,15 @@
 
 package org.apache.tsfile.write.writer;
 
+import org.apache.tsfile.common.conf.TSFileDescriptor;
 import org.apache.tsfile.common.constant.TsFileConstant;
+import org.apache.tsfile.compress.IUnCompressor;
 import org.apache.tsfile.encoding.segment.AuthenticatedEncodingPageCodec;
 import org.apache.tsfile.encoding.segment.AuthenticatedSegmentCostModel;
 import org.apache.tsfile.encoding.segment.EncodingAnalysis;
 import org.apache.tsfile.encoding.segment.EncodingSegmentAdapter;
 import org.apache.tsfile.encoding.segment.EncodingSegmentAdapters;
+import org.apache.tsfile.encoding.segment.NonAlignedPageSegmentAdapter;
 import org.apache.tsfile.encoding.segment.PlaintextSegmentSpec;
 import org.apache.tsfile.encoding.segment.SegmentPolicy;
 import org.apache.tsfile.encrypt.segment.AuthenticatedTsFileWriterSession;
@@ -32,6 +35,8 @@ import org.apache.tsfile.encrypt.segment.MeasurementIdentity;
 import org.apache.tsfile.encrypt.segment.PageIdentity;
 import org.apache.tsfile.encrypt.segment.SecureFormatError;
 import org.apache.tsfile.encrypt.segment.SecureFormatException;
+import org.apache.tsfile.encrypt.segment.SegmentCompressionFrame;
+import org.apache.tsfile.encrypt.segment.SegmentDescriptor;
 import org.apache.tsfile.encrypt.segment.SegmentKind;
 import org.apache.tsfile.encrypt.segment.SegmentLayoutMode;
 import org.apache.tsfile.enums.TSDataType;
@@ -197,23 +202,121 @@ public final class AuthenticatedChunkPageWriter {
       TSEncoding encoding,
       boolean aligned,
       boolean timeColumn,
-      PageHeader header) {
+      PageHeader header)
+      throws IOException {
     SegmentLayoutMode layoutMode = session.getSegmentLayoutMode();
-    if (compression == CompressionType.UNCOMPRESSED
-        && aligned
-        && layoutMode != SegmentLayoutMode.FORCE_WHOLE_PAGE) {
-      EncodingSegmentAdapter adapter =
-          EncodingSegmentAdapters.create(encoding, dataType, aligned && !timeColumn, timeColumn);
+    if (layoutMode != SegmentLayoutMode.FORCE_WHOLE_PAGE) {
+      EncodingSegmentAdapter adapter;
+      if (aligned) {
+        adapter = EncodingSegmentAdapters.create(encoding, dataType, !timeColumn, timeColumn);
+      } else {
+        TSEncoding timeEncoding =
+            TSEncoding.valueOf(TSFileDescriptor.getInstance().getConfig().getTimeEncoder());
+        EncodingSegmentAdapter timeAdapter =
+            EncodingSegmentAdapters.create(timeEncoding, TSDataType.INT64, false, true);
+        EncodingSegmentAdapter valueAdapter =
+            EncodingSegmentAdapters.create(encoding, dataType, false, false);
+        adapter =
+            timeAdapter == null || valueAdapter == null
+                ? null
+                : new NonAlignedPageSegmentAdapter(timeEncoding, encoding, dataType);
+      }
       if (adapter != null) {
-        SegmentPolicy segmentPolicy = costModel.policyForPage(storedBody.remaining());
-        EncodingAnalysis segmented = adapter.analyze(storedBody, identity, segmentPolicy);
-        if (layoutMode == SegmentLayoutMode.FORCE_SEGMENTED
-            || costModel.useSegmentedLayout(segmented)) {
-          return segmented;
+        ByteBuffer encodedBody = decodeStoredPage(storedBody, compression, header);
+        try {
+          SegmentPolicy segmentPolicy =
+              costModel.policyForPage(
+                  encodedBody.remaining(), session.getSegmentTargetLogicalPositions());
+          EncodingAnalysis segmented = adapter.analyze(encodedBody, identity, segmentPolicy);
+          if (compression != CompressionType.UNCOMPRESSED) {
+            segmented = compressSegments(segmented, compression);
+          }
+          if (layoutMode == SegmentLayoutMode.FORCE_SEGMENTED
+              || costModel.useSegmentedLayout(
+                  segmented,
+                  Byte.toUnsignedInt(encoding.serialize()),
+                  Byte.toUnsignedInt(dataType.serialize()),
+                  Byte.toUnsignedInt(compression.serialize()),
+                  0)) {
+            return segmented;
+          }
+        } finally {
+          if (compression != CompressionType.UNCOMPRESSED && encodedBody.hasArray()) {
+            Arrays.fill(encodedBody.array(), (byte) 0);
+          }
         }
       }
     }
     return wholePageAnalysis(storedBody, header);
+  }
+
+  private static ByteBuffer decodeStoredPage(
+      ByteBuffer storedBody, CompressionType compression, PageHeader header) throws IOException {
+    if (compression == CompressionType.UNCOMPRESSED) {
+      if (storedBody.remaining() != header.getUncompressedSize()) {
+        malformed();
+      }
+      return storedBody.duplicate();
+    }
+    byte[] compressed = new byte[storedBody.remaining()];
+    storedBody.duplicate().get(compressed);
+    byte[] encoded = new byte[header.getUncompressedSize()];
+    int produced =
+        IUnCompressor.getUnCompressor(compression)
+            .uncompress(compressed, 0, compressed.length, encoded, 0);
+    Arrays.fill(compressed, (byte) 0);
+    if (produced != encoded.length) {
+      Arrays.fill(encoded, (byte) 0);
+      malformed();
+    }
+    return ByteBuffer.wrap(encoded);
+  }
+
+  private static EncodingAnalysis compressSegments(
+      EncodingAnalysis analysis, CompressionType compression) throws IOException {
+    List<PlaintextSegmentSpec> compressedSpecs = new ArrayList<>(analysis.getSegments().size());
+    long totalBytes = 0;
+    for (PlaintextSegmentSpec spec : analysis.getSegments()) {
+      ByteBuffer compressed =
+          SegmentCompressionFrame.compressIfBeneficial(spec.getPlaintext(), compression);
+      ByteBuffer stored = compressed == null ? spec.getPlaintext() : compressed;
+      int flags = spec.getFeatureFlags() | SegmentDescriptor.SEGMENT_LOCAL_COMPRESSION_LAYOUT;
+      if (compressed != null) {
+        flags |= SegmentDescriptor.SEGMENT_PAYLOAD_COMPRESSED;
+      }
+      compressedSpecs.add(
+          new PlaintextSegmentSpec(
+              spec.getKind(),
+              stored,
+              spec.getLogicalStart(),
+              spec.getLogicalCount(),
+              spec.hasTimeRange(),
+              spec.getTimeMin(),
+              spec.getTimeMax(),
+              spec.getCodecParameter0(),
+              spec.getCodecParameter1(),
+              spec.getDependency(),
+              flags,
+              spec.getEncodingId(),
+              spec.getDataTypeId()));
+      totalBytes = Math.addExact(totalBytes, stored.remaining());
+    }
+    if (totalBytes > Integer.MAX_VALUE) {
+      malformed();
+    }
+    ByteBuffer storedPage = ByteBuffer.allocate((int) totalBytes);
+    for (PlaintextSegmentSpec spec : compressedSpecs) {
+      storedPage.put(spec.getPlaintext());
+    }
+    storedPage.flip();
+    return new EncodingAnalysis(
+        storedPage,
+        compressedSpecs,
+        analysis.getDependencies(),
+        analysis.getDirectoryLogicalCount(),
+        analysis.hasTimeRange(),
+        analysis.getTimeMin(),
+        analysis.getTimeMax());
   }
 
   private static EncodingAnalysis wholePageAnalysis(ByteBuffer storedBody, PageHeader header) {

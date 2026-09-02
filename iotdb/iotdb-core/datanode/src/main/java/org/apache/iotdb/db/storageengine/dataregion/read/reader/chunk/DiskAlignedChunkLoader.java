@@ -23,6 +23,7 @@ import org.apache.iotdb.calc.utils.ObjectTypeUtils;
 import org.apache.iotdb.db.queryengine.execution.fragment.QueryContext;
 import org.apache.iotdb.db.queryengine.metric.SeriesScanCostMetricSet;
 import org.apache.iotdb.db.storageengine.buffer.ChunkCache;
+import org.apache.iotdb.db.storageengine.dataregion.read.control.FileReaderManager;
 import org.apache.iotdb.db.storageengine.dataregion.tsfile.TsFileID;
 import org.apache.iotdb.db.storageengine.dataregion.tsfile.TsFileResource;
 
@@ -30,6 +31,7 @@ import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.file.metadata.AbstractAlignedChunkMetadata;
 import org.apache.tsfile.file.metadata.ChunkMetadata;
 import org.apache.tsfile.file.metadata.IChunkMetadata;
+import org.apache.tsfile.read.TsFileSequenceReader;
 import org.apache.tsfile.read.common.Chunk;
 import org.apache.tsfile.read.controller.IChunkLoader;
 import org.apache.tsfile.read.filter.basic.Filter;
@@ -81,6 +83,20 @@ public class DiskAlignedChunkLoader implements IChunkLoader {
     try {
       AbstractAlignedChunkMetadata alignedChunkMetadata =
           (AbstractAlignedChunkMetadata) chunkMetaData;
+      TsFileSequenceReader sequenceReader =
+          FileReaderManager.getInstance()
+              .get(
+                  resource.getTsFilePath(),
+                  resource.getTsFileID(),
+                  resource.isClosed(),
+                  context.getQueryStatistics().getLoadChunkActualIOSize()::addAndGet,
+                  context.isExternalTsFileScan());
+      IChunkReader authenticatedSegmentReader =
+          sequenceReader.createAuthenticatedAlignedSegmentChunkReader(
+              alignedChunkMetadata, globalTimeFilter, context.getQueryExecutionTelemetry());
+      if (authenticatedSegmentReader != null) {
+        return authenticatedSegmentReader;
+      }
       ChunkMetadata timeChunkMetadata = (ChunkMetadata) alignedChunkMetadata.getTimeChunkMetadata();
       Chunk timeChunk =
           ChunkCache.getInstance()
@@ -125,9 +141,19 @@ public class DiskAlignedChunkLoader implements IChunkLoader {
       IChunkReader chunkReader =
           ignoreAllNullRows
               ? new AlignedChunkReader(
-                  timeChunk, valueChunkList, globalTimeFilter, filterRowsRecorder)
+                  timeChunk,
+                  valueChunkList,
+                  Long.MIN_VALUE,
+                  globalTimeFilter,
+                  filterRowsRecorder,
+                  context.getQueryExecutionTelemetry())
               : new TableChunkReader(
-                  timeChunk, valueChunkList, globalTimeFilter, filterRowsRecorder);
+                  timeChunk,
+                  valueChunkList,
+                  Long.MIN_VALUE,
+                  globalTimeFilter,
+                  filterRowsRecorder,
+                  context.getQueryExecutionTelemetry());
       SERIES_SCAN_COST_METRIC_SET.recordSeriesScanCost(
           INIT_CHUNK_READER_ALIGNED_DISK, System.nanoTime() - t2);
 

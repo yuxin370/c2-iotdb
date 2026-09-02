@@ -69,6 +69,7 @@ public final class QueryIntent {
   private final ColumnValuePredicate valuePredicate;
   private final long offset;
   private final long limit;
+  private final boolean alignedNonNullPagination;
   private final Aggregation aggregation;
   private final int windowPreceding;
   private final int windowFollowing;
@@ -79,6 +80,8 @@ public final class QueryIntent {
   private final boolean featureEnabled;
   private final boolean authenticatedSegmentFormat;
   private final OuterCompressionMode outerCompressionMode;
+  private final int segmentFeatureFlagsMask;
+  private final int segmentFeatureFlagsValue;
 
   private QueryIntent(Builder builder) {
     columnOrdinal = builder.columnOrdinal;
@@ -92,6 +95,7 @@ public final class QueryIntent {
     valuePredicate = builder.valuePredicate;
     offset = builder.offset;
     limit = builder.limit;
+    alignedNonNullPagination = builder.alignedNonNullPagination;
     aggregation = builder.aggregation;
     windowPreceding = builder.windowPreceding;
     windowFollowing = builder.windowFollowing;
@@ -102,6 +106,8 @@ public final class QueryIntent {
     featureEnabled = builder.featureEnabled;
     authenticatedSegmentFormat = builder.authenticatedSegmentFormat;
     outerCompressionMode = builder.outerCompressionMode;
+    segmentFeatureFlagsMask = builder.segmentFeatureFlagsMask;
+    segmentFeatureFlagsValue = builder.segmentFeatureFlagsValue;
   }
 
   public static Builder builder(int columnOrdinal) {
@@ -133,30 +139,124 @@ public final class QueryIntent {
     if (positions == null) {
       malformed();
     }
-    long[] sorted = positions.clone();
-    java.util.Arrays.sort(sorted);
-    Builder copy = copyBuilder();
-    copy.logicalRanges.clear();
-    copy.emptyLogicalSelection = sorted.length == 0;
-    int index = 0;
-    while (index < sorted.length) {
-      long start = sorted[index];
-      if (start < 0 || (index > 0 && start == sorted[index - 1])) {
+    long[] sorted = positions;
+    for (int index = 1; index < positions.length; index++) {
+      if (positions[index] <= positions[index - 1]) {
+        sorted = positions.clone();
+        java.util.Arrays.sort(sorted);
+        break;
+      }
+    }
+    LogicalPositionRanges.Builder selected = LogicalPositionRanges.builder(ScanOrder.ASCENDING);
+    for (int index = 0; index < sorted.length; index++) {
+      if (sorted[index] < 0 || (index > 0 && sorted[index] == sorted[index - 1])) {
         malformed();
       }
-      long end = Math.addExact(start, 1);
-      index++;
-      while (index < sorted.length && sorted[index] == end) {
-        end = Math.addExact(end, 1);
-        index++;
+      selected.addPosition(sorted[index]);
+    }
+    return restrictToLogicalRanges(selected.build());
+  }
+
+  /** Intersects this page intent with a compact position selection from a paired page query. */
+  public QueryIntent restrictToLogicalRanges(LogicalPositionRanges positions) {
+    if (positions == null) {
+      malformed();
+    }
+    Builder copy = copyBuilder();
+    copy.logicalRanges.clear();
+    copy.emptyLogicalSelection = positions.isEmpty();
+    for (QueryRequirement.LogicalRange selected : positions.asAscendingRanges()) {
+      if (logicalRanges.isEmpty()) {
+        appendLogicalRange(
+            copy.logicalRanges, selected.getStartInclusive(), selected.getEndExclusive());
+        continue;
       }
-      if (logicalRanges.isEmpty() || intersectsAny(start, end, logicalRanges)) {
-        copy.logicalRanges.add(new QueryRequirement.LogicalRange(start, end));
+      for (QueryRequirement.LogicalRange existing : logicalRanges) {
+        long start = Math.max(selected.getStartInclusive(), existing.getStartInclusive());
+        long end = Math.min(selected.getEndExclusive(), existing.getEndExclusive());
+        if (start < end) {
+          appendLogicalRange(copy.logicalRanges, start, end);
+        }
       }
     }
     if (copy.logicalRanges.isEmpty()) {
       copy.emptyLogicalSelection = true;
     }
+    return copy.build();
+  }
+
+  private static void appendLogicalRange(
+      List<QueryRequirement.LogicalRange> ranges, long start, long end) {
+    if (ranges.isEmpty()) {
+      ranges.add(new QueryRequirement.LogicalRange(start, end));
+      return;
+    }
+    int lastIndex = ranges.size() - 1;
+    QueryRequirement.LogicalRange last = ranges.get(lastIndex);
+    if (start < last.getStartInclusive()) {
+      malformed();
+    }
+    if (start <= last.getEndExclusive()) {
+      ranges.set(
+          lastIndex,
+          new QueryRequirement.LogicalRange(
+              last.getStartInclusive(), Math.max(last.getEndExclusive(), end)));
+    } else {
+      ranges.add(new QueryRequirement.LogicalRange(start, end));
+    }
+  }
+
+  /** Returns this intent with a page-local output window and scan order. */
+  public QueryIntent withPagination(long offset, long limit, ScanOrder order) {
+    if (offset < 0 || limit < 0 || order == null) {
+      malformed();
+    }
+    Builder copy = copyBuilder();
+    copy.offset = offset;
+    copy.limit = limit;
+    copy.scanOrder = order;
+    copy.alignedNonNullPagination = false;
+    return copy.build();
+  }
+
+  /**
+   * Applies a page-local window to the non-null rows of one aligned value column. This is only
+   * valid when that column alone determines row visibility, for example a single-series aligned
+   * projection. The authenticated bitmap can then prune value segments before they are opened.
+   */
+  public QueryIntent withAlignedNonNullPagination(long offset, long limit, ScanOrder order) {
+    if (!aligned || timeColumn || hasExactPredicate() || offset < 0 || limit < 0 || order == null) {
+      malformed();
+    }
+    Builder copy = copyBuilder();
+    copy.offset = offset;
+    copy.limit = limit;
+    copy.scanOrder = order;
+    copy.alignedNonNullPagination = true;
+    return copy.build();
+  }
+
+  /** Replaces the logical selection with one authenticated page-local half-open range. */
+  public QueryIntent withLogicalRange(long startInclusive, long endExclusive) {
+    if (startInclusive < 0 || endExclusive < startInclusive) {
+      malformed();
+    }
+    Builder copy = copyBuilder();
+    copy.logicalRanges.clear();
+    copy.emptyLogicalSelection = startInclusive == endExclusive;
+    if (!copy.emptyLogicalSelection) {
+      copy.logicalRanges.add(new QueryRequirement.LogicalRange(startInclusive, endExclusive));
+    }
+    return copy.build();
+  }
+
+  /** Returns this intent with a query-local aggregation capability. */
+  public QueryIntent withAggregation(Aggregation value) {
+    if (value == null) {
+      malformed();
+    }
+    Builder copy = copyBuilder();
+    copy.aggregation = value;
     return copy.build();
   }
 
@@ -182,6 +282,10 @@ public final class QueryIntent {
 
   public long getLimit() {
     return limit;
+  }
+
+  public boolean isAlignedNonNullPagination() {
+    return alignedNonNullPagination;
   }
 
   public Aggregation getAggregation() {
@@ -224,6 +328,14 @@ public final class QueryIntent {
     return outerCompressionMode;
   }
 
+  public int getSegmentFeatureFlagsMask() {
+    return segmentFeatureFlagsMask;
+  }
+
+  public int getSegmentFeatureFlagsValue() {
+    return segmentFeatureFlagsValue;
+  }
+
   public boolean hasExactPredicate() {
     return !timeRanges.isEmpty() || valuePredicateCapability != ValuePredicateCapability.NONE;
   }
@@ -257,6 +369,7 @@ public final class QueryIntent {
     copy.valuePredicate = valuePredicate;
     copy.offset = offset;
     copy.limit = limit;
+    copy.alignedNonNullPagination = alignedNonNullPagination;
     copy.aggregation = aggregation;
     copy.windowPreceding = windowPreceding;
     copy.windowFollowing = windowFollowing;
@@ -267,17 +380,9 @@ public final class QueryIntent {
     copy.featureEnabled = featureEnabled;
     copy.authenticatedSegmentFormat = authenticatedSegmentFormat;
     copy.outerCompressionMode = outerCompressionMode;
+    copy.segmentFeatureFlagsMask = segmentFeatureFlagsMask;
+    copy.segmentFeatureFlagsValue = segmentFeatureFlagsValue;
     return copy;
-  }
-
-  private static boolean intersectsAny(
-      long start, long end, List<QueryRequirement.LogicalRange> ranges) {
-    for (QueryRequirement.LogicalRange range : ranges) {
-      if (start < range.getEndExclusive() && range.getStartInclusive() < end) {
-        return true;
-      }
-    }
-    return false;
   }
 
   public static final class Builder {
@@ -292,6 +397,7 @@ public final class QueryIntent {
     private ColumnValuePredicate valuePredicate;
     private long offset;
     private long limit = Long.MAX_VALUE;
+    private boolean alignedNonNullPagination;
     private Aggregation aggregation = Aggregation.NONE;
     private int windowPreceding;
     private int windowFollowing;
@@ -302,6 +408,8 @@ public final class QueryIntent {
     private boolean featureEnabled = true;
     private boolean authenticatedSegmentFormat = true;
     private OuterCompressionMode outerCompressionMode = OuterCompressionMode.SEGMENT_CAPABLE;
+    private int segmentFeatureFlagsMask;
+    private int segmentFeatureFlagsValue;
 
     private Builder(int columnOrdinal) {
       if (columnOrdinal < 0) {
@@ -417,9 +525,22 @@ public final class QueryIntent {
       return this;
     }
 
+    public Builder segmentFeatureFlags(int mask, int value) {
+      if ((value & ~mask) != 0) {
+        malformed();
+      }
+      segmentFeatureFlagsMask = mask;
+      segmentFeatureFlagsValue = value;
+      return this;
+    }
+
     public QueryIntent build() {
       if ((valuePredicateCapability == ValuePredicateCapability.NONE) != (valuePredicate == null)
-          || (aligned && timeColumn)) {
+          || (aligned && timeColumn)
+          || (alignedNonNullPagination
+              && (!aligned
+                  || timeColumn
+                  || valuePredicateCapability != ValuePredicateCapability.NONE))) {
         malformed();
       }
       return new QueryIntent(this);

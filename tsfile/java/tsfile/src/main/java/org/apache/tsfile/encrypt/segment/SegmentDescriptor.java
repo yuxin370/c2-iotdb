@@ -32,6 +32,17 @@ public final class SegmentDescriptor {
   public static final int SERIALIZED_SIZE = 216;
   public static final int GCM_TAG_SIZE = 16;
   public static final int TIME_RANGE_PRESENT = 1;
+  public static final int STREAM_ROLE_MASK = 0x30000000;
+  public static final int STREAM_ROLE_DEFAULT = 0;
+  public static final int STREAM_ROLE_TIME = 0x10000000;
+  public static final int STREAM_ROLE_VALUE = 0x20000000;
+  public static final int STREAM_ROLE_FRAMING = 0x30000000;
+
+  /** The page stores independently compressed segments instead of one outer-compressed page. */
+  public static final int SEGMENT_LOCAL_COMPRESSION_LAYOUT = 0x04000000;
+
+  /** This segment plaintext is an {@link SegmentCompressionFrame}. */
+  public static final int SEGMENT_PAYLOAD_COMPRESSED = 0x08000000;
 
   private static final int FILE_ID_SIZE = 16;
   private static final int COMMITMENT_SIZE = 32;
@@ -111,6 +122,17 @@ public final class SegmentDescriptor {
 
   public byte[] serialize() {
     ByteBuffer output = ByteBuffer.allocate(SERIALIZED_SIZE).order(ByteOrder.BIG_ENDIAN);
+    serializeTo(output);
+    return output.array();
+  }
+
+  void serializeTo(ByteBuffer output) {
+    if (output == null || output.remaining() < SERIALIZED_SIZE) {
+      throw new SecureFormatException(SecureFormatError.MALFORMED_SECURE_FORMAT);
+    }
+    ByteOrder originalOrder = output.order();
+    int start = output.position();
+    output.order(ByteOrder.BIG_ENDIAN);
     output.putShort(VERSION_1);
     output.put(SEGMENT_OBJECT_DOMAIN);
     output.put(segmentKind.getId());
@@ -143,10 +165,10 @@ public final class SegmentDescriptor {
     output.putLong(nonceCounter);
     output.putInt(codecParameter0);
     output.putInt(codecParameter1);
-    if (output.position() != SERIALIZED_SIZE) {
+    if (output.position() != start + SERIALIZED_SIZE) {
       throw new IllegalStateException("Unexpected descriptor size");
     }
-    return output.array();
+    output.order(originalOrder);
   }
 
   public static SegmentDescriptor deserialize(ByteBuffer source) {

@@ -31,6 +31,7 @@ import java.util.List;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 
 public class FileManifestCodecTest {
 
@@ -109,6 +110,18 @@ public class FileManifestCodecTest {
   }
 
   @Test
+  public void testLegacyManifestPlaintextStillReads() throws Exception {
+    try (Fixture fixture = fixture()) {
+      FileManifestV1 restored =
+          FileManifestCodec.deserializePlaintext(
+              ByteBuffer.wrap(serializeLegacyPlaintext(fixture.manifest)));
+      assertEquals(fixture.manifest.getGeneration(), restored.getGeneration());
+      assertEquals(fixture.manifest.getTotalSegmentCount(), restored.getTotalSegmentCount());
+      assertArrayEquals(fixture.manifest.getDirectoryRoot(), restored.getDirectoryRoot());
+    }
+  }
+
+  @Test
   public void testManifestRejectsMissingOrChangedCommittedObjects() throws Exception {
     try (Fixture fixture = fixture()) {
       FileManifestCodec codec = new FileManifestCodec(fixture.context);
@@ -141,7 +154,7 @@ public class FileManifestCodecTest {
           () ->
               opened.verifyPage(
                   missing,
-                  100,
+                  101,
                   fixture.containerBytes.length,
                   ByteBuffer.wrap(PAGE_HEADER),
                   fixture.container));
@@ -149,19 +162,24 @@ public class FileManifestCodecTest {
   }
 
   @Test
-  public void testCompletionMarkerCountsAndCanonicalPageOrderAreStrict() throws Exception {
+  public void testCompletionMarkerTrailingDataAndCanonicalPageOrderAreStrict() throws Exception {
     try (Fixture fixture = fixture()) {
       byte[] plaintext = FileManifestCodec.serializePlaintext(fixture.manifest);
-      ByteBuffer.wrap(plaintext).order(ByteOrder.BIG_ENDIAN).putInt(44, 0);
+      int completionMarkerOffset = indexOfInt(plaintext, FileManifestV1.COMPLETION_MARKER);
+      assertTrue(completionMarkerOffset >= 0);
+      ByteBuffer.wrap(plaintext).order(ByteOrder.BIG_ENDIAN).putInt(completionMarkerOffset, 0);
       assertError(
           SecureFormatError.MANIFEST_INCOMPLETE,
           () -> FileManifestCodec.deserializePlaintext(ByteBuffer.wrap(plaintext)));
 
-      byte[] countTamper = FileManifestCodec.serializePlaintext(fixture.manifest);
-      ByteBuffer.wrap(countTamper).order(ByteOrder.BIG_ENDIAN).putLong(192, 2);
+      byte[] canonical = FileManifestCodec.serializePlaintext(fixture.manifest);
+      assertTrue(
+          canonical.length
+              < 268 + fixture.manifest.getPages().size() * FileManifestV1.PAGE_RECORD_SIZE);
+      byte[] trailingData = Arrays.copyOf(canonical, canonical.length + 1);
       assertError(
           SecureFormatError.MALFORMED_SECURE_FORMAT,
-          () -> FileManifestCodec.deserializePlaintext(ByteBuffer.wrap(countTamper)));
+          () -> FileManifestCodec.deserializePlaintext(ByteBuffer.wrap(trailingData)));
 
       PageIdentity later = new PageIdentity(FILE_ID, 42, 1, 2, 3, 5, 1, MEASUREMENT);
       PageIdentity earlier = new PageIdentity(FILE_ID, 42, 1, 2, 3, 4, 1, MEASUREMENT);
@@ -350,6 +368,57 @@ public class FileManifestCodecTest {
     byte[] result = new byte[length];
     Arrays.fill(result, value);
     return result;
+  }
+
+  private static int indexOfInt(byte[] input, int value) {
+    byte[] encoded =
+        ByteBuffer.allocate(Integer.BYTES).order(ByteOrder.BIG_ENDIAN).putInt(value).array();
+    for (int offset = 0; offset <= input.length - encoded.length; offset++) {
+      boolean match = true;
+      for (int index = 0; index < encoded.length; index++) {
+        match &= input[offset + index] == encoded[index];
+      }
+      if (match) {
+        return offset;
+      }
+    }
+    return -1;
+  }
+
+  private static byte[] serializeLegacyPlaintext(FileManifestV1 manifest) {
+    int fixedSize = 268;
+    ByteBuffer output =
+        ByteBuffer.allocate(
+                fixedSize + manifest.getPages().size() * FileManifestV1.PAGE_RECORD_SIZE)
+            .order(ByteOrder.BIG_ENDIAN);
+    output
+        .put("MPL1".getBytes(StandardCharsets.US_ASCII))
+        .putShort((short) 1)
+        .putShort((short) 0)
+        .put(manifest.getFileId())
+        .putLong(manifest.getFileEpoch())
+        .putLong(manifest.getExternalGeneration())
+        .putInt(manifest.getGeneration())
+        .putInt(FileManifestV1.COMPLETION_MARKER)
+        .put(manifest.getCryptoHeaderDigest())
+        .put(manifest.getLatestEpochRecordDigest())
+        .put(manifest.getPreviousManifestRoot())
+        .putLong(manifest.getStandardMetadataOffset())
+        .putLong(manifest.getStandardMetadataLength())
+        .put(manifest.getStandardMetadataDigest())
+        .putLong(manifest.getTotalPageCount())
+        .putLong(manifest.getTotalDirectoryCount())
+        .putLong(manifest.getTotalSegmentCount())
+        .putLong(manifest.getTotalLogicalEnd())
+        .put(manifest.getLeakageMode().getId())
+        .put(new byte[3])
+        .putInt(manifest.getApprovedFlags())
+        .putInt(manifest.getPages().size());
+    for (FileManifestV1.PageRecord page : manifest.getPages()) {
+      output.put(page.serialize());
+    }
+    output.put(FileManifestV1.computeLegacyDirectoryRoot(manifest.getPages()));
+    return output.array();
   }
 
   private static byte[] hex(String value) {

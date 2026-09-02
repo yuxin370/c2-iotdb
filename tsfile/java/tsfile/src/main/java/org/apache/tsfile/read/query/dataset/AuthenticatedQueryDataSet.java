@@ -37,6 +37,8 @@ import java.util.List;
 public final class AuthenticatedQueryDataSet extends QueryDataSet {
 
   private final List<CommittedBatch> committedBatches;
+  private final boolean ascending;
+  private final long preAppliedOffset;
   private int batchIndex;
   private int positionInBatch;
 
@@ -50,8 +52,27 @@ public final class AuthenticatedQueryDataSet extends QueryDataSet {
       List<TSDataType> dataTypes,
       List<CommittedBatch> committedBatches,
       boolean materialize) {
-    super(paths, dataTypes);
-    if (committedBatches == null) {
+    this(paths, dataTypes, committedBatches, materialize, true, 0);
+  }
+
+  public AuthenticatedQueryDataSet(
+      List<Path> paths,
+      List<TSDataType> dataTypes,
+      List<CommittedBatch> committedBatches,
+      boolean materialize,
+      boolean ascending) {
+    this(paths, dataTypes, committedBatches, materialize, ascending, 0);
+  }
+
+  public AuthenticatedQueryDataSet(
+      List<Path> paths,
+      List<TSDataType> dataTypes,
+      List<CommittedBatch> committedBatches,
+      boolean materialize,
+      boolean ascending,
+      long preAppliedOffset) {
+    super(paths, dataTypes, ascending);
+    if (committedBatches == null || preAppliedOffset < 0) {
       throw new IllegalArgumentException();
     }
     List<CommittedBatch> batches = new ArrayList<>(committedBatches.size());
@@ -59,18 +80,22 @@ public final class AuthenticatedQueryDataSet extends QueryDataSet {
       batches.add(materialize ? materialize(batch, dataTypes) : batch);
     }
     this.committedBatches = Collections.unmodifiableList(batches);
+    this.ascending = ascending;
+    this.preAppliedOffset = preAppliedOffset;
+    batchIndex = ascending ? 0 : batches.size() - 1;
+    positionInBatch = initialPosition();
   }
 
   @Override
   public boolean hasNextWithoutConstraint() {
     advanceToNextPublishedRow();
-    return batchIndex < committedBatches.size();
+    return batchIndex >= 0 && batchIndex < committedBatches.size();
   }
 
   @Override
   public RowRecord nextWithoutConstraint() {
     if (!hasNextWithoutConstraint()) {
-      throw new IllegalStateException("No committed authenticated row remains");
+      throw new IllegalStateException();
     }
     CommittedBatch batch = committedBatches.get(batchIndex);
     RowRecord row = new RowRecord(batch.timeColumn.getLong(positionInBatch));
@@ -82,30 +107,47 @@ public final class AuthenticatedQueryDataSet extends QueryDataSet {
         row.addField(value.getObject(positionInBatch), dataTypes.get(columnIndex));
       }
     }
-    positionInBatch++;
+    positionInBatch += ascending ? 1 : -1;
     return row;
   }
 
   private void advanceToNextPublishedRow() {
-    while (batchIndex < committedBatches.size()) {
+    while (batchIndex >= 0 && batchIndex < committedBatches.size()) {
       CommittedBatch batch = committedBatches.get(batchIndex);
-      while (positionInBatch < batch.getPositionCount()
+      while (positionInBatch >= 0
+          && positionInBatch < batch.getPositionCount()
           && batch.isAllProjectedValuesNull(positionInBatch)) {
-        positionInBatch++;
+        positionInBatch += ascending ? 1 : -1;
       }
-      if (positionInBatch < batch.getPositionCount()) {
+      if (positionInBatch >= 0 && positionInBatch < batch.getPositionCount()) {
         return;
       }
-      batchIndex++;
-      positionInBatch = 0;
+      batchIndex += ascending ? 1 : -1;
+      positionInBatch = initialPosition();
     }
+  }
+
+  private int initialPosition() {
+    if (ascending || batchIndex < 0 || batchIndex >= committedBatches.size()) {
+      return 0;
+    }
+    return committedBatches.get(batchIndex).getPositionCount() - 1;
+  }
+
+  /** Returns authenticated compressed batches for engine-side column aggregation. */
+  public List<CommittedBatch> getCommittedBatches() {
+    return committedBatches;
+  }
+
+  public long getPreAppliedOffset() {
+    return preAppliedOffset;
   }
 
   public static CommittedBatch committedBatch(Column timeColumn, List<Column> valueColumns) {
     return new CommittedBatch(timeColumn, valueColumns);
   }
 
-  private static CommittedBatch materialize(CommittedBatch batch, List<TSDataType> dataTypes) {
+  static CommittedBatch materialize(CommittedBatch batch, List<TSDataType> dataTypes) {
     if (dataTypes == null || dataTypes.size() != batch.valueColumns.size()) {
       throw new IllegalArgumentException();
     }
@@ -157,6 +199,14 @@ public final class AuthenticatedQueryDataSet extends QueryDataSet {
 
     public long getFirstTimestamp() {
       return getPositionCount() == 0 ? Long.MAX_VALUE : timeColumn.getLong(0);
+    }
+
+    public Column getTimeColumn() {
+      return timeColumn;
+    }
+
+    public List<Column> getValueColumns() {
+      return valueColumns;
     }
 
     private boolean isAllProjectedValuesNull(int position) {

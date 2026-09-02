@@ -19,9 +19,15 @@
 
 package org.apache.tsfile.encrypt.segment;
 
-/** Reader execution control. Non-AUTO values exist for controlled M8 ablations. */
+/** Reader execution control. Non-AUTO values exist for controlled experiment ablations. */
 public enum AuthenticatedQueryExecutionMode {
   AUTO,
+  /** Read and authenticate every segment of each selected page. */
+  SEGMENT_AEAD_ALL,
+  /** Read and authenticate only the dependency-closed segment cover required by the query. */
+  SEGMENT_AEAD_SELECTIVE,
+  /** Legacy M8 materialization control retained for artifact compatibility. */
   FORCE_ALL_MATERIALIZE,
+  /** Legacy M8 materialization control retained for artifact compatibility. */
   FORCE_SELECTED_MATERIALIZE
 }

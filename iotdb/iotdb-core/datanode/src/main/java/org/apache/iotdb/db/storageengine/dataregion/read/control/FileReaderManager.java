@@ -21,6 +21,7 @@ package org.apache.iotdb.db.storageengine.dataregion.read.control;
 
 import org.apache.iotdb.commons.utils.TestOnly;
 import org.apache.iotdb.db.i18n.StorageEngineMessages;
+import org.apache.iotdb.db.storageengine.dataregion.security.AuthenticatedTsFileAccess;
 import org.apache.iotdb.db.storageengine.dataregion.tsfile.TsFileID;
 import org.apache.iotdb.db.storageengine.dataregion.tsfile.TsFileResource;
 import org.apache.iotdb.db.utils.EncryptDBUtils;
@@ -180,7 +181,7 @@ public class FileReaderManager {
       } else {
         // already do the version check in TsFileSequenceReader's constructor
         tsFileReader =
-            new TsFileSequenceReader(
+            AuthenticatedTsFileAccess.openReader(
                 filePath,
                 ioSizeRecorder,
                 EncryptDBUtils.getFirstEncryptParamFromTSFilePath(filePath));
@@ -202,7 +203,7 @@ public class FileReaderManager {
         logger.warn(StorageEngineMessages.QUERY_OPENED_FILES, externalFileReaderMap.size());
       }
       reader =
-          new TsFileSequenceReader(
+          AuthenticatedTsFileAccess.openReader(
               filePath,
               ioSizeRecorder,
               EncryptDBUtils.getFirstEncryptParamFromTSFilePath(filePath));

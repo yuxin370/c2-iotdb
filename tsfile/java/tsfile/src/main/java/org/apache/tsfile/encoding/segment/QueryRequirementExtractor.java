@@ -51,7 +51,7 @@ public final class QueryRequirementExtractor {
     }
 
     List<QueryRequirement.LogicalRange> rows = candidateRows(directory, intent);
-    boolean paginationPending = intent.hasExactPredicate();
+    boolean paginationPending = intent.hasExactPredicate() || intent.isAlignedNonNullPagination();
     if (!paginationPending) {
       rows = paginate(rows, intent.getOffset(), intent.getLimit(), intent.getScanOrder());
     }
@@ -101,15 +101,26 @@ public final class QueryRequirementExtractor {
     if (maximumRow > bitmap.getRowCount()) {
       malformed();
     }
-    List<QueryRequirement.LogicalRange> values = bitmap.mapRanges(bitmapPlan.getRowRanges());
+    List<QueryRequirement.LogicalRange> rows = bitmapPlan.getRowRanges();
+    long matchedRows = countAlignedNonNull(rows, bitmap);
+    long offsetConsumed = 0;
+    if (intent.isAlignedNonNullPagination()) {
+      offsetConsumed = Math.min(intent.getOffset(), matchedRows);
+      rows =
+          paginateAlignedNonNull(
+              rows, bitmap, intent.getOffset(), intent.getLimit(), intent.getScanOrder());
+    }
+    List<QueryRequirement.LogicalRange> values = bitmap.mapRanges(rows);
     boolean dataRequired = dataRequired(intent) && !values.isEmpty();
-    return plan(
+    return planWithPaginationMetrics(
         dataRequired ? Phase.DATA : Phase.METADATA_ONLY,
         bitmapPlan.getFallbackReason(),
         dataRequired ? dataRequirement(values, intent) : metadataOnly(),
-        bitmapPlan.getRowRanges(),
+        rows,
         values,
-        bitmapPlan.isPaginationPending());
+        bitmapPlan.isPaginationPending() && !intent.isAlignedNonNullPagination(),
+        matchedRows,
+        offsetConsumed);
   }
 
   private static QueryPlan plan(
@@ -119,7 +130,94 @@ public final class QueryRequirementExtractor {
       List<QueryRequirement.LogicalRange> rows,
       List<QueryRequirement.LogicalRange> values,
       boolean paginationPending) {
-    return new QueryPlan(phase, fallback, requirement, rows, values, paginationPending);
+    return planWithPaginationMetrics(
+        phase, fallback, requirement, rows, values, paginationPending, count(rows), 0);
+  }
+
+  private static QueryPlan planWithPaginationMetrics(
+      Phase phase,
+      FallbackReason fallback,
+      QueryRequirement requirement,
+      List<QueryRequirement.LogicalRange> rows,
+      List<QueryRequirement.LogicalRange> values,
+      boolean paginationPending,
+      long matchedRows,
+      long offsetConsumed) {
+    return new QueryPlan(
+        phase, fallback, requirement, rows, values, paginationPending, matchedRows, offsetConsumed);
+  }
+
+  private static long countAlignedNonNull(
+      List<QueryRequirement.LogicalRange> ranges, AlignedBitmapIndex bitmap) {
+    long count = 0;
+    for (QueryRequirement.LogicalRange range : ranges) {
+      count =
+          Math.addExact(
+              count,
+              bitmap
+                  .mapRange(
+                      Math.toIntExact(range.getStartInclusive()),
+                      Math.toIntExact(range.getEndExclusive()))
+                  .getCount());
+    }
+    return count;
+  }
+
+  private static long count(List<QueryRequirement.LogicalRange> ranges) {
+    long count = 0;
+    for (QueryRequirement.LogicalRange range : ranges) {
+      count = Math.addExact(count, range.getEndExclusive() - range.getStartInclusive());
+    }
+    return count;
+  }
+
+  private static List<QueryRequirement.LogicalRange> paginateAlignedNonNull(
+      List<QueryRequirement.LogicalRange> ranges,
+      AlignedBitmapIndex bitmap,
+      long offset,
+      long limit,
+      ScanOrder order) {
+    if (limit == 0) {
+      return Collections.emptyList();
+    }
+    long remainingOffset = offset;
+    long remainingLimit = limit;
+    List<Long> positions = new ArrayList<>();
+    int rangeIndex = order == ScanOrder.ASCENDING ? 0 : ranges.size() - 1;
+    int rangeStep = order == ScanOrder.ASCENDING ? 1 : -1;
+    while (rangeIndex >= 0 && rangeIndex < ranges.size() && remainingLimit > 0) {
+      QueryRequirement.LogicalRange range = ranges.get(rangeIndex);
+      long position =
+          order == ScanOrder.ASCENDING ? range.getStartInclusive() : range.getEndExclusive() - 1;
+      long end =
+          order == ScanOrder.ASCENDING ? range.getEndExclusive() : range.getStartInclusive() - 1;
+      long step = order == ScanOrder.ASCENDING ? 1 : -1;
+      while (position != end && remainingLimit > 0) {
+        if (!bitmap.isNull(Math.toIntExact(position))) {
+          if (remainingOffset > 0) {
+            remainingOffset--;
+          } else {
+            positions.add(position);
+            remainingLimit--;
+          }
+        }
+        position += step;
+      }
+      rangeIndex += rangeStep;
+    }
+    if (order == ScanOrder.DESCENDING) {
+      Collections.reverse(positions);
+    }
+    List<QueryRequirement.LogicalRange> selected = new ArrayList<>();
+    for (long position : positions) {
+      if (!selected.isEmpty() && selected.get(selected.size() - 1).getEndExclusive() == position) {
+        QueryRequirement.LogicalRange previous = selected.remove(selected.size() - 1);
+        selected.add(new QueryRequirement.LogicalRange(previous.getStartInclusive(), position + 1));
+      } else {
+        selected.add(new QueryRequirement.LogicalRange(position, position + 1));
+      }
+    }
+    return Collections.unmodifiableList(selected);
   }
 
   private static QueryRequirement metadataOnly() {
@@ -128,7 +226,10 @@ public final class QueryRequirementExtractor {
 
   private static QueryRequirement dataRequirement(
       List<QueryRequirement.LogicalRange> ranges, QueryIntent intent) {
-    QueryRequirement.Builder builder = QueryRequirement.builder();
+    QueryRequirement.Builder builder =
+        QueryRequirement.builder()
+            .requireFeatureFlags(
+                intent.getSegmentFeatureFlagsMask(), intent.getSegmentFeatureFlagsValue());
     for (QueryRequirement.LogicalRange range : ranges) {
       builder.addLogicalRange(range.getStartInclusive(), range.getEndExclusive());
     }

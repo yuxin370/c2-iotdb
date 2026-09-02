@@ -31,7 +31,9 @@ import java.util.List;
 public final class FileManifestV1 {
 
   public static final int COMPLETION_MARKER = 0xC0DEC0DE;
+  public static final int COMPACT_DIGEST_SIZE = 16;
   public static final int PAGE_RECORD_SIZE = 196;
+  private static final int PAGE_RECORD_COMMITMENT_SIZE = 164;
   public static final int MAX_PAGE_RECORDS = 262_144;
 
   private final byte[] fileId;
@@ -117,6 +119,15 @@ public final class FileManifestV1 {
   }
 
   static byte[] computeDirectoryRoot(List<PageRecord> pages) {
+    ByteBuffer canonical =
+        ByteBuffer.allocate(Math.multiplyExact(pages.size(), PAGE_RECORD_COMMITMENT_SIZE));
+    for (PageRecord page : pages) {
+      canonical.put(page.serializeCommitment());
+    }
+    return SegmentHashes.sha256(ByteBuffer.wrap(canonical.array()));
+  }
+
+  static byte[] computeLegacyDirectoryRoot(List<PageRecord> pages) {
     ByteBuffer canonical = ByteBuffer.allocate(Math.multiplyExact(pages.size(), PAGE_RECORD_SIZE));
     for (PageRecord page : pages) {
       canonical.put(page.serialize());
@@ -266,8 +277,8 @@ public final class FileManifestV1 {
       this.pageIdentity = pageIdentity;
       this.bodyOffset = bodyOffset;
       this.bodyLength = bodyLength;
-      this.pageHeaderDigest = exactCopy(pageHeaderDigest, 32);
-      this.authenticatedDirectoryDigest = exactCopy(authenticatedDirectoryDigest, 32);
+      this.pageHeaderDigest = commitmentCopy(pageHeaderDigest);
+      this.authenticatedDirectoryDigest = commitmentCopy(authenticatedDirectoryDigest);
       this.logicalStart = logicalStart;
       this.logicalCount = logicalCount;
       this.selectionFlags = selectionFlags;
@@ -277,6 +288,9 @@ public final class FileManifestV1 {
     }
 
     byte[] serialize() {
+      if (pageHeaderDigest.length != 32 || authenticatedDirectoryDigest.length != 32) {
+        malformed();
+      }
       ByteBuffer output = ByteBuffer.allocate(PAGE_RECORD_SIZE).order(ByteOrder.BIG_ENDIAN);
       output
           .put(pageIdentity.serialize())
@@ -284,6 +298,24 @@ public final class FileManifestV1 {
           .putLong(bodyLength)
           .put(pageHeaderDigest)
           .put(authenticatedDirectoryDigest)
+          .putLong(logicalStart)
+          .putInt(logicalCount)
+          .putInt(selectionFlags)
+          .putLong(timeMin)
+          .putLong(timeMax)
+          .putInt(segmentCount);
+      return output.array();
+    }
+
+    byte[] serializeCommitment() {
+      ByteBuffer output =
+          ByteBuffer.allocate(PAGE_RECORD_COMMITMENT_SIZE).order(ByteOrder.BIG_ENDIAN);
+      output
+          .put(pageIdentity.serialize())
+          .putLong(bodyOffset)
+          .putLong(bodyLength)
+          .put(Arrays.copyOf(pageHeaderDigest, COMPACT_DIGEST_SIZE))
+          .put(Arrays.copyOf(authenticatedDirectoryDigest, COMPACT_DIGEST_SIZE))
           .putLong(logicalStart)
           .putInt(logicalCount)
           .putInt(selectionFlags)
@@ -356,6 +388,13 @@ public final class FileManifestV1 {
       byte[] value = new byte[length];
       input.get(value);
       return value;
+    }
+
+    private static byte[] commitmentCopy(byte[] value) {
+      if (value == null || (value.length != COMPACT_DIGEST_SIZE && value.length != 32)) {
+        malformed();
+      }
+      return Arrays.copyOf(value, value.length);
     }
   }
 

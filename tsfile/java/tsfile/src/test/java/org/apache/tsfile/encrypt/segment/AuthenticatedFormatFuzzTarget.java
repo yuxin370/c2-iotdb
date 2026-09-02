@@ -140,7 +140,7 @@ public final class AuthenticatedFormatFuzzTarget {
           CryptoHeaderCodec.verify(CryptoHeaderCodec.parse(source), ROOT_DEK);
           break;
         case 1:
-          SegmentDirectoryCodec.deserialize(source);
+          SegmentDirectoryCodec.deserialize(source, PAGE_IDENTITY);
           break;
         case 2:
           new EpochReservationCodec(context).parseAndVerify(source);

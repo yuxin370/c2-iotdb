@@ -117,7 +117,9 @@ size and fallback thresholds after a statistically stable rerun.
    page pruning; these diagnose mechanisms but do not replace the system benchmark.
 2. Re-run focused public-entry correctness, publication-barrier, tamper, nonce and lifecycle tests
    after every production change.
-3. Run a short stability preflight long enough to reject a noisy host before a 36-hour campaign.
+3. Run the short stability preflight before any measurement; use the focused B0/SECURE core profile
+   for ordinary regression work. Reserve the ten-repeat publication profile for an explicit need
+   to refresh formal G1/G2/G3 evidence.
 4. Use a new output directory, commit and source-content identity. Never overwrite or reinterpret
    `m8_full_ba70399_20260810_clean1`.
 5. Only a new complete ten-repeat run under the frozen analyzer may produce new G1/G2/G3 decisions.

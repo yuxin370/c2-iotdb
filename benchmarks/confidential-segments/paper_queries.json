@@ -1,0 +1,88 @@
+{
+  "contract_version": 3,
+  "source": "/home/tangyuxin/latex_work_space/6_evaluation.tex",
+  "real_queries": [
+    {
+      "id": "Q1",
+      "dataset": "WF",
+      "sql": "SELECT AVG(9 * bottom_temperature / 5 + 32) AS AvgBottomTemp_F FROM root.air.wf WHERE bottom_temperature > 20"
+    },
+    {
+      "id": "Q2",
+      "dataset": "WF",
+      "sql": "SELECT AVG(wind_level), AVG(wind_direction) FROM root.air.wf GROUP BY ((2013-09-01T06:00:56.000+08:00, 2013-09-01T06:16:00.000+08:00], 1m)"
+    },
+    {
+      "id": "Q3",
+      "dataset": "AMPds",
+      "sql": "SELECT STDDEV(I) AS CurrentStandardDeviation, VARIANCE(I) AS CurrentVariance FROM root.amp"
+    },
+    {
+      "id": "Q4",
+      "dataset": "AMPds",
+      "sql": "SELECT SUM(S) AS TotalApparentEnergy_kVAh, SUM(P) AS TotalRealPower_kWh FROM root.amp"
+    },
+    {
+      "id": "Q5",
+      "dataset": "SG",
+      "sql": "SELECT AVG(plug) FROM root.sg GROUP BY ((2013-09-01T06:00:56.000+08:00, 2013-09-02T12:05:00.000+08:00], 1d)"
+    },
+    {
+      "id": "Q6",
+      "dataset": "SG",
+      "sql": "SELECT SUM(house) FROM root.sg GROUP BY ((2013-09-01T06:00:56.000+08:00, 2013-09-02T12:05:00.000+08:00], 1d)"
+    },
+    {
+      "id": "Q7",
+      "dataset": "LR",
+      "sql": "SELECT VARIANCE(direction) FROM root.lr WHERE lane = 0 GROUP BY ((2013-09-01T06:00:56.000+08:00, 2013-09-02T12:05:00.000+08:00], 1d)"
+    },
+    {
+      "id": "Q8",
+      "dataset": "LR",
+      "sql": "SELECT AVG(speed) FROM root.lr GROUP BY ((2013-09-01T06:00:56.000+08:00, 2013-09-02T12:05:00.000+08:00], 1d)"
+    },
+    {
+      "id": "Q9",
+      "dataset": "CM",
+      "sql": "SELECT VARIANCE(cpu) FROM root.cm GROUP BY ((2013-09-01T06:00:56.000+08:00, 2013-09-02T22:07:06.688+08:00], 1d)"
+    },
+    {
+      "id": "Q10",
+      "dataset": "CM",
+      "sql": "SELECT VARIANCE(priorities) FROM root.cm GROUP BY ((2013-09-01T06:00:56.000+08:00, 2013-09-02T22:07:06.688+08:00], 1d)"
+    }
+  ],
+  "synthetic_queries": [
+    {
+      "id": "QT1",
+      "dataset": "IoT-benchmark-five-sensor",
+      "template": "SELECT AGG(v1), ..., AGG(v5) FROM data WHERE time > ? AND time < ?",
+      "sql": "SELECT AVG(s_0), AVG(s_1), AVG(s_2), AVG(s_3), AVG(s_4) FROM root.test_5.g_0.d_0 WHERE time > 2001-09-09T09:46:40 AND time < 2006-06-11T12:26:39",
+      "oracle_absolute_tolerance": 0.005,
+      "peer_relative_tolerance": 1e-7,
+      "tolerance_basis": "The frozen FLOAT RLE corpus uses IoTDB float_precision=2, while the PLAIN oracle retains the generator's four decimal places; 0.005 is the encoding quantization bound. Encoded peers are additionally cross-checked against CompressIoTDB.",
+      "instantiation": "paper-aligned fixed AVG/time-range instance; the manuscript leaves AGG and bounds as parameters"
+    },
+    {
+      "id": "QT2",
+      "dataset": "IoT-benchmark-five-sensor",
+      "template": "SELECT AGG(v1), ..., AGG(v5) FROM data WHERE v1 op ? AND ... AND v5 op ?",
+      "sql": "SELECT AVG(s_0), AVG(s_1), AVG(s_2), AVG(s_3), AVG(s_4) FROM root.test_5.g_0.d_0 WHERE s_0 < 10000 AND s_1 < 10000 AND s_2 < 10000 AND s_3 < 10000 AND s_4 < 10000",
+      "oracle_absolute_tolerance": 0.005,
+      "peer_relative_tolerance": 1e-7,
+      "tolerance_basis": "The frozen FLOAT RLE corpus uses IoTDB float_precision=2, while the PLAIN oracle retains the generator's four decimal places; 0.005 is the encoding quantization bound. Encoded peers are additionally cross-checked against CompressIoTDB.",
+      "instantiation": "paper-aligned fixed AVG/five-value-filter instance; the manuscript leaves AGG, op and constants as parameters"
+    },
+    {
+      "id": "QT3",
+      "dataset": "IoT-benchmark-five-sensor",
+      "template": "SELECT EXP(v1), ..., EXP(v5) FROM data WHERE v1 op ? AND ... AND v5 op ?",
+      "sql": "SELECT AVG(s_0 + 1), AVG(s_1 + 1), AVG(s_2 + 1), AVG(s_3 + 1), AVG(s_4 + 1) FROM root.test_5.g_0.d_0 WHERE s_0 < 10000 AND s_1 < 10000 AND s_2 < 10000 AND s_3 < 10000 AND s_4 < 10000",
+      "oracle_absolute_tolerance": 0.005,
+      "peer_relative_tolerance": 1e-7,
+      "tolerance_basis": "The frozen FLOAT RLE corpus uses IoTDB float_precision=2, while the PLAIN oracle retains the generator's four decimal places; 0.005 is the encoding quantization bound. Encoded peers are additionally cross-checked against CompressIoTDB.",
+      "instantiation": "operational paper-style arithmetic/five-value-filter instance with the fixed-size AVG sink used by the repository evaluation scripts; the manuscript leaves EXP, op and constants as parameters"
+    }
+  ]
+}

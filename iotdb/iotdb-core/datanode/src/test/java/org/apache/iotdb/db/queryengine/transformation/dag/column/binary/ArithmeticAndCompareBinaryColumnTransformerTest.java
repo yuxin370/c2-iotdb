@@ -305,6 +305,35 @@ public class ArithmeticAndCompareBinaryColumnTransformerTest {
     Assert.assertArrayEquals(new int[] {-90, -94, -99, -105}, reverseSubtractionResult.getInts());
   }
 
+  @Test
+  public void testAdditionPromotedToDoublePreservesDelta() {
+    byte[] packedResiduals = new byte[1];
+    BytesUtils.intToBytes(0, packedResiduals, 0, 2);
+    BytesUtils.intToBytes(1, packedResiduals, 2, 2);
+    BytesUtils.intToBytes(2, packedResiduals, 4, 2);
+    Column delta = DeltaEncodedColumn.createInt(TSDataType.INT32, 100, 4, 2, 3, packedResiduals);
+    Column constant =
+        new RunLengthEncodedColumn(
+            new IntColumn(1, Optional.empty(), new int[] {7}), delta.getPositionCount());
+    TsBlock encodedBlock = new TsBlock(new TimeColumn(4, new long[] {0, 1, 2, 3}), delta, constant);
+    Type intType = TypeFactory.getType(TSDataType.INT32);
+
+    IdentityColumnTransformer left = new IdentityColumnTransformer(intType, 0);
+    IdentityColumnTransformer right = new IdentityColumnTransformer(intType, 1);
+    left.addReferenceCount();
+    right.addReferenceCount();
+    left.initFromTsBlock(encodedBlock);
+    right.initFromTsBlock(encodedBlock);
+    Column result =
+        evaluateEncodedArithmetic(
+            new ArithmeticAdditionColumnTransformer(
+                TypeFactory.getType(TSDataType.DOUBLE), left, right));
+
+    Assert.assertTrue(result instanceof DeltaEncodedColumn);
+    Assert.assertEquals(TSDataType.DOUBLE, result.getDataType());
+    Assert.assertArrayEquals(new double[] {107, 111, 116, 122}, result.getDoubles(), 0);
+  }
+
   private static IdentityColumnTransformer encodedIdentity(TsBlock block, int columnIndex) {
     IdentityColumnTransformer identity = new IdentityColumnTransformer(returnType, columnIndex);
     identity.addReferenceCount();

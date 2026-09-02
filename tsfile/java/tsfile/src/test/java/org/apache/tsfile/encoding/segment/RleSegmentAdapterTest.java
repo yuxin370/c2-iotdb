@@ -120,6 +120,46 @@ public class RleSegmentAdapterTest {
   }
 
   @Test
+  public void testLongRepeatedRunIsSplitWithoutChangingRleSemantics() throws Exception {
+    int[] values = new int[TSFileConfig.RLE_MAX_REPEATED_NUM];
+    Arrays.fill(values, 17);
+    byte[] encoded = encodeInt(values);
+    PageIdentity identity = identity(11, 0);
+    RleSegmentAdapter adapter = new RleSegmentAdapter(TSDataType.INT32, false, false);
+    EncodingAnalysis analysis =
+        adapter.analyze(ByteBuffer.wrap(encoded), identity, SegmentPolicy.targetBytes(4 * 1024));
+
+    List<PlaintextSegmentSpec> dataSegments = new ArrayList<>();
+    for (PlaintextSegmentSpec segment : analysis.getSegments()) {
+      if (segment.getKind() == SegmentKind.RLE_RUNS) {
+        dataSegments.add(segment);
+      }
+    }
+    assertTrue(dataSegments.size() > 1);
+    long logicalStart = 0;
+    for (PlaintextSegmentSpec segment : dataSegments) {
+      assertEquals(logicalStart, segment.getLogicalStart());
+      assertTrue(segment.getLogicalCount() <= 4 * 1024);
+      logicalStart += segment.getLogicalCount();
+    }
+    assertEquals(values.length, logicalStart);
+
+    Column actual =
+        roundTrip(
+            encoded,
+            adapter,
+            TSDataType.INT32,
+            identity,
+            12_000,
+            SegmentPolicy.targetBytes(4 * 1024));
+    assertEquals(values.length, actual.getPositionCount());
+    assertTrue(actual instanceof SegmentedColumn);
+    for (int position = 0; position < values.length; position += 997) {
+      assertEquals(17, actual.getInt(position));
+    }
+  }
+
+  @Test
   public void testTimePredicateSelectsOneRepeatedRunWithoutExpansion() throws Exception {
     long[] values = new long[60];
     Arrays.fill(values, 0, 20, 100);

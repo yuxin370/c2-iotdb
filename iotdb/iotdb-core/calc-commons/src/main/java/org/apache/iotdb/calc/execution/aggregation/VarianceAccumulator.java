@@ -219,6 +219,11 @@ public class VarianceAccumulator implements Accumulator {
     return TSDataType.DOUBLE;
   }
 
+  @Override
+  public boolean supportsCompressedInput() {
+    return true;
+  }
+
   private void addNumericInput(Column[] columns, BitMap bitMap) {
     NumericSummary summary =
         CompressedColumnAggregationUtils.summarize(

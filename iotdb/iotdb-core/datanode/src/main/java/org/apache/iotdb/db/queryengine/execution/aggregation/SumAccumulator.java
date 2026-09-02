@@ -44,6 +44,11 @@ public class SumAccumulator implements Accumulator {
     this.seriesDataType = seriesDataType;
   }
 
+  @Override
+  public boolean supportsCompressedInput() {
+    return true;
+  }
+
   // Column should be like: | Time | Value |
   @Override
   public void addInput(Column[] columns, BitMap bitMap) {

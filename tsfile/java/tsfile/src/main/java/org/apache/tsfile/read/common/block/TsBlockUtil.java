@@ -23,8 +23,10 @@ import org.apache.tsfile.block.column.Column;
 import org.apache.tsfile.block.column.ColumnBuilder;
 import org.apache.tsfile.read.common.TimeRange;
 import org.apache.tsfile.read.common.block.column.SegmentedColumnBuilder;
+import org.apache.tsfile.read.filter.basic.EncodedColumnFilterUtils;
 import org.apache.tsfile.read.filter.basic.Filter;
 import org.apache.tsfile.read.reader.series.PaginationController;
+import org.apache.tsfile.utils.BitMap;
 
 import java.util.Arrays;
 import java.util.function.LongConsumer;
@@ -89,6 +91,21 @@ public class TsBlockUtil {
       PaginationController paginationController,
       LongConsumer filterRowsRecorder) {
 
+    if (EncodedColumnFilterUtils.supportsEncodedValueFilter(pushDownFilter, unFilteredBlock)) {
+      BitMap selection = new BitMap(unFilteredBlock.getPositionCount());
+      selection.markAll();
+      BitMap keepCurrentRow =
+          EncodedColumnFilterUtils.satisfyEncodedValueFilter(
+              pushDownFilter, unFilteredBlock, selection);
+      if (filterRowsRecorder != null) {
+        int filteredRows = countUnmarked(keepCurrentRow);
+        if (filteredRows > 0) {
+          filterRowsRecorder.accept(filteredRows);
+        }
+      }
+      return buildFilteredTsBlock(unFilteredBlock, builder, keepCurrentRow, paginationController);
+    }
+
     boolean[] selection = new boolean[unFilteredBlock.getPositionCount()];
     Arrays.fill(selection, true);
     boolean[] keepCurrentRow =
@@ -97,6 +114,67 @@ public class TsBlockUtil {
             : pushDownFilter.satisfyTsBlock(selection, unFilteredBlock, filterRowsRecorder);
 
     return buildFilteredTsBlock(unFilteredBlock, builder, keepCurrentRow, paginationController);
+  }
+
+  private static int countUnmarked(BitMap selection) {
+    int count = 0;
+    for (int position = 0; position < selection.getSize(); position++) {
+      if (!selection.isMarked(position)) {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  private static TsBlock buildFilteredTsBlock(
+      TsBlock unFilteredBlock,
+      TsBlockBuilder builder,
+      BitMap keepCurrentRow,
+      PaginationController paginationController) {
+    int readEndIndex =
+        buildTimeColumnWithPagination(
+            unFilteredBlock, builder, keepCurrentRow, paginationController);
+
+    for (int columnIndex = 0;
+        columnIndex < builder.getValueColumnBuilders().length;
+        columnIndex++) {
+      ColumnBuilder columnBuilder = builder.getColumnBuilder(columnIndex);
+      Column source = unFilteredBlock.getValueColumns()[columnIndex];
+      if (columnBuilder instanceof SegmentedColumnBuilder) {
+        appendMarkedRanges(
+            (SegmentedColumnBuilder) columnBuilder, source, keepCurrentRow, readEndIndex);
+        continue;
+      }
+      for (int position = 0; position < readEndIndex; position++) {
+        if (!keepCurrentRow.isMarked(position)) {
+          continue;
+        }
+        if (source.isNull(position)) {
+          columnBuilder.appendNull();
+        } else {
+          columnBuilder.writeObject(source.getObject(position));
+        }
+      }
+    }
+    return builder.build();
+  }
+
+  private static void appendMarkedRanges(
+      SegmentedColumnBuilder builder, Column source, BitMap selection, int readEndIndex) {
+    int rangeStart = -1;
+    for (int position = 0; position < readEndIndex; position++) {
+      if (selection.isMarked(position)) {
+        if (rangeStart < 0) {
+          rangeStart = position;
+        }
+      } else if (rangeStart >= 0) {
+        builder.appendRange(source, rangeStart, position - rangeStart);
+        rangeStart = -1;
+      }
+    }
+    if (rangeStart >= 0) {
+      builder.appendRange(source, rangeStart, readEndIndex - rangeStart);
+    }
   }
 
   private static TsBlock buildFilteredTsBlock(
@@ -163,6 +241,31 @@ public class TsBlockUtil {
           readEndIndex = rowIndex;
           break;
         }
+      }
+    }
+    return readEndIndex;
+  }
+
+  private static int buildTimeColumnWithPagination(
+      TsBlock unFilteredBlock,
+      TsBlockBuilder builder,
+      BitMap keepCurrentRow,
+      PaginationController paginationController) {
+    int readEndIndex = unFilteredBlock.getPositionCount();
+    for (int position = 0; position < readEndIndex; position++) {
+      if (!keepCurrentRow.isMarked(position)) {
+        continue;
+      }
+      if (paginationController.hasCurOffset()) {
+        paginationController.consumeOffset();
+        keepCurrentRow.unmark(position);
+      } else if (paginationController.hasCurLimit()) {
+        builder.getTimeColumnBuilder().writeLong(unFilteredBlock.getTimeByIndex(position));
+        builder.declarePosition();
+        paginationController.consumeLimit();
+      } else {
+        readEndIndex = position;
+        break;
       }
     }
     return readEndIndex;

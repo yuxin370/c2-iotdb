@@ -20,6 +20,7 @@
 package org.apache.tsfile.encoding.segment;
 
 import org.apache.tsfile.block.column.Column;
+import org.apache.tsfile.compress.ICompressor;
 import org.apache.tsfile.encrypt.segment.AuthenticatedSegmentCodec;
 import org.apache.tsfile.encrypt.segment.AuthenticatedSegmentContainer;
 import org.apache.tsfile.encrypt.segment.AuthenticatedSegmentContainerCodec;
@@ -38,12 +39,16 @@ import org.apache.tsfile.encrypt.segment.SegmentKind;
 import org.apache.tsfile.encrypt.segment.SegmentSelection;
 import org.apache.tsfile.encrypt.segment.VerifiedCompressedSegment;
 import org.apache.tsfile.enums.TSDataType;
+import org.apache.tsfile.file.metadata.enums.CompressionType;
 import org.apache.tsfile.read.common.block.column.SegmentedColumnBuilder;
+import org.apache.tsfile.read.telemetry.QueryExecutionTelemetry;
+import org.apache.tsfile.utils.PublicBAOS;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 /** Shared writer/reader bridge from encoding analysis to the common ASC1 container. */
@@ -96,7 +101,7 @@ public final class AuthenticatedEncodingPageCodec {
       SegmentDescriptor.Builder descriptorBuilder =
           SegmentDescriptor.builder()
               .segmentKind(spec.getKind())
-              .featureFlags(featureFlags)
+              .featureFlags(featureFlags | spec.getFeatureFlags())
               .fileId(identity.getFileId())
               .fileEpoch(identity.getFileEpoch())
               .manifestGeneration(identity.getManifestGeneration())
@@ -106,8 +111,8 @@ public final class AuthenticatedEncodingPageCodec {
               .pageOrdinal(identity.getPageOrdinal())
               .columnOrdinal(identity.getColumnOrdinal())
               .measurementIdentityCommitment(identity.getMeasurementCommitment())
-              .encodingId(encodingId)
-              .dataTypeId(dataTypeId)
+              .encodingId(spec.getEncodingId() < 0 ? encodingId : spec.getEncodingId())
+              .dataTypeId(spec.getDataTypeId() < 0 ? dataTypeId : spec.getDataTypeId())
               .compressionId(compressionId)
               .segmentOrdinal(ordinal)
               .logicalStart(spec.getLogicalStart())
@@ -163,12 +168,44 @@ public final class AuthenticatedEncodingPageCodec {
     return containerCodec.open(container, identity);
   }
 
+  public AuthenticatedSegmentContainer open(
+      ByteBuffer container, PageIdentity identity, QueryExecutionTelemetry queryTelemetry) {
+    return containerCodec.open(container, identity, queryTelemetry);
+  }
+
+  public AuthenticatedSegmentContainer openDirectory(
+      ByteBuffer authenticatedDirectoryRecord, PageIdentity identity, long totalContainerLength) {
+    return containerCodec.openDirectory(
+        authenticatedDirectoryRecord, identity, totalContainerLength);
+  }
+
+  public AuthenticatedSegmentContainer openDirectory(
+      ByteBuffer authenticatedDirectoryRecord,
+      PageIdentity identity,
+      long totalContainerLength,
+      QueryExecutionTelemetry queryTelemetry) {
+    return containerCodec.openDirectory(
+        authenticatedDirectoryRecord, identity, totalContainerLength, queryTelemetry);
+  }
+
+  public void installSelectedFrames(
+      AuthenticatedSegmentContainer container, List<EncryptedSegment> selectedFrames) {
+    containerCodec.installSelectedFrames(container, selectedFrames);
+  }
+
   /**
    * Authenticates every slice and reconstructs the exact pre-segmentation byte sequence. This is
    * the compatibility bridge for ordinary page decompressors and whole-page fallback readers.
    */
   public ByteBuffer openExactEncodedPage(
       AuthenticatedSegmentContainer container, PageIdentity expectedIdentity) {
+    return openExactEncodedPage(container, expectedIdentity, QueryExecutionTelemetry.NONE);
+  }
+
+  public ByteBuffer openExactEncodedPage(
+      AuthenticatedSegmentContainer container,
+      PageIdentity expectedIdentity,
+      QueryExecutionTelemetry queryTelemetry) {
     if (container == null || expectedIdentity == null) {
       malformed();
     }
@@ -183,14 +220,56 @@ public final class AuthenticatedEncodingPageCodec {
     if (totalLength > Integer.MAX_VALUE) {
       malformed();
     }
-    ByteBuffer encodedPage = ByteBuffer.allocate((int) totalLength);
-    for (EncryptedSegment segment : container.getSegments()) {
-      try (VerifiedCompressedSegment verified = segmentCodec.open(segment)) {
-        encodedPage.put(verified.getPlaintext());
+    boolean segmentLocalCompression = false;
+    int compressionId = -1;
+    for (SegmentDirectory.Entry entry : container.getDirectory().getEntries()) {
+      SegmentDescriptor descriptor = entry.getDescriptor();
+      boolean local =
+          (descriptor.getFeatureFlags() & SegmentDescriptor.SEGMENT_LOCAL_COMPRESSION_LAYOUT) != 0;
+      if (compressionId < 0) {
+        segmentLocalCompression = local;
+        compressionId = descriptor.getCompressionId();
+      } else if (segmentLocalCompression != local
+          || compressionId != descriptor.getCompressionId()) {
+        malformed();
       }
     }
-    encodedPage.flip();
-    return encodedPage.asReadOnlyBuffer();
+    PublicBAOS encodedPage = new PublicBAOS((int) totalLength);
+    for (EncryptedSegment segment : container.getSegments()) {
+      try (VerifiedCompressedSegment verified = segmentCodec.open(segment, queryTelemetry)) {
+        ByteBuffer plaintext = verified.getPlaintext();
+        if (plaintext.hasArray()) {
+          encodedPage.write(
+              plaintext.array(),
+              plaintext.arrayOffset() + plaintext.position(),
+              plaintext.remaining());
+        } else {
+          byte[] copy = new byte[plaintext.remaining()];
+          plaintext.get(copy);
+          encodedPage.write(copy, 0, copy.length);
+          Arrays.fill(copy, (byte) 0);
+        }
+      }
+    }
+    byte[] raw = encodedPage.toByteArray();
+    if (segmentLocalCompression) {
+      try {
+        CompressionType compressionType = CompressionType.deserialize((byte) compressionId);
+        if (compressionType == CompressionType.UNCOMPRESSED) {
+          malformed();
+        }
+        byte[] compressed = ICompressor.getCompressor(compressionType).compress(raw);
+        return ByteBuffer.wrap(compressed).asReadOnlyBuffer();
+      } catch (IOException | RuntimeException e) {
+        if (e instanceof SecureFormatException) {
+          throw (SecureFormatException) e;
+        }
+        throw new SecureFormatException(SecureFormatError.MALFORMED_SECURE_FORMAT, e);
+      } finally {
+        Arrays.fill(raw, (byte) 0);
+      }
+    }
+    return ByteBuffer.wrap(raw).asReadOnlyBuffer();
   }
 
   /** Opens one dependency selected by authenticated kind, never by a caller-supplied ordinal. */
@@ -213,10 +292,23 @@ public final class AuthenticatedEncodingPageCodec {
       SegmentSelection selection,
       SegmentKind dependencyKind,
       VerifiedDependencySet dependencies) {
+    openDependencyInto(
+        container, selection, dependencyKind, dependencies, QueryExecutionTelemetry.NONE);
+  }
+
+  /** Authenticates one selected dependency with query-local accounting. */
+  public void openDependencyInto(
+      AuthenticatedSegmentContainer container,
+      SegmentSelection selection,
+      SegmentKind dependencyKind,
+      VerifiedDependencySet dependencies,
+      QueryExecutionTelemetry queryTelemetry) {
     if (container == null || selection == null || dependencyKind == null) {
       malformed();
     }
-    if (dependencies == null || dependencies.containsKind(dependencyKind)) {
+    if (dependencies == null
+        || queryTelemetry == null
+        || dependencies.containsKind(dependencyKind)) {
       malformed();
     }
     VerifiedCompressedSegment opened = null;
@@ -229,10 +321,10 @@ public final class AuthenticatedEncodingPageCodec {
         throw new SecureFormatException(SecureFormatError.DEPENDENCY_FAILED);
       }
       int ordinal = selected.getDescriptor().getSegmentOrdinal();
-      if (ordinal < 0 || ordinal >= container.getSegments().size()) {
+      if (ordinal < 0 || ordinal >= container.getDirectory().getEntries().size()) {
         malformed();
       }
-      opened = segmentCodec.open(container.getSegments().get(ordinal));
+      opened = segmentCodec.open(container.getSegment(ordinal), queryTelemetry);
     }
     if (opened == null) {
       throw new SecureFormatException(SecureFormatError.DEPENDENCY_FAILED);
@@ -263,20 +355,35 @@ public final class AuthenticatedEncodingPageCodec {
       TSDataType dataType,
       VerifiedDependencySet dependencies)
       throws IOException {
+    return openColumns(
+        container, selection, adapter, dataType, dependencies, QueryExecutionTelemetry.NONE);
+  }
+
+  /**
+   * Opens selected compressed columns while retaining query-local crypto and allocation evidence.
+   */
+  public Column openColumns(
+      AuthenticatedSegmentContainer container,
+      SegmentSelection selection,
+      EncodingSegmentAdapter adapter,
+      TSDataType dataType,
+      VerifiedDependencySet dependencies,
+      QueryExecutionTelemetry queryTelemetry)
+      throws IOException {
     if (container == null || selection == null || adapter == null || dataType == null) {
       malformed();
     }
-    if (dependencies == null) {
+    if (dependencies == null || queryTelemetry == null) {
       malformed();
     }
-    List<EncryptedSegment> frames = container.getSegments();
+    long constructionStartNanos = System.nanoTime();
     SegmentedColumnBuilder columns = new SegmentedColumnBuilder(null, 1, dataType);
     for (SegmentDirectory.Entry selected : selection.getSelectedEntries()) {
       int ordinal = selected.getDescriptor().getSegmentOrdinal();
-      if (ordinal < 0 || ordinal >= frames.size()) {
+      if (ordinal < 0 || ordinal >= container.getDirectory().getEntries().size()) {
         malformed();
       }
-      EncryptedSegment frame = frames.get(ordinal);
+      EncryptedSegment frame = container.getSegment(ordinal);
       if (!MessageDigest.isEqual(
           frame.getDescriptor().serialize(), selected.getDescriptor().serialize())) {
         throw new SecureFormatException(SecureFormatError.IDENTITY_MISMATCH);
@@ -285,7 +392,7 @@ public final class AuthenticatedEncodingPageCodec {
       if (!isDataSegment(kind) && dependencies.containsKind(kind)) {
         continue;
       }
-      try (VerifiedCompressedSegment verified = segmentCodec.open(frame)) {
+      try (VerifiedCompressedSegment verified = segmentCodec.open(frame, queryTelemetry)) {
         if (isDataSegment(kind)) {
           columns.appendSegment(adapter.toColumn(verified, dependencies));
         } else {
@@ -294,15 +401,18 @@ public final class AuthenticatedEncodingPageCodec {
         }
       }
     }
-    return columns.build();
+    Column result = columns.build();
+    queryTelemetry.recordCompColumnConstruction(
+        result.getRetainedSizeInBytes(), System.nanoTime() - constructionStartNanos);
+    return result;
   }
 
   private static DirectoryDependency dependencyProducedBy(
       SegmentDirectory directory, VerifiedCompressedSegment producer) {
     byte[] root = SegmentHashes.sha256(producer.getPlaintext());
     for (DirectoryDependency dependency : directory.getDependencies()) {
-      if (dependency.getKind() == producer.getDescriptor().getSegmentKind()
-          && MessageDigest.isEqual(dependency.getRoot(), root)) {
+      if (SegmentDependency.matchesProducer(
+          directory.getPageIdentity(), producer.getDescriptor(), dependency, root)) {
         return dependency;
       }
     }
@@ -310,10 +420,7 @@ public final class AuthenticatedEncodingPageCodec {
   }
 
   private static boolean isDataSegment(SegmentKind kind) {
-    return kind == SegmentKind.WHOLE_PAGE
-        || kind == SegmentKind.RLE_RUNS
-        || kind == SegmentKind.DICT_IDS
-        || kind == SegmentKind.TS2DIFF_PACKS;
+    return kind.isData();
   }
 
   private static void malformed() {

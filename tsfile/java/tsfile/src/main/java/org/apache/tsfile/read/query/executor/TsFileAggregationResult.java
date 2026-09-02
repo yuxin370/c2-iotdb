@@ -48,6 +48,11 @@ public final class TsFileAggregationResult {
     this.value = value;
   }
 
+  /** Creates an engine COUNT result produced by an authenticated metadata/bitmap scan. */
+  public static TsFileAggregationResult authenticatedCount(TSDataType inputDataType, long count) {
+    return new TsFileAggregationResult(TsFileAggregation.COUNT, inputDataType, count, count);
+  }
+
   public TsFileAggregation getAggregation() {
     return aggregation;
   }

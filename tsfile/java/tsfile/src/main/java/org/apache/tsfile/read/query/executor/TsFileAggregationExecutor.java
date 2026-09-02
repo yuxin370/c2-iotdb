@@ -19,14 +19,21 @@
 
 package org.apache.tsfile.read.query.executor;
 
+import org.apache.tsfile.block.column.Column;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.read.common.Field;
 import org.apache.tsfile.read.common.RowRecord;
+import org.apache.tsfile.read.common.block.column.DeltaEncodedColumn;
+import org.apache.tsfile.read.common.block.column.DictionaryColumn;
+import org.apache.tsfile.read.common.block.column.RunLengthEncodedColumn;
+import org.apache.tsfile.read.common.block.column.SegmentedColumn;
+import org.apache.tsfile.read.query.dataset.AuthenticatedQueryDataSet;
 import org.apache.tsfile.read.query.dataset.QueryDataSet;
 import org.apache.tsfile.utils.Binary;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.Optional;
 
 /** Executes scalar aggregation inside the TsFile query layer, after reader authentication. */
 public final class TsFileAggregationExecutor {
@@ -67,48 +74,75 @@ public final class TsFileAggregationExecutor {
       throw new IllegalArgumentException("SUM and AVG require a numeric series");
     }
 
-    long count = 0;
-    double sum = 0;
-    Object extreme = null;
-    while (dataSet.hasNext()) {
-      RowRecord row = dataSet.next();
-      Field field = row.getFields().get(0);
-      if (field == null || field.getDataType() == null) {
-        continue;
+    Accumulator accumulator = new Accumulator(aggregation, dataType);
+    if (dataSet instanceof AuthenticatedQueryDataSet) {
+      AuthenticatedQueryDataSet encodedDataSet = (AuthenticatedQueryDataSet) dataSet;
+      for (AuthenticatedQueryDataSet.CommittedBatch batch : encodedDataSet.getCommittedBatches()) {
+        if (batch.getValueColumns().size() != 1) {
+          throw new IllegalArgumentException("single-series aggregation is required");
+        }
+        accumulate(batch.getValueColumns().get(0), accumulator);
       }
-      count = Math.addExact(count, 1);
-      if (aggregation == TsFileAggregation.SUM || aggregation == TsFileAggregation.AVG) {
-        sum += numericValue(field, dataType);
-      } else if (aggregation == TsFileAggregation.MIN || aggregation == TsFileAggregation.MAX) {
-        Object candidate = value(field, dataType);
-        if (extreme == null
-            || (aggregation == TsFileAggregation.MIN
-                ? compare(candidate, extreme, dataType) < 0
-                : compare(candidate, extreme, dataType) > 0)) {
-          extreme = candidate;
+    } else {
+      while (dataSet.hasNext()) {
+        RowRecord row = dataSet.next();
+        Field field = row.getFields().get(0);
+        if (field != null && field.getDataType() != null) {
+          accumulator.add(field);
         }
       }
     }
+    return accumulator.result();
+  }
 
-    Object result;
-    switch (aggregation) {
-      case COUNT:
-        result = count;
-        break;
-      case SUM:
-        result = sum;
-        break;
-      case AVG:
-        result = count == 0 ? null : sum / count;
-        break;
-      case MIN:
-      case MAX:
-        result = extreme;
-        break;
-      default:
-        throw new IllegalStateException();
+  private static void accumulate(Column column, Accumulator accumulator) {
+    if (column instanceof SegmentedColumn) {
+      SegmentedColumn segmented = (SegmentedColumn) column;
+      for (int index = 0; index < segmented.getSegmentCount(); index++) {
+        accumulate(segmented.getSegment(index), accumulator);
+      }
+      return;
     }
-    return new TsFileAggregationResult(aggregation, dataType, count, result);
+    if (column instanceof RunLengthEncodedColumn) {
+      Column value = ((RunLengthEncodedColumn) column).getValue();
+      if (!value.isNull(0)) {
+        accumulator.add(value, 0, column.getPositionCount());
+      }
+      return;
+    }
+    if (column instanceof DictionaryColumn) {
+      accumulateDictionary((DictionaryColumn) column, accumulator);
+      return;
+    }
+    if (column instanceof DeltaEncodedColumn
+        && (accumulator.aggregation == TsFileAggregation.COUNT
+            || accumulator.aggregation == TsFileAggregation.SUM
+            || accumulator.aggregation == TsFileAggregation.AVG)) {
+      Optional<DeltaEncodedColumn.SumSummary> summary =
+          ((DeltaEncodedColumn) column).getSumSummary();
+      if (summary.isPresent()) {
+        accumulator.add(summary.get());
+        return;
+      }
+    }
+    for (int position = 0; position < column.getPositionCount(); position++) {
+      if (!column.isNull(position)) {
+        accumulator.add(column, position, 1);
+      }
+    }
+  }
+
+  private static void accumulateDictionary(DictionaryColumn column, Accumulator accumulator) {
+    Column dictionary = column.getDictionary();
+    long[] repetitions = new long[dictionary.getPositionCount()];
+    for (int position = 0; position < column.getPositionCount(); position++) {
+      repetitions[column.getId(position)]++;
+    }
+    for (int id = 0; id < repetitions.length; id++) {
+      if (repetitions[id] > 0 && !dictionary.isNull(id)) {
+        accumulator.add(dictionary, id, repetitions[id]);
+      }
+    }
   }
 
   private static boolean isNumeric(TSDataType dataType) {
@@ -137,6 +171,23 @@ public final class TsFileAggregationExecutor {
     }
   }
 
+  private static double numericValue(Column column, int position, TSDataType dataType) {
+    switch (dataType) {
+      case INT32:
+      case DATE:
+        return column.getInt(position);
+      case INT64:
+      case TIMESTAMP:
+        return column.getLong(position);
+      case FLOAT:
+        return column.getFloat(position);
+      case DOUBLE:
+        return column.getDouble(position);
+      default:
+        throw new IllegalArgumentException("numeric series required");
+    }
+  }
+
   private static Object value(Field field, TSDataType dataType) {
     switch (dataType) {
       case INT32:
@@ -160,6 +211,29 @@ public final class TsFileAggregationExecutor {
     }
   }
 
+  private static Object value(Column column, int position, TSDataType dataType) {
+    switch (dataType) {
+      case INT32:
+      case DATE:
+        return column.getInt(position);
+      case INT64:
+      case TIMESTAMP:
+        return column.getLong(position);
+      case FLOAT:
+        return column.getFloat(position);
+      case DOUBLE:
+        return column.getDouble(position);
+      case BOOLEAN:
+        return column.getBoolean(position);
+      case TEXT:
+      case STRING:
+      case BLOB:
+        return column.getBinary(position);
+      default:
+        throw new IllegalArgumentException("unsupported aggregate data type: " + dataType);
+    }
+  }
+
   @SuppressWarnings("unchecked")
   private static int compare(Object left, Object right, TSDataType dataType) {
     if (dataType == TSDataType.TEXT
@@ -168,5 +242,77 @@ public final class TsFileAggregationExecutor {
       return ((Binary) left).compareTo((Binary) right);
     }
     return ((Comparable<Object>) left).compareTo(right);
+  }
+
+  private static final class Accumulator {
+    private final TsFileAggregation aggregation;
+    private final TSDataType dataType;
+    private long count;
+    private double sum;
+    private Object extreme;
+
+    private Accumulator(TsFileAggregation aggregation, TSDataType dataType) {
+      this.aggregation = aggregation;
+      this.dataType = dataType;
+    }
+
+    private void add(DeltaEncodedColumn.SumSummary summary) {
+      count = Math.addExact(count, summary.getCount());
+      if (aggregation == TsFileAggregation.SUM || aggregation == TsFileAggregation.AVG) {
+        sum += summary.getSum();
+      }
+    }
+
+    private void add(Field field) {
+      count = Math.addExact(count, 1);
+      if (aggregation == TsFileAggregation.SUM || aggregation == TsFileAggregation.AVG) {
+        sum += numericValue(field, dataType);
+      } else if (aggregation == TsFileAggregation.MIN || aggregation == TsFileAggregation.MAX) {
+        updateExtreme(value(field, dataType));
+      }
+    }
+
+    private void add(Column column, int position, long repetitions) {
+      if (repetitions <= 0) {
+        return;
+      }
+      count = Math.addExact(count, repetitions);
+      if (aggregation == TsFileAggregation.SUM || aggregation == TsFileAggregation.AVG) {
+        sum += numericValue(column, position, dataType) * repetitions;
+      } else if (aggregation == TsFileAggregation.MIN || aggregation == TsFileAggregation.MAX) {
+        updateExtreme(value(column, position, dataType));
+      }
+    }
+
+    private void updateExtreme(Object candidate) {
+      if (extreme == null
+          || (aggregation == TsFileAggregation.MIN
+              ? compare(candidate, extreme, dataType) < 0
+              : compare(candidate, extreme, dataType) > 0)) {
+        extreme = candidate;
+      }
+    }
+
+    private TsFileAggregationResult result() {
+      Object value;
+      switch (aggregation) {
+        case COUNT:
+          value = count;
+          break;
+        case SUM:
+          value = sum;
+          break;
+        case AVG:
+          value = count == 0 ? null : sum / count;
+          break;
+        case MIN:
+        case MAX:
+          value = extreme;
+          break;
+        default:
+          throw new IllegalStateException();
+      }
+      return new TsFileAggregationResult(aggregation, dataType, count, value);
+    }
   }
 }

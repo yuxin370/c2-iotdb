@@ -40,10 +40,18 @@ public final class AadEncoder {
   private AadEncoder() {}
 
   public static byte[] encodeSegment(SegmentDescriptor descriptor) {
-    ByteBuffer output = ByteBuffer.allocate(SEGMENT_AAD_SIZE).order(ByteOrder.BIG_ENDIAN);
+    byte[] encoded = new byte[SEGMENT_AAD_SIZE];
+    encodeSegment(descriptor, encoded);
+    return encoded;
+  }
+
+  static void encodeSegment(SegmentDescriptor descriptor, byte[] destination) {
+    if (descriptor == null || destination == null || destination.length != SEGMENT_AAD_SIZE) {
+      throw new SecureFormatException(SecureFormatError.MALFORMED_SECURE_FORMAT);
+    }
+    ByteBuffer output = ByteBuffer.wrap(destination).order(ByteOrder.BIG_ENDIAN);
     output.put(SEGMENT_DOMAIN);
     output.putInt(SegmentDescriptor.SERIALIZED_SIZE);
-    output.put(descriptor.serialize());
-    return output.array();
+    descriptor.serializeTo(output);
   }
 }

@@ -181,6 +181,11 @@ public class AvgAccumulator implements Accumulator {
     return 2;
   }
 
+  @Override
+  public boolean supportsCompressedInput() {
+    return true;
+  }
+
   private void addNumericInput(Column[] columns, BitMap bitMap) {
     NumericSummary summary =
         CompressedColumnAggregationUtils.summarizeSumAndCount(

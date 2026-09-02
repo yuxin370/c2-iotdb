@@ -174,9 +174,35 @@ public final class RleSegmentAdapter implements EncodingSegmentAdapter {
       long pageTimeMin = Long.MAX_VALUE;
       long pageTimeMax = Long.MIN_VALUE;
       int runIndex = 0;
+      boolean reframed = false;
       while (runIndex < runs.size()) {
-        int groupEnd = groupEnd(runs, runIndex, policy);
         Run first = runs.get(runIndex);
+        if (first.logicalCount > policy.getTargetLogicalPositions()) {
+          reframed = true;
+          for (EncodedRunPart part :
+              splitRun(original, first, bitWidth, policy.getTargetLogicalPositions(), timePage)) {
+            if (timePage) {
+              pageTimeMin = Math.min(pageTimeMin, part.timeMin);
+              pageTimeMax = Math.max(pageTimeMax, part.timeMax);
+            }
+            segments.add(
+                new PlaintextSegmentSpec(
+                    SegmentKind.RLE_RUNS,
+                    part.plaintext,
+                    logicalStart,
+                    part.logicalCount,
+                    timePage,
+                    timePage ? part.timeMin : 0,
+                    timePage ? part.timeMax : 0,
+                    bitWidth,
+                    0,
+                    runDependency));
+            logicalStart = Math.addExact(logicalStart, part.logicalCount);
+          }
+          runIndex++;
+          continue;
+        }
+        int groupEnd = groupEnd(runs, runIndex, policy);
         Run last = runs.get(groupEnd - 1);
         int logicalCount = 0;
         long timeMin = Long.MAX_VALUE;
@@ -209,14 +235,23 @@ public final class RleSegmentAdapter implements EncodingSegmentAdapter {
         runIndex = groupEnd;
       }
 
-      return new EncodingAnalysis(
-          original,
-          segments,
-          dependencies,
-          aligned ? rowCount : valueCount,
-          timePage,
-          timePage ? pageTimeMin : 0,
-          timePage ? pageTimeMax : 0);
+      return reframed
+          ? EncodingAnalysis.losslesslyReframed(
+              original,
+              segments,
+              dependencies,
+              aligned ? rowCount : valueCount,
+              timePage,
+              timePage ? pageTimeMin : 0,
+              timePage ? pageTimeMax : 0)
+          : new EncodingAnalysis(
+              original,
+              segments,
+              dependencies,
+              aligned ? rowCount : valueCount,
+              timePage,
+              timePage ? pageTimeMin : 0,
+              timePage ? pageTimeMax : 0);
     } catch (BufferUnderflowException | ArithmeticException | IllegalArgumentException e) {
       throw new SecureFormatException(SecureFormatError.MALFORMED_SECURE_FORMAT, e);
     }
@@ -458,19 +493,101 @@ public final class RleSegmentAdapter implements EncodingSegmentAdapter {
   private static int groupEnd(List<Run> runs, int start, SegmentPolicy policy) {
     int end = start;
     int bytes = 0;
+    int positions = 0;
     int targetBytes = policy.getTargetSegmentBytes();
+    int targetPositions = policy.getTargetLogicalPositions();
     while (end < runs.size() && end - start < policy.getNaturalUnitsPerSegment()) {
-      int nextBytes = runs.get(end).length;
+      Run next = runs.get(end);
+      int nextBytes = next.length;
       if (end > start && targetBytes > 0 && Math.addExact(bytes, nextBytes) > targetBytes) {
         break;
       }
+      if (end > start && Math.addExact(positions, next.logicalCount) > targetPositions) {
+        break;
+      }
       bytes = Math.addExact(bytes, nextBytes);
+      positions = Math.addExact(positions, next.logicalCount);
       end++;
-      if (targetBytes > 0 && bytes >= targetBytes) {
+      if ((targetBytes > 0 && bytes >= targetBytes) || positions >= targetPositions) {
         break;
       }
     }
     return end;
+  }
+
+  private List<EncodedRunPart> splitRun(
+      ByteBuffer original,
+      Run run,
+      int bitWidth,
+      int targetLogicalPositions,
+      boolean calculateTimeRange) {
+    ByteBuffer encoded = slice(original, new Slice(run.offset, run.length));
+    ByteBuffer parser = encoded.duplicate();
+    int header = readCanonicalUnsignedVarInt(parser);
+    List<EncodedRunPart> parts = new ArrayList<>();
+    if (!run.bitPacked) {
+      byte[] repeatedValue = readBytes(parser, parser.remaining());
+      int remaining = run.logicalCount;
+      while (remaining > 0) {
+        int logicalCount = Math.min(remaining, targetLogicalPositions);
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        ReadWriteForEncodingUtils.writeUnsignedVarInt(logicalCount << 1, output);
+        output.write(repeatedValue, 0, repeatedValue.length);
+        parts.add(runPart(output.toByteArray(), bitWidth, logicalCount, calculateTimeRange));
+        remaining -= logicalCount;
+      }
+      return parts;
+    }
+
+    int groupCount = header >>> 1;
+    int finalGroupCount = Byte.toUnsignedInt(parser.get());
+    byte[] payload = readBytes(parser, parser.remaining());
+    int groupsPerPart =
+        Math.max(
+            1,
+            Math.min(
+                groupCount,
+                (targetLogicalPositions + TSFileConfig.RLE_MIN_REPEATED_NUM - 1)
+                    / TSFileConfig.RLE_MIN_REPEATED_NUM));
+    int groupStart = 0;
+    while (groupStart < groupCount) {
+      int partGroups = Math.min(groupsPerPart, groupCount - groupStart);
+      boolean finalPart = groupStart + partGroups == groupCount;
+      int lastCount = finalPart ? finalGroupCount : TSFileConfig.RLE_MIN_REPEATED_NUM;
+      int logicalCount =
+          Math.addExact(
+              Math.multiplyExact(partGroups - 1, TSFileConfig.RLE_MIN_REPEATED_NUM), lastCount);
+      ByteArrayOutputStream output = new ByteArrayOutputStream();
+      ReadWriteForEncodingUtils.writeUnsignedVarInt((partGroups << 1) | 1, output);
+      output.write(lastCount);
+      int payloadOffset = Math.multiplyExact(groupStart, bitWidth);
+      int payloadLength = Math.multiplyExact(partGroups, bitWidth);
+      output.write(payload, payloadOffset, payloadLength);
+      parts.add(runPart(output.toByteArray(), bitWidth, logicalCount, calculateTimeRange));
+      groupStart += partGroups;
+    }
+    return parts;
+  }
+
+  private EncodedRunPart runPart(
+      byte[] encoded, int bitWidth, int logicalCount, boolean calculateTimeRange) {
+    long timeMin = 0;
+    long timeMax = 0;
+    if (calculateTimeRange) {
+      Column decoded = decodePrimitiveRun(ByteBuffer.wrap(encoded), bitWidth);
+      if (decoded.getPositionCount() != logicalCount) {
+        malformed();
+      }
+      timeMin = decoded.getLong(0);
+      timeMax = timeMin;
+      for (int position = 1; position < decoded.getPositionCount(); position++) {
+        long value = decoded.getLong(position);
+        timeMin = Math.min(timeMin, value);
+        timeMax = Math.max(timeMax, value);
+      }
+    }
+    return new EncodedRunPart(
+        ByteBuffer.wrap(encoded).asReadOnlyBuffer(), logicalCount, timeMin, timeMax);
   }
 
   private static FloatMetadata readFloatMetadata(ByteBuffer input, int maxLogicalPositions) {
@@ -674,7 +791,6 @@ public final class RleSegmentAdapter implements EncodingSegmentAdapter {
     private final int length;
     private final int logicalCount;
 
-    @SuppressWarnings("unused")
     private final boolean bitPacked;
 
     private final long timeMin;
@@ -692,6 +808,20 @@ public final class RleSegmentAdapter implements EncodingSegmentAdapter {
 
     private int end() {
       return Math.addExact(offset, length);
+    }
+  }
+
+  private static final class EncodedRunPart {
+    private final ByteBuffer plaintext;
+    private final int logicalCount;
+    private final long timeMin;
+    private final long timeMax;
+
+    private EncodedRunPart(ByteBuffer plaintext, int logicalCount, long timeMin, long timeMax) {
+      this.plaintext = plaintext;
+      this.logicalCount = logicalCount;
+      this.timeMin = timeMin;
+      this.timeMax = timeMax;
     }
   }
 

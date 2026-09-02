@@ -25,6 +25,7 @@ import org.apache.tsfile.read.common.BatchData;
 import org.apache.tsfile.read.common.block.TsBlock;
 import org.apache.tsfile.read.filter.basic.Filter;
 import org.apache.tsfile.read.reader.series.PaginationController;
+import org.apache.tsfile.read.telemetry.QueryExecutionTelemetry;
 
 import java.io.IOException;
 import java.util.List;
@@ -63,4 +64,15 @@ public interface IPageReader extends IMetadata {
   void initTsBlockBuilder(List<TSDataType> dataTypes);
 
   void setLimitOffset(PaginationController paginationController);
+
+  /** Supplies the physical scan order before a deferred page performs I/O. */
+  default void setScanOrder(boolean ascending) {}
+
+  /** Whether this reader can apply OFFSET/LIMIT before producing rows in either scan order. */
+  default boolean supportsScanOrderAwarePagination() {
+    return false;
+  }
+
+  /** Binds optional query-local telemetry before this page is consumed. */
+  default void setQueryExecutionTelemetry(QueryExecutionTelemetry queryTelemetry) {}
 }

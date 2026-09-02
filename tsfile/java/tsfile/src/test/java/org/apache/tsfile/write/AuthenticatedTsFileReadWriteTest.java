@@ -24,14 +24,18 @@ import org.apache.tsfile.common.conf.TSFileDescriptor;
 import org.apache.tsfile.encoding.segment.AuthenticatedPageQueryExecutor;
 import org.apache.tsfile.encoding.segment.QueryIntent;
 import org.apache.tsfile.encrypt.segment.AuthenticatedFileManifest;
+import org.apache.tsfile.encrypt.segment.AuthenticatedQueryExecutionMode;
 import org.apache.tsfile.encrypt.segment.AuthenticatedTsFileConfig;
 import org.apache.tsfile.encrypt.segment.InMemorySecureTelemetry;
 import org.apache.tsfile.encrypt.segment.SecureFormatError;
 import org.apache.tsfile.encrypt.segment.SecureFormatException;
 import org.apache.tsfile.encrypt.segment.SecureTelemetry;
+import org.apache.tsfile.encrypt.segment.SegmentLayoutMode;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.exception.write.WriteProcessException;
+import org.apache.tsfile.file.metadata.AlignedChunkMetadata;
 import org.apache.tsfile.file.metadata.ChunkMetadata;
+import org.apache.tsfile.file.metadata.IChunkMetadata;
 import org.apache.tsfile.file.metadata.IDeviceID;
 import org.apache.tsfile.file.metadata.enums.CompressionType;
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
@@ -43,6 +47,7 @@ import org.apache.tsfile.read.TsFileReader;
 import org.apache.tsfile.read.TsFileSequenceReader;
 import org.apache.tsfile.read.common.Path;
 import org.apache.tsfile.read.common.TimeRange;
+import org.apache.tsfile.read.common.block.TsBlock;
 import org.apache.tsfile.read.expression.QueryExpression;
 import org.apache.tsfile.read.expression.impl.BinaryExpression;
 import org.apache.tsfile.read.expression.impl.GlobalTimeExpression;
@@ -53,6 +58,10 @@ import org.apache.tsfile.read.query.dataset.AuthenticatedQueryDataSet;
 import org.apache.tsfile.read.query.dataset.QueryDataSet;
 import org.apache.tsfile.read.query.executor.TsFileAggregation;
 import org.apache.tsfile.read.query.executor.TsFileAggregationResult;
+import org.apache.tsfile.read.reader.IChunkReader;
+import org.apache.tsfile.read.reader.IPageReader;
+import org.apache.tsfile.read.reader.series.PaginationController;
+import org.apache.tsfile.read.telemetry.QueryExecutionTelemetry;
 import org.apache.tsfile.utils.Binary;
 import org.apache.tsfile.write.record.TSRecord;
 import org.apache.tsfile.write.record.Tablet;
@@ -68,6 +77,7 @@ import org.apache.tsfile.write.writer.AuthenticatedTsFileKeyRewrapper;
 import org.apache.tsfile.write.writer.AuthenticatedTsFileRepair;
 import org.apache.tsfile.write.writer.AuthenticatedTsFileRewriter;
 import org.apache.tsfile.write.writer.ForceAppendTsFileWriter;
+import org.apache.tsfile.write.writer.RestorableTsFileIOWriter;
 
 import org.junit.After;
 import org.junit.Before;
@@ -88,6 +98,7 @@ import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
@@ -110,7 +121,7 @@ public class AuthenticatedTsFileReadWriteTest {
   }
 
   @Test
-  public void testVersion5WholePageRoundTripAndFormatMarkers() throws Exception {
+  public void testVersion5SegmentLocalCompressionRoundTripAndFormatMarkers() throws Exception {
     AuthenticatedTsFileConfig secureConfig = secureConfig(MASTER_KEY);
     writeNonAlignedFile(secureConfig);
 
@@ -129,12 +140,102 @@ public class AuthenticatedTsFileReadWriteTest {
               QueryExpression.create(
                   Collections.singletonList(new Path(DEVICE, "temperature", true)), null));
       assertTrue(dataSet.hasNext());
+      AuthenticatedQueryExecutionReport report = reader.getLastQueryExecutionReport();
       assertEquals(
-          AuthenticatedQueryExecutionReport.Mode.AUTHENTICATED_WHOLE_PAGE_FALLBACK,
-          reader.getLastQueryExecutionReport().getMode());
+          AuthenticatedQueryExecutionReport.Mode.AUTHENTICATED_SELECTIVE_DIRECT, report.getMode());
       assertEquals(
-          AuthenticatedQueryExecutionReport.FallbackReason.NON_ALIGNED_LAYOUT,
-          reader.getLastQueryExecutionReport().getFallbackReason());
+          AuthenticatedQueryExecutionReport.FallbackReason.NONE, report.getFallbackReason());
+      assertTrue(report.getSelectedCiphertextBytes() <= report.getAvailableCiphertextBytes());
+    }
+  }
+
+  @Test
+  public void testPlainCompressedCrossDeviceQueryUsesBoundedSelectiveMerge() throws Exception {
+    AuthenticatedTsFileConfig secureConfig = secureConfig(MASTER_KEY);
+    TSFileConfig sharedConfig = TSFileDescriptor.getInstance().getConfig();
+    int previousPagePoints = sharedConfig.getMaxNumberOfPointsInPage();
+    String previousTimeEncoder = sharedConfig.getTimeEncoder();
+    CompressionType previousCompressor = sharedConfig.getCompressor();
+    IDeviceID firstDevice = IDeviceID.Factory.DEFAULT_FACTORY.create("root.secure.first");
+    IDeviceID secondDevice = IDeviceID.Factory.DEFAULT_FACTORY.create("root.secure.second");
+    Path firstPath = new Path(firstDevice, "plain", true);
+    Path secondPath = new Path(secondDevice, "plain", true);
+    sharedConfig.setMaxNumberOfPointsInPage(4);
+    sharedConfig.setTimeEncoder(TSEncoding.PLAIN.name());
+    sharedConfig.setCompressor(CompressionType.SNAPPY.name());
+    try {
+      IMeasurementSchema firstSchema =
+          new MeasurementSchema(
+              "plain", TSDataType.INT32, TSEncoding.PLAIN, CompressionType.SNAPPY);
+      IMeasurementSchema secondSchema =
+          new MeasurementSchema(
+              "plain", TSDataType.INT32, TSEncoding.PLAIN, CompressionType.SNAPPY);
+      try (TsFileWriter writer = new TsFileWriter(file, secureConfig)) {
+        writer.registerTimeseries(new Path(firstDevice), firstSchema);
+        writer.registerTimeseries(new Path(secondDevice), secondSchema);
+        for (int index = 0; index < 20; index++) {
+          long timestamp = index * 2L;
+          TSRecord record = new TSRecord(firstDevice, timestamp);
+          record.addTuple(new IntDataPoint("plain", Math.toIntExact(1_000 + timestamp)));
+          writer.writeRecord(record);
+        }
+        TSRecord sharedTimestamp = new TSRecord(secondDevice, 0);
+        sharedTimestamp.addTuple(new IntDataPoint("plain", 2_000));
+        writer.writeRecord(sharedTimestamp);
+        for (int index = 0; index < 19; index++) {
+          long timestamp = index * 2L + 1;
+          TSRecord record = new TSRecord(secondDevice, timestamp);
+          record.addTuple(new IntDataPoint("plain", Math.toIntExact(2_000 + timestamp)));
+          writer.writeRecord(record);
+        }
+      }
+
+      try (TsFileSequenceReader sequenceReader =
+              new TsFileSequenceReader(file.getAbsolutePath(), secureConfig);
+          TsFileReader reader = new TsFileReader(sequenceReader)) {
+        QueryExpression expression =
+            QueryExpression.create(Arrays.asList(firstPath, secondPath), null);
+        QueryDataSet full = reader.query(expression);
+        int rowCount = 0;
+        while (full.hasNext()) {
+          org.apache.tsfile.read.common.RowRecord row = full.next();
+          long timestamp = row.getTimestamp();
+          if (timestamp == 0) {
+            assertEquals(1_000, row.getFields().get(0).getIntV());
+            assertEquals(2_000, row.getFields().get(1).getIntV());
+          } else if ((timestamp & 1) == 0) {
+            assertEquals(1_000 + timestamp, row.getFields().get(0).getIntV());
+            assertNull(row.getFields().get(1));
+          } else {
+            assertNull(row.getFields().get(0));
+            assertEquals(2_000 + timestamp, row.getFields().get(1).getIntV());
+          }
+          rowCount++;
+        }
+        assertEquals(39, rowCount);
+        assertEquals(
+            AuthenticatedQueryExecutionReport.Mode.AUTHENTICATED_SELECTIVE_DIRECT,
+            reader.getLastQueryExecutionReport().getMode());
+        long fullOpenedSegments = reader.getLastQueryExecutionReport().getOpenedSegmentCount();
+
+        QueryDataSet page =
+            reader.query(expression, TsFileQueryOptions.builder().offset(1).limit(3).build());
+        for (int timestamp = 1; timestamp <= 3; timestamp++) {
+          assertTrue(page.hasNext());
+          assertEquals(timestamp, page.next().getTimestamp());
+        }
+        assertFalse(page.hasNext());
+        AuthenticatedQueryExecutionReport report = reader.getLastQueryExecutionReport();
+        assertEquals(
+            AuthenticatedQueryExecutionReport.Mode.AUTHENTICATED_SELECTIVE_DIRECT,
+            report.getMode());
+        assertTrue(report.getOpenedSegmentCount() < fullOpenedSegments);
+        assertTrue(report.getSelectedCiphertextBytes() <= report.getAvailableCiphertextBytes());
+      }
+    } finally {
+      sharedConfig.setMaxNumberOfPointsInPage(previousPagePoints);
+      sharedConfig.setTimeEncoder(previousTimeEncoder);
+      sharedConfig.setCompressor(previousCompressor.name());
     }
   }
 
@@ -147,6 +248,208 @@ public class AuthenticatedTsFileReadWriteTest {
     AuthenticatedTsFileConfig wrongKey =
         secureConfig("different-authenticated-master-key".getBytes(StandardCharsets.UTF_8));
     assertThrows(Exception.class, () -> new TsFileSequenceReader(file.getAbsolutePath(), wrongKey));
+  }
+
+  @Test
+  public void testNonAlignedDirectQueryPrunesPagesAndStopsAtPaginationWindow() throws Exception {
+    AuthenticatedTsFileConfig secureConfig =
+        AuthenticatedTsFileConfig.builder(MASTER_KEY)
+            .externalGeneration(7)
+            .fileEpoch(11)
+            .segmentLayoutMode(SegmentLayoutMode.FORCE_SEGMENTED)
+            .build();
+    TSFileConfig sharedConfig = TSFileDescriptor.getInstance().getConfig();
+    int previousPagePoints = sharedConfig.getMaxNumberOfPointsInPage();
+    String previousTimeEncoder = sharedConfig.getTimeEncoder();
+    CompressionType previousCompressor = sharedConfig.getCompressor();
+    sharedConfig.setMaxNumberOfPointsInPage(32);
+    sharedConfig.setTimeEncoder(TSEncoding.TS_2DIFF.name());
+    sharedConfig.setCompressor(CompressionType.UNCOMPRESSED.name());
+    try {
+      try (TsFileWriter writer = new TsFileWriter(file, secureConfig)) {
+        writer.registerTimeseries(
+            new Path(DEVICE),
+            new MeasurementSchema(
+                "temperature",
+                TSDataType.INT32,
+                TSEncoding.TS_2DIFF,
+                CompressionType.UNCOMPRESSED));
+        for (int i = 0; i < 256; i++) {
+          TSRecord record = new TSRecord(DEVICE, i);
+          record.addTuple(new IntDataPoint("temperature", i * 2));
+          writer.writeRecord(record);
+        }
+      }
+
+      try (TsFileSequenceReader sequenceReader =
+              new TsFileSequenceReader(file.getAbsolutePath(), secureConfig);
+          TsFileReader reader = new TsFileReader(sequenceReader)) {
+        QueryExpression all =
+            QueryExpression.create(
+                Collections.singletonList(new Path(DEVICE, "temperature", true)), null);
+        QueryDataSet full = reader.query(all);
+        int fullCount = 0;
+        while (full.hasNext()) {
+          assertEquals(fullCount * 2, full.next().getFields().get(0).getIntV());
+          fullCount++;
+        }
+        assertEquals(256, fullCount);
+        assertEquals(
+            AuthenticatedQueryExecutionReport.Mode.AUTHENTICATED_SELECTIVE_DIRECT,
+            reader.getLastQueryExecutionReport().getMode());
+        long fullOpenedSegments = reader.getLastQueryExecutionReport().getOpenedSegmentCount();
+        long fullPhysicalBytes = reader.getLastQueryExecutionReport().getPhysicalBytesRead();
+
+        QueryDataSet pageWindow =
+            reader.query(
+                all,
+                TsFileQueryOptions.builder()
+                    .scanOrder(TsFileQueryOptions.ScanOrder.DESCENDING)
+                    .offset(10)
+                    .limit(5)
+                    .build());
+        for (int i = 0; i < 5; i++) {
+          assertTrue(pageWindow.hasNext());
+          org.apache.tsfile.read.common.RowRecord row = pageWindow.next();
+          assertEquals(245 - i, row.getTimestamp());
+          assertEquals(row.getTimestamp() * 2, row.getFields().get(0).getIntV());
+        }
+        assertFalse(pageWindow.hasNext());
+        assertTrue(
+            reader.getLastQueryExecutionReport().getOpenedSegmentCount() < fullOpenedSegments);
+        assertTrue(
+            reader.getLastQueryExecutionReport().getPhysicalBytesRead()
+                >= reader.getLastQueryExecutionReport().getSelectedCiphertextBytes());
+        assertTrue(reader.getLastQueryExecutionReport().getPhysicalBytesRead() < fullPhysicalBytes);
+
+        QueryExpression narrow =
+            QueryExpression.create(
+                Collections.singletonList(new Path(DEVICE, "temperature", true)),
+                new GlobalTimeExpression(TimeFilterApi.between(100, 104)));
+        QueryDataSet range = reader.query(narrow);
+        for (int timestamp = 100; timestamp <= 104; timestamp++) {
+          assertTrue(range.hasNext());
+          org.apache.tsfile.read.common.RowRecord row = range.next();
+          assertEquals(timestamp, row.getTimestamp());
+          assertEquals(timestamp * 2, row.getFields().get(0).getIntV());
+        }
+        assertFalse(range.hasNext());
+        assertTrue(
+            reader.getLastQueryExecutionReport().getOpenedSegmentCount() < fullOpenedSegments);
+        assertTrue(reader.getLastQueryExecutionReport().getPhysicalBytesRead() < fullPhysicalBytes);
+
+        QueryExpression valueFilter =
+            QueryExpression.create(
+                Collections.singletonList(new Path(DEVICE, "temperature", true)),
+                new SingleSeriesExpression(
+                    new Path(DEVICE, "temperature", true),
+                    ValueFilterApi.gt(
+                        ValueFilterApi.DEFAULT_MEASUREMENT_INDEX, 400, TSDataType.INT32)));
+        QueryDataSet filteredPage =
+            reader.query(valueFilter, TsFileQueryOptions.builder().offset(10).limit(5).build());
+        for (int timestamp = 211; timestamp <= 215; timestamp++) {
+          assertTrue(filteredPage.hasNext());
+          org.apache.tsfile.read.common.RowRecord row = filteredPage.next();
+          assertEquals(timestamp, row.getTimestamp());
+          assertEquals(timestamp * 2, row.getFields().get(0).getIntV());
+        }
+        assertFalse(filteredPage.hasNext());
+        assertEquals(
+            AuthenticatedQueryExecutionReport.Mode.AUTHENTICATED_SELECTIVE_DIRECT,
+            reader.getLastQueryExecutionReport().getMode());
+
+        TsFileAggregationResult sum = reader.aggregate(all, TsFileAggregation.SUM);
+        assertEquals(65280.0, (Double) sum.getValue(), 0.0);
+        assertEquals(TsFileAggregationResult.ExecutionLayer.ENGINE, sum.getExecutionLayer());
+      }
+    } finally {
+      sharedConfig.setMaxNumberOfPointsInPage(previousPagePoints);
+      sharedConfig.setTimeEncoder(previousTimeEncoder);
+      sharedConfig.setCompressor(previousCompressor.name());
+    }
+  }
+
+  @Test
+  public void testAlignedLargeOffsetSkipsPagesWithBitmapOnly() throws Exception {
+    AuthenticatedTsFileConfig secureConfig =
+        AuthenticatedTsFileConfig.builder(MASTER_KEY)
+            .externalGeneration(7)
+            .fileEpoch(11)
+            .segmentLayoutMode(SegmentLayoutMode.FORCE_SEGMENTED)
+            .build();
+    TSFileConfig sharedConfig = TSFileDescriptor.getInstance().getConfig();
+    int previousPagePoints = sharedConfig.getMaxNumberOfPointsInPage();
+    String previousTimeEncoder = sharedConfig.getTimeEncoder();
+    CompressionType previousCompressor = sharedConfig.getCompressor();
+    sharedConfig.setMaxNumberOfPointsInPage(32);
+    sharedConfig.setTimeEncoder(TSEncoding.TS_2DIFF.name());
+    sharedConfig.setCompressor(CompressionType.UNCOMPRESSED.name());
+    try {
+      IMeasurementSchema measurement =
+          new MeasurementSchema(
+              "sparse", TSDataType.INT32, TSEncoding.TS_2DIFF, CompressionType.UNCOMPRESSED);
+      try (TsFileWriter writer = new TsFileWriter(file, secureConfig)) {
+        writer.registerAlignedTimeseries(new Path(DEVICE), Collections.singletonList(measurement));
+        Tablet tablet = new Tablet(DEVICE.toString(), Collections.singletonList(measurement), 256);
+        for (int i = 0; i < 256; i++) {
+          tablet.addTimestamp(i, i);
+          tablet.addValue("sparse", i, i % 4 == 0 ? null : i * 3);
+        }
+        writer.writeAligned(tablet);
+      }
+
+      try (TsFileSequenceReader sequenceReader =
+              new TsFileSequenceReader(file.getAbsolutePath(), secureConfig);
+          TsFileReader reader = new TsFileReader(sequenceReader)) {
+        QueryExpression all =
+            QueryExpression.create(
+                Collections.singletonList(new Path(DEVICE, "sparse", true)), null);
+        QueryDataSet full = reader.query(all);
+        int fullCount = 0;
+        while (full.hasNext()) {
+          org.apache.tsfile.read.common.RowRecord row = full.next();
+          assertTrue(row.getTimestamp() % 4 != 0);
+          assertEquals(row.getTimestamp() * 3, row.getFields().get(0).getIntV());
+          fullCount++;
+        }
+        assertEquals(192, fullCount);
+        long fullOpenedSegments = reader.getLastQueryExecutionReport().getOpenedSegmentCount();
+        long fullPhysicalBytes = reader.getLastQueryExecutionReport().getPhysicalBytesRead();
+
+        QueryDataSet pageWindow =
+            reader.query(all, TsFileQueryOptions.builder().offset(130).limit(5).build());
+        int[] expectedTimestamps = {174, 175, 177, 178, 179};
+        for (int expectedTimestamp : expectedTimestamps) {
+          assertTrue(pageWindow.hasNext());
+          org.apache.tsfile.read.common.RowRecord row = pageWindow.next();
+          assertEquals(expectedTimestamp, row.getTimestamp());
+          assertEquals(expectedTimestamp * 3, row.getFields().get(0).getIntV());
+        }
+        assertFalse(pageWindow.hasNext());
+        AuthenticatedQueryExecutionReport report = reader.getLastQueryExecutionReport();
+        assertEquals(
+            AuthenticatedQueryExecutionReport.Mode.AUTHENTICATED_SELECTIVE_DIRECT,
+            report.getMode());
+        assertTrue(report.getOpenedSegmentCount() < fullOpenedSegments);
+        assertTrue(report.getPhysicalBytesRead() < fullPhysicalBytes);
+        assertTrue(report.getSelectedCiphertextBytes() <= report.getAvailableCiphertextBytes());
+
+        assertEquals(192L, reader.aggregate(all, TsFileAggregation.COUNT).getValue());
+        long fullCountSegments = reader.getLastQueryExecutionReport().getOpenedSegmentCount();
+        TsFileAggregationResult countWindow =
+            reader.aggregate(
+                all,
+                TsFileAggregation.COUNT,
+                TsFileQueryOptions.builder().offset(130).limit(5).build());
+        assertEquals(5L, countWindow.getValue());
+        assertTrue(
+            reader.getLastQueryExecutionReport().getOpenedSegmentCount() < fullCountSegments);
+      }
+    } finally {
+      sharedConfig.setMaxNumberOfPointsInPage(previousPagePoints);
+      sharedConfig.setTimeEncoder(previousTimeEncoder);
+      sharedConfig.setCompressor(previousCompressor.name());
+    }
   }
 
   @Test
@@ -304,7 +607,7 @@ public class AuthenticatedTsFileReadWriteTest {
       }
       assertEquals(5, descendingCount);
       assertEquals(
-          AuthenticatedQueryExecutionReport.Mode.AUTHENTICATED_SELECTIVE_MATERIALIZED,
+          AuthenticatedQueryExecutionReport.Mode.AUTHENTICATED_SELECTIVE_DIRECT,
           reader.getLastQueryExecutionReport().getMode());
 
       QueryDataSet valueFilteredDataSet =
@@ -315,14 +618,14 @@ public class AuthenticatedTsFileReadWriteTest {
                       new Path(DEVICE, "delta", true),
                       ValueFilterApi.gt(
                           ValueFilterApi.DEFAULT_MEASUREMENT_INDEX, 600, TSDataType.INT32))));
-      assertTrue(!(valueFilteredDataSet instanceof AuthenticatedQueryDataSet));
+      assertTrue(valueFilteredDataSet instanceof AuthenticatedQueryDataSet);
       assertEquals(
-          AuthenticatedQueryExecutionReport.Mode.AUTHENTICATED_WHOLE_PAGE_FALLBACK,
+          AuthenticatedQueryExecutionReport.Mode.AUTHENTICATED_SELECTIVE_DIRECT,
           reader.getLastQueryExecutionReport().getMode());
       assertEquals(
-          AuthenticatedQueryExecutionReport.FallbackReason.OPERATOR_REQUIRES_MATERIALIZATION,
+          AuthenticatedQueryExecutionReport.FallbackReason.NONE,
           reader.getLastQueryExecutionReport().getFallbackReason());
-      assertEquals(1, telemetry.snapshot().getObjectCount(SecureTelemetry.Event.QUERY_FALLBACK));
+      assertEquals(0, telemetry.snapshot().getObjectCount(SecureTelemetry.Event.QUERY_FALLBACK));
       int valueFilteredCount = 0;
       while (valueFilteredDataSet.hasNext()) {
         org.apache.tsfile.read.common.RowRecord row = valueFilteredDataSet.next();
@@ -331,6 +634,55 @@ public class AuthenticatedTsFileReadWriteTest {
         valueFilteredCount++;
       }
       assertEquals(99, valueFilteredCount);
+
+      QueryDataSet multiColumnFilteredDataSet =
+          reader.query(
+              QueryExpression.create(
+                  Collections.singletonList(new Path(DEVICE, "labels", true)),
+                  BinaryExpression.and(
+                      new SingleSeriesExpression(
+                          new Path(DEVICE, "delta", true),
+                          ValueFilterApi.gt(
+                              ValueFilterApi.DEFAULT_MEASUREMENT_INDEX, 600, TSDataType.INT32)),
+                      new SingleSeriesExpression(
+                          new Path(DEVICE, "runs", true),
+                          ValueFilterApi.gtEq(
+                              ValueFilterApi.DEFAULT_MEASUREMENT_INDEX, 9L, TSDataType.INT64)))));
+      int multiColumnFilteredCount = 0;
+      while (multiColumnFilteredDataSet.hasNext()) {
+        org.apache.tsfile.read.common.RowRecord row = multiColumnFilteredDataSet.next();
+        int timestamp = 225 + multiColumnFilteredCount;
+        assertEquals(timestamp, row.getTimestamp());
+        assertEquals(
+            "label-" + (timestamp % 5),
+            row.getFields().get(0).getBinaryV().getStringValue(StandardCharsets.UTF_8));
+        multiColumnFilteredCount++;
+      }
+      assertEquals(75, multiColumnFilteredCount);
+      assertEquals(
+          AuthenticatedQueryExecutionReport.Mode.AUTHENTICATED_SELECTIVE_DIRECT,
+          reader.getLastQueryExecutionReport().getMode());
+
+      QueryExpression valueFilterExpression =
+          QueryExpression.create(
+              Collections.singletonList(new Path(DEVICE, "delta", true)),
+              new SingleSeriesExpression(
+                  new Path(DEVICE, "delta", true),
+                  ValueFilterApi.gt(
+                      ValueFilterApi.DEFAULT_MEASUREMENT_INDEX, 600, TSDataType.INT32)));
+      QueryDataSet filteredPage =
+          reader.query(
+              valueFilterExpression, TsFileQueryOptions.builder().offset(10).limit(5).build());
+      for (int timestamp = 211; timestamp <= 215; timestamp++) {
+        assertTrue(filteredPage.hasNext());
+        org.apache.tsfile.read.common.RowRecord row = filteredPage.next();
+        assertEquals(timestamp, row.getTimestamp());
+        assertEquals(timestamp * 3, row.getFields().get(0).getIntV());
+      }
+      assertFalse(filteredPage.hasNext());
+      assertEquals(
+          AuthenticatedQueryExecutionReport.Mode.AUTHENTICATED_SELECTIVE_DIRECT,
+          reader.getLastQueryExecutionReport().getMode());
 
       QueryExpression aggregateExpression =
           QueryExpression.create(
@@ -422,7 +774,8 @@ public class AuthenticatedTsFileReadWriteTest {
       fileConfig.setMaxNumberOfPointsInPage(previousPagePoints);
     }
 
-    byte[] tampered = Files.readAllBytes(file.toPath());
+    byte[] original = Files.readAllBytes(file.toPath());
+    byte[] tampered = Arrays.copyOf(original, original.length);
     int firstPage = find(tampered, "ASC1");
     int secondPage = find(tampered, "ASC1", firstPage + 4);
     assertTrue(firstPage >= 0);
@@ -443,6 +796,22 @@ public class AuthenticatedTsFileReadWriteTest {
                           new Path(DEVICE, "delta", true),
                           ValueFilterApi.gt(
                               ValueFilterApi.DEFAULT_MEASUREMENT_INDEX, 10, TSDataType.INT32)))));
+    }
+
+    Files.write(file.toPath(), original);
+    try (TsFileSequenceReader sequenceReader =
+            new TsFileSequenceReader(file.getAbsolutePath(), secureConfig);
+        TsFileReader reader = new TsFileReader(sequenceReader)) {
+      QueryDataSet recovered =
+          reader.query(
+              QueryExpression.create(
+                  Collections.singletonList(new Path(DEVICE, "delta", true)), null));
+      int recoveredRows = 0;
+      while (recovered.hasNext()) {
+        assertEquals(recoveredRows * 3, recovered.next().getFields().get(0).getIntV());
+        recoveredRows++;
+      }
+      assertEquals(150, recoveredRows);
     }
   }
 
@@ -515,6 +884,57 @@ public class AuthenticatedTsFileReadWriteTest {
   }
 
   @Test
+  public void testStandardAlignedSegmentBridgeAcceptsMissingDeletionLists() throws Exception {
+    AuthenticatedTsFileConfig secureConfig =
+        AuthenticatedTsFileConfig.builder(MASTER_KEY)
+            .externalGeneration(7)
+            .fileEpoch(11)
+            .segmentLayoutMode(SegmentLayoutMode.FORCE_SEGMENTED)
+            .queryExecutionMode(AuthenticatedQueryExecutionMode.SEGMENT_AEAD_ALL)
+            .build();
+    try {
+      try (TsFileWriter writer = new TsFileWriter(file, secureConfig)) {
+        writer.registerAlignedTimeseries(
+            new Path(DEVICE),
+            Collections.singletonList(
+                new MeasurementSchema(
+                    "runs", TSDataType.INT64, TSEncoding.RLE, CompressionType.UNCOMPRESSED)));
+        for (int index = 0; index < 300; index++) {
+          TSRecord record = new TSRecord(DEVICE, index);
+          record.addTuple(new LongDataPoint("runs", index / 25));
+          writer.writeRecord(record);
+        }
+      }
+
+      try (TsFileSequenceReader reader =
+          new TsFileSequenceReader(file.getAbsolutePath(), secureConfig)) {
+        Map<String, List<ChunkMetadata>> chunks = reader.readChunkMetadataInDevice(DEVICE);
+        ChunkMetadata time = chunks.get("").get(0);
+        ChunkMetadata value = chunks.get("runs").get(0);
+        assertNull(time.getDeleteIntervalList());
+        assertNull(value.getDeleteIntervalList());
+        List<IChunkMetadata> values = Collections.singletonList(value);
+        IChunkReader chunkReader =
+            reader.createAuthenticatedAlignedSegmentChunkReader(
+                new AlignedChunkMetadata(time, values), null, QueryExecutionTelemetry.NONE);
+        assertTrue(chunkReader != null);
+        List<IPageReader> pages = chunkReader.loadPageReaderList();
+        assertEquals(1, pages.size());
+        IPageReader page = pages.get(0);
+        page.setLimitOffset(PaginationController.UNLIMITED_PAGINATION_CONTROLLER);
+        TsBlock block = page.getAllSatisfiedData();
+        assertEquals(300, block.getPositionCount());
+        for (int index = 0; index < block.getPositionCount(); index++) {
+          assertEquals(index, block.getTimeByIndex(index));
+          assertEquals(index / 25, block.getColumn(0).getLong(index));
+        }
+      }
+    } finally {
+      secureConfig.close();
+    }
+  }
+
+  @Test
   public void testAuthenticatedAlignedSparseAndFullyNullColumnsUseLegacyVisibility()
       throws Exception {
     AuthenticatedTsFileConfig secureConfig = secureConfig(MASTER_KEY);
@@ -563,6 +983,17 @@ public class AuthenticatedTsFileReadWriteTest {
                   Collections.singletonList(new Path(DEVICE, "empty", true)), null));
       assertTrue(empty instanceof AuthenticatedQueryDataSet);
       assertFalse(empty.hasNext());
+
+      QueryDataSet filteredEmpty =
+          reader.query(
+              QueryExpression.create(
+                  Collections.singletonList(new Path(DEVICE, "empty", true)),
+                  new SingleSeriesExpression(
+                      new Path(DEVICE, "empty", true),
+                      ValueFilterApi.gt(
+                          ValueFilterApi.DEFAULT_MEASUREMENT_INDEX, 0, TSDataType.INT32))));
+      assertTrue(filteredEmpty instanceof AuthenticatedQueryDataSet);
+      assertFalse(filteredEmpty.hasNext());
 
       QueryDataSet projected =
           reader.query(
@@ -727,8 +1158,8 @@ public class AuthenticatedTsFileReadWriteTest {
           new Path(DEVICE),
           new MeasurementSchema(
               "temperature", TSDataType.INT32, TSEncoding.TS_2DIFF, CompressionType.SNAPPY));
-      TSRecord record = new TSRecord(DEVICE, 1);
-      record.addTuple(new IntDataPoint("temperature", 3));
+      TSRecord record = new TSRecord(DEVICE, 0);
+      record.addTuple(new IntDataPoint("temperature", 0));
       writer.writeRecord(record);
     }
     byte[] bytes = Files.readAllBytes(file.toPath());
@@ -1090,6 +1521,68 @@ public class AuthenticatedTsFileReadWriteTest {
     AuthenticatedTsFileConfig secureConfig = secureConfig(MASTER_KEY);
     secureConfig.close();
     assertThrows(SecureFormatException.class, secureConfig::getMasterKey);
+  }
+
+  @Test
+  public void testPagePreservingFallbackRemainsEncodedPartial() throws Exception {
+    AuthenticatedTsFileConfig secureConfig =
+        AuthenticatedTsFileConfig.builder(MASTER_KEY)
+            .externalGeneration(7)
+            .fileEpoch(11)
+            .segmentLayoutMode(SegmentLayoutMode.FORCE_WHOLE_PAGE)
+            .build();
+    writeNonAlignedFile(secureConfig);
+
+    try (TsFileSequenceReader sequenceReader =
+            new TsFileSequenceReader(file.getAbsolutePath(), secureConfig);
+        TsFileReader reader = new TsFileReader(sequenceReader)) {
+      QueryDataSet dataSet =
+          reader.query(
+              QueryExpression.create(
+                  Collections.singletonList(new Path(DEVICE, "temperature", true)), null));
+      int count = 0;
+      while (dataSet.hasNext()) {
+        assertEquals(count * 3, dataSet.next().getFields().get(0).getIntV());
+        count++;
+      }
+      assertEquals(300, count);
+
+      AuthenticatedQueryExecutionReport report = reader.getLastQueryExecutionReport();
+      assertEquals(
+          AuthenticatedQueryExecutionReport.Mode.AUTHENTICATED_ENCODED_PARTIAL_FALLBACK,
+          report.getMode());
+      assertEquals(
+          AuthenticatedQueryExecutionReport.StorageLayout.PAGE_PRESERVING,
+          report.getStorageLayout());
+      assertEquals(
+          AuthenticatedQueryExecutionReport.AuthenticationReadMode.PAGE_AUTHENTICATED,
+          report.getAuthenticationReadMode());
+      assertEquals(
+          AuthenticatedQueryExecutionReport.OperatorMode.PARTIAL, report.getOperatorMode());
+      assertEquals(
+          AuthenticatedQueryExecutionReport.FallbackReason.NON_ALIGNED_LAYOUT,
+          report.getFallbackReason());
+    }
+  }
+
+  @Test
+  public void testRestorableWriterCreatesAndReopensCompleteAuthenticatedFile() throws Exception {
+    AuthenticatedTsFileConfig secureConfig = secureConfig(MASTER_KEY);
+    try (TsFileWriter writer = new TsFileWriter(new RestorableTsFileIOWriter(file, secureConfig))) {
+      writer.registerTimeseries(
+          new Path(DEVICE),
+          new MeasurementSchema(
+              "temperature", TSDataType.INT32, TSEncoding.TS_2DIFF, CompressionType.SNAPPY));
+      TSRecord record = new TSRecord(DEVICE, 0);
+      record.addTuple(new IntDataPoint("temperature", 0));
+      writer.writeRecord(record);
+    }
+
+    assertEquals(1, readAndValidate(secureConfig));
+    try (RestorableTsFileIOWriter reopened = new RestorableTsFileIOWriter(file, secureConfig)) {
+      assertFalse(reopened.hasCrashed());
+      assertFalse(reopened.canWrite());
+    }
   }
 
   @Test

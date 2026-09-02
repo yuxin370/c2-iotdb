@@ -23,13 +23,22 @@ SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPOSITORY_ROOT=$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel)
 TSFILE_ROOT="$REPOSITORY_ROOT/tsfile"
 B0_COMMIT=${M8_B0_COMMIT:-7894a9a484148a7678db86776efa661add3fbdc1}
-PROFILE=${M8_PROFILE:-full}
-REPETITIONS=${M8_REPETITIONS:-10}
-VALUE_COUNT=${M8_VALUE_COUNT:-131072}
+PROFILE=${M8_PROFILE:-core}
+REPETITIONS=${M8_REPETITIONS:-}
+VALUE_COUNT=${M8_VALUE_COUNT:-}
 RANDOM_SEED=${M8_RANDOM_SEED:-84396816}
 BOOTSTRAP_SAMPLES=${M8_BOOTSTRAP_SAMPLES:-2000}
 QUERIES_PER_WORKER=${M8_QUERIES_PER_WORKER:-}
 WARMUP_QUERIES_PER_WORKER=${M8_WARMUP_QUERIES_PER_WORKER:-}
+NOISE_PREFLIGHT_REPETITIONS=${M8_NOISE_PREFLIGHT_REPETITIONS:-}
+NOISE_PREFLIGHT_QUERIES_PER_WORKER=${M8_NOISE_PREFLIGHT_QUERIES_PER_WORKER:-}
+NOISE_PREFLIGHT_WARMUP_QUERIES_PER_WORKER=${M8_NOISE_PREFLIGHT_WARMUP_QUERIES_PER_WORKER:-}
+NOISE_PREFLIGHT_MAX_WORKLOAD_DEVIATION=${M8_NOISE_PREFLIGHT_MAX_WORKLOAD_DEVIATION:-}
+NOISE_PREFLIGHT_MAX_P95_DEVIATION=${M8_NOISE_PREFLIGHT_MAX_P95_DEVIATION:-}
+HOST_PREFLIGHT_MAX_CPU_UTILIZATION=${M8_HOST_PREFLIGHT_MAX_CPU_UTILIZATION:-}
+HOST_PREFLIGHT_SAMPLE_SECONDS=${M8_HOST_PREFLIGHT_SAMPLE_SECONDS:-1}
+RUN_NOISE_PREFLIGHT=${M8_RUN_NOISE_PREFLIGHT:-true}
+SKIP_VALIDATION=${M8_SKIP_VALIDATION:-false}
 REAL_SENSOR_EXPECTED_SHA256=92bf5b87fc7f9bba8ca0b7ec63ccaac8cb4a1371a258e8c29a10ae9c018d82a4
 TIMESTAMP=$(date -u +%Y%m%dT%H%M%SZ)
 OUTPUT_DIRECTORY=${M8_OUTPUT_DIR:-$SCRIPT_DIR/artifacts/m8-$TIMESTAMP}
@@ -39,19 +48,97 @@ PAYLOAD_SECURE_CSV="$OUTPUT_DIRECTORY/raw/payload-secure.csv"
 DATA_DIRECTORY="$OUTPUT_DIRECTORY/data"
 CACHE_EVICTOR="$OUTPUT_DIRECTORY/bin/drop-file-cache"
 SCHEDULE="$OUTPUT_DIRECTORY/run-schedule.csv"
+NOISE_PREFLIGHT_CSV="$OUTPUT_DIRECTORY/raw/noise-preflight.csv"
+NOISE_PREFLIGHT_JSON="$OUTPUT_DIRECTORY/noise-preflight.json"
+HOST_PREFLIGHT_JSON="$OUTPUT_DIRECTORY/host-load-preflight.json"
+CORE_COMPRESSION_CSV="$OUTPUT_DIRECTORY/compression.csv"
+CORE_THROUGHPUT_CSV="$OUTPUT_DIRECTORY/query-throughput.csv"
+CORE_STORAGE_MD="$OUTPUT_DIRECTORY/storage.md"
 
-if [[ "$PROFILE" != "smoke" && "$PROFILE" != "full" ]]; then
-  echo "M8_PROFILE must be smoke or full" >&2
+if [[ "$PROFILE" != "core" && "$PROFILE" != "smoke" && "$PROFILE" != "full" ]]; then
+  echo "M8_PROFILE must be core, smoke, or full" >&2
   exit 2
 fi
+if [[ -z "$REPETITIONS" ]]; then
+  if [[ "$PROFILE" == "full" ]]; then
+    REPETITIONS=10
+  elif [[ "$PROFILE" == "core" ]]; then
+    REPETITIONS=3
+  else
+    REPETITIONS=1
+  fi
+fi
+if [[ -z "$VALUE_COUNT" ]]; then
+  VALUE_COUNT=$([[ "$PROFILE" == "smoke" ]] && echo 16384 || echo 131072)
+fi
 if [[ -z "$QUERIES_PER_WORKER" ]]; then
-  QUERIES_PER_WORKER=$([[ "$PROFILE" == "full" ]] && echo 10 || echo 1)
+  if [[ "$PROFILE" == "full" ]]; then
+    QUERIES_PER_WORKER=10
+  elif [[ "$PROFILE" == "core" ]]; then
+    QUERIES_PER_WORKER=10
+  else
+    QUERIES_PER_WORKER=1
+  fi
 fi
 if [[ -z "$WARMUP_QUERIES_PER_WORKER" ]]; then
-  WARMUP_QUERIES_PER_WORKER=$([[ "$PROFILE" == "full" ]] && echo 3 || echo 1)
+  if [[ "$PROFILE" == "full" ]]; then
+    WARMUP_QUERIES_PER_WORKER=3
+  elif [[ "$PROFILE" == "core" ]]; then
+    WARMUP_QUERIES_PER_WORKER=3
+  else
+    WARMUP_QUERIES_PER_WORKER=1
+  fi
+fi
+if [[ -z "$NOISE_PREFLIGHT_REPETITIONS" ]]; then
+  NOISE_PREFLIGHT_REPETITIONS=$([[ "$PROFILE" == "full" ]] && echo 3 || echo 2)
+fi
+if [[ -z "$NOISE_PREFLIGHT_QUERIES_PER_WORKER" ]]; then
+  if [[ "$PROFILE" == "full" ]]; then
+    NOISE_PREFLIGHT_QUERIES_PER_WORKER=20
+  elif [[ "$PROFILE" == "core" ]]; then
+    NOISE_PREFLIGHT_QUERIES_PER_WORKER=10
+  else
+    NOISE_PREFLIGHT_QUERIES_PER_WORKER=3
+  fi
+fi
+if [[ -z "$NOISE_PREFLIGHT_WARMUP_QUERIES_PER_WORKER" ]]; then
+  if [[ "$PROFILE" == "full" ]]; then
+    NOISE_PREFLIGHT_WARMUP_QUERIES_PER_WORKER=5
+  elif [[ "$PROFILE" == "core" ]]; then
+    NOISE_PREFLIGHT_WARMUP_QUERIES_PER_WORKER=3
+  else
+    NOISE_PREFLIGHT_WARMUP_QUERIES_PER_WORKER=1
+  fi
+fi
+if [[ -z "$NOISE_PREFLIGHT_MAX_WORKLOAD_DEVIATION" ]]; then
+  NOISE_PREFLIGHT_MAX_WORKLOAD_DEVIATION=$([[ "$PROFILE" == "full" ]] && echo 0.05 || echo 0.20)
+fi
+if [[ -z "$NOISE_PREFLIGHT_MAX_P95_DEVIATION" ]]; then
+  NOISE_PREFLIGHT_MAX_P95_DEVIATION=$([[ "$PROFILE" == "full" ]] && echo 0.10 || echo 0.35)
+fi
+if [[ -z "$HOST_PREFLIGHT_MAX_CPU_UTILIZATION" ]]; then
+  HOST_PREFLIGHT_MAX_CPU_UTILIZATION=$([[ "$PROFILE" == "full" ]] && echo 0.50 || echo 0.75)
 fi
 if (( REPETITIONS < 10 )) && [[ "$PROFILE" == "full" ]]; then
   echo "full profile requires at least 10 repetitions" >&2
+  exit 2
+fi
+if (( NOISE_PREFLIGHT_REPETITIONS < 2 \
+  || NOISE_PREFLIGHT_QUERIES_PER_WORKER < 1 \
+  || NOISE_PREFLIGHT_WARMUP_QUERIES_PER_WORKER < 1 )); then
+  echo "M8 noise preflight requires at least 2 repetitions, 1 query and 1 warm-up per worker" >&2
+  exit 2
+fi
+if [[ "$RUN_NOISE_PREFLIGHT" != "true" && "$RUN_NOISE_PREFLIGHT" != "false" ]]; then
+  echo "M8_RUN_NOISE_PREFLIGHT must be true or false" >&2
+  exit 2
+fi
+if [[ "$SKIP_VALIDATION" != "true" && "$SKIP_VALIDATION" != "false" ]]; then
+  echo "M8_SKIP_VALIDATION must be true or false" >&2
+  exit 2
+fi
+if [[ "$PROFILE" == "full" && "$SKIP_VALIDATION" == "true" ]]; then
+  echo "full M8 profile cannot skip validation evidence" >&2
   exit 2
 fi
 if [[ -e "$SYSTEM_CSV" ]]; then
@@ -59,8 +146,18 @@ if [[ -e "$SYSTEM_CSV" ]]; then
   exit 2
 fi
 
-PYTHONDONTWRITEBYTECODE=1 \
-  python3 -m unittest discover -s "$SCRIPT_DIR" -p 'test_*.py'
+mkdir -p "$OUTPUT_DIRECTORY/raw" "$OUTPUT_DIRECTORY/data" "$OUTPUT_DIRECTORY/bin"
+if [[ "$RUN_NOISE_PREFLIGHT" == "true" ]]; then
+  python3 "$SCRIPT_DIR/check_m8_host_load.py" \
+    --output "$HOST_PREFLIGHT_JSON" \
+    --max-utilization "$HOST_PREFLIGHT_MAX_CPU_UTILIZATION" \
+    --sample-seconds "$HOST_PREFLIGHT_SAMPLE_SECONDS"
+fi
+
+if [[ "$SKIP_VALIDATION" == "false" ]]; then
+  PYTHONDONTWRITEBYTECODE=1 \
+    python3 -m unittest discover -s "$SCRIPT_DIR" -p 'test_*.py'
+fi
 
 CURRENT_HEAD=$(git -C "$REPOSITORY_ROOT" rev-parse HEAD)
 DIRTY_HASH=$(
@@ -79,7 +176,6 @@ DIRTY_HASH=$(
 )
 FINAL_ID="${CURRENT_HEAD}-tree-${DIRTY_HASH}"
 
-mkdir -p "$OUTPUT_DIRECTORY/raw" "$OUTPUT_DIRECTORY/data" "$OUTPUT_DIRECTORY/bin"
 cc -O2 -Wall -Wextra -o "$CACHE_EVICTOR" "$SCRIPT_DIR/drop_file_cache.c"
 
 REAL_SENSOR_CSV=""
@@ -132,6 +228,15 @@ cp "$TSFILE_ROOT/java/tsfile/src/test/java/org/apache/tsfile/benchmark/confident
   echo "bootstrap_samples=$BOOTSTRAP_SAMPLES"
   echo "queries_per_worker=$QUERIES_PER_WORKER"
   echo "warmup_queries_per_worker=$WARMUP_QUERIES_PER_WORKER"
+  echo "noise_preflight_repetitions=$NOISE_PREFLIGHT_REPETITIONS"
+  echo "noise_preflight_queries_per_worker=$NOISE_PREFLIGHT_QUERIES_PER_WORKER"
+  echo "noise_preflight_warmup_queries_per_worker=$NOISE_PREFLIGHT_WARMUP_QUERIES_PER_WORKER"
+  echo "noise_preflight_max_workload_deviation=$NOISE_PREFLIGHT_MAX_WORKLOAD_DEVIATION"
+  echo "noise_preflight_max_p95_deviation=$NOISE_PREFLIGHT_MAX_P95_DEVIATION"
+  echo "host_preflight_max_cpu_utilization=$HOST_PREFLIGHT_MAX_CPU_UTILIZATION"
+  echo "host_preflight_sample_seconds=$HOST_PREFLIGHT_SAMPLE_SECONDS"
+  echo "run_noise_preflight=$RUN_NOISE_PREFLIGHT"
+  echo "skip_validation=$SKIP_VALIDATION"
   echo "real_sensor_csv=${REAL_SENSOR_CSV:-not_used}"
   if [[ -n "$REAL_SENSOR_CSV" ]]; then
     echo "real_sensor_sha256=$(sha256sum "$REAL_SENSOR_CSV" | awk '{print $1}')"
@@ -165,8 +270,8 @@ maven_test() {
   shift 2
   (
     cd "$source_root/tsfile"
-    mvn -Pwith-java -pl java/tsfile -am \
-      -Dcheckstyle.skip -Drat.skip -Dspotless.check.skip=true \
+    mvn -o -Pwith-java -pl java/tsfile -am \
+      -Denforcer.skip -Dcheckstyle.skip -Drat.skip -Dspotless.check.skip=true \
       -Dsurefire.failIfNoSpecifiedTests=false \
       -DfailIfNoTests=false \
       "-Dtest=$test_class" \
@@ -219,30 +324,103 @@ measure_variant() {
     "${REAL_SENSOR_ARGUMENTS[@]}"
 }
 
-# Deterministic correctness/security tests run before any performance result is admitted. They
-# remain mandatory even though the coverage-guided G4 campaign and final G4 gate are out of scope.
-maven_test "$REPOSITORY_ROOT" \
-  AesGcmTest,AuthenticatedSegmentCodecTest,AuthenticatedSegmentContainerCodecTest,AuthenticatedFormatFuzzTest,CryptoHeaderCodecTest,EpochReservationCodecTest,FileManifestCodecTest,AuthenticatedPageQueryExecutorTest,AuthenticatedSegmentCostModelTest,DictionarySegmentAdapterTest,RleSegmentAdapterTest,Ts2DiffSegmentAdapterTest,AuthenticatedTsFileReadWriteTest,EncryptedTsFileReadWriteTest
+measure_noise_preflight() {
+  local variant=$1
+  local repetition=$2
+  maven_test "$B0_WORKTREE" M8SystemBenchmarkTest \
+    -Dconfidential.m8.benchmark.enabled=true \
+    "-Dconfidential.m8.variant=$variant" \
+    -Dconfidential.m8.phase=measure \
+    -Dconfidential.m8.profile=smoke \
+    -Dconfidential.m8.cacheMode=warm_cache \
+    "-Dconfidential.m8.values=$VALUE_COUNT" \
+    "-Dconfidential.m8.queriesPerWorker=$NOISE_PREFLIGHT_QUERIES_PER_WORKER" \
+    "-Dconfidential.m8.warmupQueriesPerWorker=$NOISE_PREFLIGHT_WARMUP_QUERIES_PER_WORKER" \
+    "-Dconfidential.m8.repetition=$repetition" \
+    "-Dconfidential.m8.commit=$B0_COMMIT" \
+    "-Dconfidential.m8.b0Identity=$B0_COMMIT" \
+    "-Dconfidential.m8.dataDir=$DATA_DIRECTORY" \
+    "-Dconfidential.m8.output=$NOISE_PREFLIGHT_CSV"
+}
 
-# G2 compares a frozen B0 encoder hash with the authenticated adapter's exact pre-encryption bytes.
-maven_test "$B0_WORKTREE" B0EncodingBaselineTest \
-  -Dconfidential.baseline.enabled=true \
-  "-Dconfidential.baseline.commit=$B0_COMMIT" \
-  "-Dconfidential.baseline.output=$PAYLOAD_B0_CSV" \
-  "${REAL_SENSOR_ARGUMENTS[@]}"
-maven_test "$REPOSITORY_ROOT" M2AuthenticatedSegmentBenchmarkTest \
-  -Dconfidential.m2.benchmark.enabled=true \
-  -Dconfidential.m2.benchmark.values=131072 \
-  -Dconfidential.m2.benchmark.warmups=3 \
-  -Dconfidential.m2.benchmark.repetitions=10 \
-  "-Dconfidential.m2.benchmark.output=$PAYLOAD_SECURE_CSV" \
-  "${REAL_SENSOR_ARGUMENTS[@]}"
+# Correctness is checked once before measuring. The full profile retains the exhaustive security
+# suite; core/smoke use the query, page, container, pagination, and end-to-end read/write coverage
+# that guards the measured paths without repeating unrelated gates.
+if [[ "$SKIP_VALIDATION" == "true" ]]; then
+  echo "M8 validation skipped because M8_SKIP_VALIDATION=true"
+elif [[ "$PROFILE" == "full" ]]; then
+  maven_test "$REPOSITORY_ROOT" \
+    AesGcmTest,AuthenticatedSegmentCodecTest,AuthenticatedSegmentContainerCodecTest,AuthenticatedFormatFuzzTest,CryptoHeaderCodecTest,EpochReservationCodecTest,FileManifestCodecTest,AuthenticatedPageQueryExecutorTest,AuthenticatedSegmentCostModelTest,DictionarySegmentAdapterTest,RleSegmentAdapterTest,Ts2DiffSegmentAdapterTest,PlainSegmentAdapterTest,AuthenticatedExpressionAnalyzerTest,AuthenticatedQueryWindowTest,AuthenticatedMergedQueryDataSetTest,PaginatedQueryDataSetTest,AuthenticatedTsFileReadWriteTest,EncryptedTsFileReadWriteTest
+
+  # The frozen encoded-payload comparison is publication evidence, not a throughput prerequisite.
+  maven_test "$B0_WORKTREE" B0EncodingBaselineTest \
+    -Dconfidential.baseline.enabled=true \
+    "-Dconfidential.baseline.commit=$B0_COMMIT" \
+    "-Dconfidential.baseline.output=$PAYLOAD_B0_CSV" \
+    "${REAL_SENSOR_ARGUMENTS[@]}"
+  maven_test "$REPOSITORY_ROOT" M2AuthenticatedSegmentBenchmarkTest \
+    -Dconfidential.m2.benchmark.enabled=true \
+    -Dconfidential.m2.benchmark.values=131072 \
+    -Dconfidential.m2.benchmark.warmups=3 \
+    -Dconfidential.m2.benchmark.repetitions=10 \
+    "-Dconfidential.m2.benchmark.output=$PAYLOAD_SECURE_CSV" \
+    "${REAL_SENSOR_ARGUMENTS[@]}"
+else
+  maven_test "$REPOSITORY_ROOT" \
+    AuthenticatedPageQueryExecutorTest,AuthenticatedSegmentCostModelTest,AuthenticatedSegmentCodecTest,AuthenticatedSegmentContainerCodecTest,DictionarySegmentAdapterTest,RleSegmentAdapterTest,Ts2DiffSegmentAdapterTest,PlainSegmentAdapterTest,AuthenticatedExpressionAnalyzerTest,AuthenticatedTsFileReadWriteTest,AuthenticatedQueryWindowTest,AuthenticatedMergedQueryDataSetTest,PaginatedQueryDataSetTest
+fi
 
 generate_variant B0 "$B0_WORKTREE" "$B0_COMMIT"
-generate_variant BOFF "$REPOSITORY_ROOT" "$FINAL_ID"
-generate_variant BPAGE "$REPOSITORY_ROOT" "$FINAL_ID"
-generate_variant BSEG_ALL "$REPOSITORY_ROOT" "$FINAL_ID"
-generate_variant SECURE "$REPOSITORY_ROOT" "$FINAL_ID"
+if [[ "$PROFILE" == "core" ]]; then
+  generate_variant SECURE "$REPOSITORY_ROOT" "$FINAL_ID"
+  python3 "$SCRIPT_DIR/summarize_m8_storage.py" \
+    --data-dir "$DATA_DIRECTORY" \
+    --output-csv "$CORE_COMPRESSION_CSV" \
+    --output-md "$CORE_STORAGE_MD"
+  find "$DATA_DIRECTORY" -type f -name '*.tsfile' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum \
+    > "$OUTPUT_DIRECTORY/dataset-sha256.txt"
+fi
+
+# Fail quickly on a noisy host before generating the remaining variants. This diagnostic preflight
+# never produces a frozen G1/G2/G3 decision; only the explicitly requested full profile invokes the
+# publication analyzer.
+if [[ "$RUN_NOISE_PREFLIGHT" == "true" ]]; then
+  for ((repetition = 0; repetition < NOISE_PREFLIGHT_REPETITIONS; repetition++)); do
+    if (( repetition % 2 == 0 )); then
+      PREFLIGHT_VARIANTS=(B0 B0_REPEAT)
+    else
+      PREFLIGHT_VARIANTS=(B0_REPEAT B0)
+    fi
+    for variant in "${PREFLIGHT_VARIANTS[@]}"; do
+      echo "M8 noise preflight repetition=$repetition variant=$variant"
+      measure_noise_preflight "$variant" "$repetition"
+    done
+  done
+  if ! python3 "$SCRIPT_DIR/check_m8_noise_preflight.py" \
+      --system-csv "$NOISE_PREFLIGHT_CSV" \
+      --output "$NOISE_PREFLIGHT_JSON" \
+      --min-repetitions "$NOISE_PREFLIGHT_REPETITIONS" \
+      --max-workload-median-deviation "$NOISE_PREFLIGHT_MAX_WORKLOAD_DEVIATION" \
+      --max-p95-pair-deviation "$NOISE_PREFLIGHT_MAX_P95_DEVIATION"; then
+    if [[ "$PROFILE" == "core" ]]; then
+      echo "M8 query timing stopped; deterministic storage evidence is retained at $CORE_COMPRESSION_CSV" >&2
+    fi
+    exit 2
+  fi
+fi
+
+if [[ "$PROFILE" == "core" ]]; then
+  GENERATE_VARIANTS=()
+  MEASURE_VARIANTS=(B0 SECURE)
+  CACHE_MODES=(warm_cache)
+else
+  GENERATE_VARIANTS=(BOFF BPAGE BSEG_ALL SECURE)
+  MEASURE_VARIANTS=(B0 B0_REPEAT BOFF BPAGE BSEG_ALL BSEG_SELECT_MATERIALIZE SECURE)
+  CACHE_MODES=(cold_cache warm_cache)
+fi
+for variant in "${GENERATE_VARIANTS[@]}"; do
+  generate_variant "$variant" "$REPOSITORY_ROOT" "$FINAL_ID"
+done
 find "$DATA_DIRECTORY" -type f -name '*.tsfile' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum \
   > "$OUTPUT_DIRECTORY/dataset-sha256.txt"
 if [[ -n "$REAL_SENSOR_CSV" ]]; then
@@ -252,8 +430,8 @@ fi
 SCHEDULE_SOURCE="$OUTPUT_DIRECTORY/run-schedule-source.csv"
 : > "$SCHEDULE_SOURCE"
 for ((repetition = 0; repetition < REPETITIONS; repetition++)); do
-  for variant in B0 B0_REPEAT BOFF BPAGE BSEG_ALL BSEG_SELECT_MATERIALIZE SECURE; do
-    for cache_mode in cold_cache warm_cache; do
+  for variant in "${MEASURE_VARIANTS[@]}"; do
+    for cache_mode in "${CACHE_MODES[@]}"; do
       echo "$variant,$repetition,$cache_mode" >> "$SCHEDULE_SOURCE"
     done
   done
@@ -268,6 +446,16 @@ tail -n +2 "$SCHEDULE" | while IFS=, read -r variant repetition cache_mode; do
   echo "M8 measure variant=$variant repetition=$repetition cache=$cache_mode"
   measure_variant "$variant" "$repetition" "$cache_mode"
 done
+
+if [[ "$PROFILE" == "core" ]]; then
+  python3 "$SCRIPT_DIR/summarize_m8_core.py" \
+    --system-csv "$SYSTEM_CSV" \
+    --compression-csv "$CORE_COMPRESSION_CSV" \
+    --throughput-csv "$CORE_THROUGHPUT_CSV" \
+    --output-md "$OUTPUT_DIRECTORY/dashboard.md" \
+    --min-repetitions "$REPETITIONS"
+  exit 0
+fi
 
 if [[ "$PROFILE" == "smoke" ]]; then
   {

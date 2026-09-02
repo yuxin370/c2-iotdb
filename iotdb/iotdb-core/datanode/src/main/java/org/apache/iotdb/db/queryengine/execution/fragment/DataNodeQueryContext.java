@@ -27,11 +27,14 @@ import org.apache.iotdb.db.i18n.DataNodeQueryMessages;
 import org.apache.iotdb.db.protocol.client.ConfigNodeClient;
 import org.apache.iotdb.db.protocol.client.ConfigNodeClientManager;
 import org.apache.iotdb.db.protocol.client.ConfigNodeInfo;
+import org.apache.iotdb.db.queryengine.common.QueryId;
 import org.apache.iotdb.db.queryengine.plan.relational.metadata.DeviceEntry;
 import org.apache.iotdb.db.queryengine.plan.relational.metadata.fetcher.cache.TableDeviceSchemaCache;
+import org.apache.iotdb.db.storageengine.dataregion.security.ConfidentialQueryMetricsService;
 
 import org.apache.thrift.TException;
 import org.apache.tsfile.read.TimeValuePair;
+import org.apache.tsfile.read.telemetry.QueryExecutionTelemetry;
 import org.apache.tsfile.utils.Pair;
 
 import javax.annotation.concurrent.GuardedBy;
@@ -67,6 +70,10 @@ public class DataNodeQueryContext {
 
   private final AtomicInteger dataNodeFINum;
 
+  private final String confidentialQueryId;
+
+  private final QueryExecutionTelemetry queryExecutionTelemetry;
+
   // Used for TableModel information table_disk_usage scan
   @GuardedBy("lock")
   private Map<String, List<TTableInfo>> databaseTableInfoMap;
@@ -76,9 +83,25 @@ public class DataNodeQueryContext {
   private final ReentrantLock lock = new ReentrantLock();
 
   public DataNodeQueryContext(int dataNodeFINum) {
+    this(null, dataNodeFINum);
+  }
+
+  public DataNodeQueryContext(QueryId queryId, int dataNodeFINum) {
     this.uncachedPathToSeriesScanInfo = new ConcurrentHashMap<>();
     this.dataNodeFINum = new AtomicInteger(dataNodeFINum);
     this.deviceCountAndMeasurementValues = new HashMap<>();
+    this.confidentialQueryId = queryId == null ? null : queryId.getId();
+    if (confidentialQueryId != null) {
+      ConfidentialQueryMetricsService.getInstance().dataNodeExecutionStarted(confidentialQueryId);
+    }
+    this.queryExecutionTelemetry =
+        confidentialQueryId == null
+            ? QueryExecutionTelemetry.NONE
+            : ConfidentialQueryMetricsService.getInstance().telemetryFor(confidentialQueryId);
+  }
+
+  public QueryExecutionTelemetry getQueryExecutionTelemetry() {
+    return queryExecutionTelemetry;
   }
 
   public boolean unCached(PartialPath path) {
@@ -164,7 +187,11 @@ public class DataNodeQueryContext {
   }
 
   public int decreaseDataNodeFINum() {
-    return dataNodeFINum.decrementAndGet();
+    int remaining = dataNodeFINum.decrementAndGet();
+    if (remaining == 0 && confidentialQueryId != null) {
+      ConfidentialQueryMetricsService.getInstance().dataNodeExecutionCompleted(confidentialQueryId);
+    }
+    return remaining;
   }
 
   public void lock(boolean isDeviceInMultiRegion) {

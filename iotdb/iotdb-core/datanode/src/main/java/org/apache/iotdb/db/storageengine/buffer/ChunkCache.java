@@ -31,6 +31,7 @@ import org.apache.iotdb.db.queryengine.execution.fragment.QueryContext;
 import org.apache.iotdb.db.queryengine.metric.ChunkCacheMetrics;
 import org.apache.iotdb.db.queryengine.metric.SeriesScanCostMetricSet;
 import org.apache.iotdb.db.storageengine.dataregion.read.control.FileReaderManager;
+import org.apache.iotdb.db.storageengine.dataregion.security.ConfidentialChunkCachePolicy;
 import org.apache.iotdb.db.storageengine.dataregion.tsfile.TsFileID;
 
 import com.github.benmanes.caffeine.cache.Cache;
@@ -40,13 +41,16 @@ import org.apache.tsfile.file.metadata.statistics.Statistics;
 import org.apache.tsfile.read.TsFileSequenceReader;
 import org.apache.tsfile.read.common.Chunk;
 import org.apache.tsfile.read.common.TimeRange;
+import org.apache.tsfile.read.telemetry.QueryExecutionTelemetry;
 import org.apache.tsfile.utils.RamUsageEstimator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.function.LongConsumer;
 
@@ -72,6 +76,9 @@ public class ChunkCache {
 
   // to save memory footprint, we don't save measurementId in ChunkHeader of Chunk
   private final Cache<ChunkCacheKey, Chunk> lruCache;
+
+  /** Security classification only; authenticated plaintext chunks are never cached here. */
+  private final Map<AuthenticatedFileKey, Boolean> authenticatedFiles = new ConcurrentHashMap<>();
 
   static {
     CACHE_MEMORY_BLOCK =
@@ -122,7 +129,8 @@ public class ChunkCache {
         emptyConsumer,
         emptyConsumer,
         emptyConsumer,
-        false);
+        false,
+        QueryExecutionTelemetry.NONE);
   }
 
   public Chunk get(
@@ -145,7 +153,8 @@ public class ChunkCache {
         ioSizeRecorder,
         cacheHitAdder,
         cacheMissAdder,
-        queryContext.isExternalTsFileScan());
+        queryContext.isExternalTsFileScan(),
+        queryContext.getQueryExecutionTelemetry());
   }
 
   private Chunk get(
@@ -156,17 +165,35 @@ public class ChunkCache {
       LongConsumer ioSizeRecorder,
       LongConsumer cacheHitAdder,
       LongConsumer cacheMissAdder,
-      boolean externalTsFile)
+      boolean externalTsFile,
+      QueryExecutionTelemetry queryTelemetry)
       throws IOException {
     long startTime = System.nanoTime();
-    ChunkLoader chunkLoader = new ChunkLoader(ioSizeRecorder, externalTsFile);
+    ChunkLoader chunkLoader = new ChunkLoader(ioSizeRecorder, externalTsFile, queryTelemetry);
     try {
-      if (!CACHE_ENABLE || externalTsFile) {
+      if (!CACHE_ENABLE || externalTsFile || ConfidentialChunkCachePolicy.isConfiguredBypass()) {
+        Chunk chunk = chunkLoader.apply(chunkCacheKey);
+        return constructChunk(chunk, timeRangeList, chunkStatistic);
+      }
+      AuthenticatedFileKey fileKey =
+          new AuthenticatedFileKey(chunkCacheKey.filePath, chunkCacheKey.tsFileID);
+      Boolean authenticated = authenticatedFiles.get(fileKey);
+      if (authenticated == null) {
+        authenticated = chunkLoader.isAuthenticated(chunkCacheKey);
+        Boolean previous = authenticatedFiles.putIfAbsent(fileKey, authenticated);
+        if (previous != null) {
+          authenticated = previous;
+        }
+      }
+      if (ConfidentialChunkCachePolicy.shouldBypass(authenticated)) {
         Chunk chunk = chunkLoader.apply(chunkCacheKey);
         return constructChunk(chunk, timeRangeList, chunkStatistic);
       }
 
+      queryTelemetry.recordChunkCacheLookup();
       Chunk chunk = lruCache.get(chunkCacheKey, chunkLoader);
+      boolean cacheHit = !chunkLoader.isCacheMiss();
+      queryTelemetry.recordChunkCacheResult(cacheHit, cacheHit ? chunk.getData().remaining() : 0);
 
       if (debug) {
         DEBUG_LOGGER.info(StorageEngineMessages.GET_CHUNK_FROM_CACHE, chunkCacheKey);
@@ -218,6 +245,7 @@ public class ChunkCache {
   public void clear() {
     lruCache.invalidateAll();
     lruCache.cleanUp();
+    authenticatedFiles.clear();
   }
 
   @TestOnly
@@ -301,10 +329,16 @@ public class ChunkCache {
     private boolean cacheMiss = false;
     private final LongConsumer ioSizeRecorder;
     private final boolean externalTsFile;
+    private final QueryExecutionTelemetry queryTelemetry;
+    private TsFileSequenceReader resolvedReader;
 
-    private ChunkLoader(LongConsumer ioSizeRecorder, boolean externalTsFile) {
+    private ChunkLoader(
+        LongConsumer ioSizeRecorder,
+        boolean externalTsFile,
+        QueryExecutionTelemetry queryTelemetry) {
       this.ioSizeRecorder = ioSizeRecorder;
       this.externalTsFile = externalTsFile;
+      this.queryTelemetry = queryTelemetry;
     }
 
     @Override
@@ -313,10 +347,8 @@ public class ChunkCache {
       long startTime = System.nanoTime();
       try {
         cacheMiss = true;
-        TsFileSequenceReader reader =
-            FileReaderManager.getInstance()
-                .get(key.getFilePath(), key.tsFileID, key.closed, ioSizeRecorder, externalTsFile);
-        Chunk chunk = reader.readMemChunk(key.offsetOfChunkHeader, ioSizeRecorder);
+        TsFileSequenceReader reader = reader(key);
+        Chunk chunk = reader.readMemChunk(key.offsetOfChunkHeader, ioSizeRecorder, queryTelemetry);
         // to save memory footprint, we don't save measurementId in ChunkHeader of Chunk
         chunk.getHeader().setMeasurementID(null);
         return chunk;
@@ -330,6 +362,47 @@ public class ChunkCache {
 
     public boolean isCacheMiss() {
       return cacheMiss;
+    }
+
+    private boolean isAuthenticated(ChunkCacheKey key) throws IOException {
+      return reader(key).isAuthenticatedSegmentsEnabled();
+    }
+
+    private TsFileSequenceReader reader(ChunkCacheKey key) throws IOException {
+      if (resolvedReader == null) {
+        resolvedReader =
+            FileReaderManager.getInstance()
+                .get(key.getFilePath(), key.tsFileID, key.closed, ioSizeRecorder, externalTsFile);
+      }
+      return resolvedReader;
+    }
+  }
+
+  private static final class AuthenticatedFileKey {
+
+    private final String path;
+    private final TsFileID tsFileID;
+
+    private AuthenticatedFileKey(String path, TsFileID tsFileID) {
+      this.path = path;
+      this.tsFileID = tsFileID;
+    }
+
+    @Override
+    public boolean equals(Object other) {
+      if (this == other) {
+        return true;
+      }
+      if (!(other instanceof AuthenticatedFileKey)) {
+        return false;
+      }
+      AuthenticatedFileKey that = (AuthenticatedFileKey) other;
+      return Objects.equals(path, that.path) && Objects.equals(tsFileID, that.tsFileID);
+    }
+
+    @Override
+    public int hashCode() {
+      return Objects.hash(path, tsFileID);
     }
   }
 

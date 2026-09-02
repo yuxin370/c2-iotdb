@@ -24,7 +24,7 @@ import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.read.common.block.TsBlockBuilder;
 import org.apache.tsfile.read.common.block.column.BooleanColumn;
 import org.apache.tsfile.read.common.block.column.DeltaEncodedColumn;
-import org.apache.tsfile.read.common.block.column.DictionaryColumn;
+import org.apache.tsfile.read.common.block.column.SegmentedColumn;
 import org.apache.tsfile.utils.BytesUtils;
 import org.junit.Test;
 
@@ -32,13 +32,12 @@ import java.util.Collections;
 import java.util.Optional;
 
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 public class FilterAndProjectOperatorTest {
 
   @Test
-  public void testFilteringRetainsDeltaDictionaryView() {
+  public void testFilteringRetainsDeltaRegions() {
     byte[] packedResiduals = new byte[1];
     BytesUtils.intToBytes(0, packedResiduals, 0, 2);
     BytesUtils.intToBytes(1, packedResiduals, 2, 2);
@@ -59,12 +58,11 @@ public class FilterAndProjectOperatorTest {
     Column result = builder.getValueColumnBuilders()[0].build();
 
     assertEquals(2, selectedCount);
-    assertTrue(result instanceof DictionaryColumn);
-    DictionaryColumn dictionary = (DictionaryColumn) result;
-    assertSame(delta, dictionary.getDictionary());
-    assertEquals(delta.getPositionCount(), dictionary.getRawIds().length);
-    assertEquals(0, dictionary.getId(0));
-    assertEquals(2, dictionary.getId(1));
+    assertTrue(result instanceof SegmentedColumn);
+    SegmentedColumn segmented = (SegmentedColumn) result;
+    assertEquals(2, segmented.getSegmentCount());
+    assertTrue(segmented.getSegment(0) instanceof DeltaEncodedColumn);
+    assertTrue(segmented.getSegment(1) instanceof DeltaEncodedColumn);
     assertEquals(100, result.getInt(0));
     assertEquals(109, result.getInt(1));
   }

@@ -22,6 +22,7 @@ package org.apache.iotdb.db.storageengine.dataregion.wal.recover.file;
 import org.apache.iotdb.db.exception.DataRegionException;
 import org.apache.iotdb.db.i18n.StorageEngineMessages;
 import org.apache.iotdb.db.pipe.agent.PipeDataNodeAgent;
+import org.apache.iotdb.db.storageengine.dataregion.security.AuthenticatedTsFileAccess;
 import org.apache.iotdb.db.storageengine.dataregion.tsfile.TsFileResource;
 import org.apache.iotdb.db.storageengine.dataregion.utils.TsFileResourceUtils;
 import org.apache.iotdb.db.utils.EncryptDBUtils;
@@ -82,25 +83,27 @@ public abstract class AbstractTsFileRecoverPerformer implements Closeable {
     }
 
     writer =
-        new RestorableTsFileIOWriter(
+        AuthenticatedTsFileAccess.openRestorableWriter(
             tsFile, EncryptDBUtils.getFirstEncryptParamFromTSFilePath(tsFile.getAbsolutePath()));
     if (writer.hasCrashed()) {
       byte versionNumber;
       try (TsFileSequenceReader sequenceReader =
-          new TsFileSequenceReader(
+          AuthenticatedTsFileAccess.openReader(
               tsFile.getAbsolutePath(),
+              null,
               EncryptDBUtils.getFirstEncryptParamFromTSFilePath(tsFile.getAbsolutePath()))) {
         versionNumber = sequenceReader.readVersionNumber();
       } catch (NotCompatibleTsFileException e) {
         versionNumber = -1;
       }
 
-      if (versionNumber != TSFileConfig.VERSION_NUMBER) {
+      if (versionNumber != TSFileConfig.VERSION_NUMBER
+          && versionNumber != TSFileConfig.VERSION_NUMBER_V5) {
         // cannot rewrite a file with V3 header, delete it first
         writer.close();
         tsFile.delete();
         writer =
-            new RestorableTsFileIOWriter(
+            AuthenticatedTsFileAccess.openRestorableWriter(
                 tsFile,
                 EncryptDBUtils.getFirstEncryptParamFromTSFilePath(tsFile.getAbsolutePath()));
       }

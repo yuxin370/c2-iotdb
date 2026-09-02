@@ -44,12 +44,15 @@ import org.apache.tsfile.read.common.block.TsBlockBuilder;
 import org.apache.tsfile.read.common.block.column.RunLengthEncodedColumn;
 import org.apache.tsfile.read.common.block.column.SegmentedColumnBuilder;
 import org.apache.tsfile.read.common.block.column.TimeColumnBuilder;
+import org.apache.tsfile.read.filter.basic.EncodedColumnFilterUtils;
+import org.apache.tsfile.read.telemetry.ColumnEncodingClassifier;
 import org.apache.tsfile.utils.Pair;
 import org.apache.tsfile.utils.RamUsageEstimator;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.OptionalInt;
+import java.util.Set;
 
 public class FilterAndProjectOperator implements ProcessOperator {
 
@@ -164,6 +167,7 @@ public class FilterAndProjectOperator implements ProcessOperator {
     filterOutputTransformer.tryEvaluate();
 
     Column filterColumn = filterOutputTransformer.getColumn();
+    recordEncodedMode(input, filterColumn, "Filter", "predicate_materialized");
 
     // reuse this builder
     filterTsBlockBuilder.reset();
@@ -213,9 +217,18 @@ public class FilterAndProjectOperator implements ProcessOperator {
       Column filterColumn,
       ColumnBuilder[] columnBuilders,
       int positionCount) {
-    SelectedPositions selection = collectSelectedPositions(filterColumn, positionCount);
-    appendSelectedPositions(resultColumns, columnBuilders, selection);
-    return selection.size;
+    if (filterColumn.getPositionCount() != positionCount) {
+      throw new IllegalArgumentException("filter column position count mismatch");
+    }
+    int[] selectedCount = new int[1];
+    EncodedColumnFilterUtils.forEachSatisfyingRange(
+        filterColumn,
+        (column, position) -> column.getBoolean(position),
+        (offset, length) -> {
+          appendRange(resultColumns, columnBuilders, offset, length);
+          selectedCount[0] = Math.addExact(selectedCount[0], length);
+        });
+    return selectedCount[0];
   }
 
   private static int constructFilteredTsBlockPreservingEncoding(
@@ -225,41 +238,29 @@ public class FilterAndProjectOperator implements ProcessOperator {
       Column originTimeColumn,
       ColumnBuilder[] columnBuilders,
       int positionCount) {
-    SelectedPositions selection = collectSelectedPositions(filterColumn, positionCount);
-    for (int i = 0; i < selection.size; i++) {
-      timeBuilder.writeLong(originTimeColumn.getLong(selection.positions[i]));
+    if (filterColumn.getPositionCount() != positionCount
+        || originTimeColumn.getPositionCount() != positionCount) {
+      throw new IllegalArgumentException("filter/time column position count mismatch");
     }
-    appendSelectedPositions(resultColumns, columnBuilders, selection);
-    return selection.size;
+    int[] selectedCount = new int[1];
+    EncodedColumnFilterUtils.forEachSatisfyingRange(
+        filterColumn,
+        (column, position) -> column.getBoolean(position),
+        (offset, length) -> {
+          for (int position = offset; position < offset + length; position++) {
+            timeBuilder.writeLong(originTimeColumn.getLong(position));
+          }
+          appendRange(resultColumns, columnBuilders, offset, length);
+          selectedCount[0] = Math.addExact(selectedCount[0], length);
+        });
+    return selectedCount[0];
   }
 
-  private static SelectedPositions collectSelectedPositions(
-      Column filterColumn, int positionCount) {
-    int[] selectedPositions = new int[positionCount];
-    int selectedPositionCount = 0;
-    for (int position = 0; position < positionCount; position++) {
-      if (satisfy(filterColumn, position)) {
-        selectedPositions[selectedPositionCount++] = position;
-      }
-    }
-    return new SelectedPositions(selectedPositions, selectedPositionCount);
-  }
-
-  private static void appendSelectedPositions(
-      List<Column> resultColumns, ColumnBuilder[] columnBuilders, SelectedPositions selection) {
+  private static void appendRange(
+      List<Column> resultColumns, ColumnBuilder[] columnBuilders, int offset, int length) {
     for (int i = 0, n = resultColumns.size(); i < n; i++) {
       ((SegmentedColumnBuilder) columnBuilders[i])
-          .appendPositions(resultColumns.get(i), selection.positions, 0, selection.size);
-    }
-  }
-
-  private static final class SelectedPositions {
-    private final int[] positions;
-    private final int size;
-
-    private SelectedPositions(int[] positions, int size) {
-      this.positions = positions;
-      this.size = size;
+          .appendRange(resultColumns.get(i), offset, length);
     }
   }
 
@@ -331,10 +332,49 @@ public class FilterAndProjectOperator implements ProcessOperator {
     List<Column> resultColumns = new ArrayList<>();
     for (ColumnTransformer columnTransformer : projectOutputTransformerList) {
       columnTransformer.tryEvaluate();
-      resultColumns.add(columnTransformer.getColumn());
+      Column result = columnTransformer.getColumn();
+      recordEncodedMode(input, result, "Expression", "expression_materialized");
+      resultColumns.add(result);
     }
     return TsBlock.wrapBlocksWithoutCopy(
         positionCount, originTimeColumn, resultColumns.toArray(new Column[0]));
+  }
+
+  private void recordEncodedMode(
+      TsBlock input, Column output, String operatorType, String fallbackReason) {
+    if (!operatorContext.isConfidentialQueryTelemetryEnabled()) {
+      return;
+    }
+    Set<String> inputEncodings = new java.util.LinkedHashSet<>();
+    for (int index = 0; index < input.getValueColumnCount(); index++) {
+      inputEncodings.addAll(ColumnEncodingClassifier.encodedTypes(input.getColumn(index)));
+    }
+    Set<String> outputEncodings = ColumnEncodingClassifier.encodedTypes(output);
+    boolean firstMaterialization = true;
+    for (String encoding : inputEncodings) {
+      String mode;
+      String reason = "";
+      if (outputEncodings.contains(encoding)) {
+        mode = "DIRECT";
+      } else if (!outputEncodings.isEmpty()) {
+        mode = "PARTIAL";
+        reason = "encoded_representation_changed";
+      } else {
+        mode = "SCALAR_FALLBACK";
+        reason = fallbackReason;
+      }
+      boolean materialized = mode.equals("SCALAR_FALLBACK") && firstMaterialization;
+      operatorContext.recordEncodedOperator(
+          operatorType,
+          encoding,
+          mode,
+          reason,
+          materialized ? output.getPositionCount() : 0,
+          materialized ? output.getRetainedSizeInBytes() : 0);
+      if (materialized) {
+        firstMaterialization = false;
+      }
+    }
   }
 
   @Override

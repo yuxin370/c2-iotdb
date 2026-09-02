@@ -387,12 +387,14 @@ public class TreeSchemaAutoCreatorAndVerifier {
                 SchemaConstant.ALL_MATCH_SCOPE.serialize());
         final TShowDatabaseResp resp = configNodeClient.showDatabase(req);
 
-        for (final String databaseName : resp.getDatabaseInfoMap().keySet()) {
-          schemaCache.addAlreadySetDatabase(new PartialPath(databaseName));
-          databasesNeededToBeSet.removeIf(
-              database ->
-                  database.startsWith(databaseName)
-                      || databaseName.startsWith(database.getFullPath()));
+        if (resp.isSetDatabaseInfoMap()) {
+          for (final String databaseName : resp.getDatabaseInfoMap().keySet()) {
+            schemaCache.addAlreadySetDatabase(new PartialPath(databaseName));
+            databasesNeededToBeSet.removeIf(
+                database ->
+                    database.startsWith(databaseName)
+                        || databaseName.startsWith(database.getFullPath()));
+          }
         }
       } catch (IOException | TException | ClientManagerException e) {
         throw new LoadFileException(e);

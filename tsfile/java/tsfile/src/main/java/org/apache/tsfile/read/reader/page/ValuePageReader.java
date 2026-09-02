@@ -25,12 +25,15 @@ import org.apache.tsfile.encoding.decoder.Decoder;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.file.header.PageHeader;
 import org.apache.tsfile.file.metadata.statistics.Statistics;
+import org.apache.tsfile.read.CompressedDomainReadConfig;
 import org.apache.tsfile.read.common.BatchData;
 import org.apache.tsfile.read.common.BatchDataFactory;
 import org.apache.tsfile.read.common.TimeRange;
 import org.apache.tsfile.read.common.block.column.BinaryColumnBuilder;
 import org.apache.tsfile.read.common.block.column.SegmentedColumnBuilder;
 import org.apache.tsfile.read.filter.basic.Filter;
+import org.apache.tsfile.read.telemetry.ColumnEncodingClassifier;
+import org.apache.tsfile.read.telemetry.QueryExecutionTelemetry;
 import org.apache.tsfile.utils.Binary;
 import org.apache.tsfile.utils.ReadWriteIOUtils;
 import org.apache.tsfile.utils.TsPrimitiveType;
@@ -66,6 +69,12 @@ public class ValuePageReader {
   private int deleteCursor = 0;
 
   private LazyLoadPageData lazyLoadPageData;
+
+  private QueryExecutionTelemetry queryTelemetry = QueryExecutionTelemetry.NONE;
+
+  void setQueryExecutionTelemetry(QueryExecutionTelemetry queryTelemetry) {
+    this.queryTelemetry = java.util.Objects.requireNonNull(queryTelemetry, "queryTelemetry");
+  }
 
   public ValuePageReader(
       PageHeader pageHeader, ByteBuffer pageData, TSDataType dataType, Decoder valueDecoder) {
@@ -633,7 +642,8 @@ public class ValuePageReader {
   }
 
   boolean supportsDirectColumnDecode() {
-    return valueDecoder.supportsDirectColumnDecode();
+    return CompressedDomainReadConfig.isCompressedDomainEnabled()
+        && valueDecoder.supportsDirectColumnDecode();
   }
 
   private boolean canWriteDirectColumnSegments(ColumnBuilder columnBuilder) {
@@ -728,7 +738,16 @@ public class ValuePageReader {
   }
 
   private Column readNextDirectColumn() throws IOException {
-    return valueDecoder.readColumn(valueBuffer, dataType);
+    int encodedStart = valueBuffer.position();
+    long startNanos = System.nanoTime();
+    Column result = valueDecoder.readColumn(valueBuffer, dataType);
+    long elapsedNanos = System.nanoTime() - startNanos;
+    if (queryTelemetry != QueryExecutionTelemetry.NONE
+        && !ColumnEncodingClassifier.encodedTypes(result).isEmpty()) {
+      queryTelemetry.recordLightweightDecode(valueBuffer.position() - encodedStart, elapsedNanos);
+      queryTelemetry.recordCompColumnConstruction(result.getRetainedSizeInBytes(), elapsedNanos);
+    }
+    return result;
   }
 
   private boolean shouldKeep(int rowIndex, boolean[] keepCurrentRow) {

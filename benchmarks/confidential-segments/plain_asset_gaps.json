@@ -1,0 +1,138 @@
+{
+  "schema_version": "CCDB-PAPER-PLAIN-ASSET-GAPS-2",
+  "checked_at": "2026-08-25",
+  "scan_roots": [
+    "/home/tangyuxin",
+    "/mnt/nvme2/home/tangyuxin"
+  ],
+  "independent_candidate_sets_found": 4,
+  "note": "The complete remote sequence and unsequence trees were copied and hash-verified. Q1-Q10 now pass the frozen result contract for every variant. QT1-QT3 pass with the declared 0.005 Uncompressed-oracle tolerance required by the original generator's four-decimal PLAIN values versus IoTDB FLOAT RLE float_precision=2; the three encoded variants additionally pass the strict CompressIoTDB peer check.",
+  "remote_candidate_scan": {
+    "host": "10.77.40.44",
+    "port": 2017,
+    "root": "/media/backups/home/tangyuxin/dataset_real_world/sequence/data/datanode/data",
+    "status": "COPIED_HASH_VERIFIED_AND_QUERY_CONTRACT_VALIDATED",
+    "excluded_database": "root.lr_plain-bad",
+    "datasets": {
+      "root.air_plain": {
+        "sequence_tsfiles": 23,
+        "unsequence_tsfiles": 14,
+        "resource_count": 37,
+        "tsfile_bytes": 17856089
+      },
+      "root.amp_plain": {
+        "sequence_tsfiles": 5,
+        "unsequence_tsfiles": 13,
+        "resource_count": 18,
+        "tsfile_bytes": 322674231
+      },
+      "root.cm_plain": {
+        "sequence_tsfiles": 5,
+        "unsequence_tsfiles": 0,
+        "resource_count": 5,
+        "tsfile_bytes": 1526213263
+      },
+      "root.lr_plain": {
+        "sequence_tsfiles": 6,
+        "unsequence_tsfiles": 17,
+        "resource_count": 23,
+        "tsfile_bytes": 1538375769
+      },
+      "root.sg_plain": {
+        "sequence_tsfiles": 6,
+        "unsequence_tsfiles": 5,
+        "resource_count": 11,
+        "tsfile_bytes": 1170208203
+      }
+    }
+  },
+  "canonical_local_copy": {
+    "path": "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/datasets/uncompressed",
+    "layout": [
+      "sequence",
+      "unsequence"
+    ],
+    "status": "REMOTE_HASHES_MATCH",
+    "zero_length_files": 0,
+    "bad_named_paths": 0,
+    "tsfile_set_digests": {
+      "root.air_plain": "eca233cb5fcc0d22874246dc94f3babd062427dcf7bf133e3e29c3410a800328",
+      "root.amp_plain": "01d366396c4d320b2b2ce10d79bfde7603f86cfefe135146fff27b55b037f34d",
+      "root.cm_plain": "3aaef33d107a785ebc84ddd7de2b2368ce4de346a9e8b189aabce8e246e9a35a",
+      "root.lr_plain": "7b0d44772adb2c00f8d1ef51add5c298aa481872d4070b9072988121259a8dd8",
+      "root.sg_plain": "0c1899d7ab13e7e98b68fa6cc8a4339d5bc71bb4dbd9a0ea10d24ba162e9eb13"
+    }
+  },
+  "provided_asset_scan": {
+    "path": "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/uncompressed",
+    "zero_length_files": 0,
+    "unexpected_files": 0,
+    "datasets": {
+      "root.air_plain": {
+        "tsfile_count": 23,
+        "resource_count": 23,
+        "content_status": "REMOTE_SEQUENCE_COMPONENT_ONLY_PREVIOUSLY_MISMATCHED"
+      },
+      "root.amp_plain": {
+        "tsfile_count": 5,
+        "resource_count": 5,
+        "content_status": "REMOTE_SEQUENCE_COMPONENT_ONLY_PREVIOUSLY_MISMATCHED"
+      },
+      "root.cm_plain": {
+        "tsfile_count": 5,
+        "resource_count": 5,
+        "content_status": "REMOTE_COMPLETE_SET_PREVIOUSLY_MATCHED"
+      },
+      "root.lr_plain": {
+        "tsfile_count": 6,
+        "resource_count": 6,
+        "content_status": "REMOTE_SEQUENCE_COMPONENT_ONLY"
+      },
+      "root.sg_plain": {
+        "tsfile_count": 6,
+        "resource_count": 6,
+        "content_status": "REMOTE_SEQUENCE_COMPONENT_ONLY_PREVIOUSLY_MISMATCHED"
+      }
+    }
+  },
+  "datasets": [
+    {
+      "dataset": "WF",
+      "compressed_database": "root.air",
+      "plain_database": "root.air_plain",
+      "status": "QUERY_CONTRACT_MATCHED",
+      "evidence": "Q1 and Q2 pass the four-variant correctness gate in correctness-paper-paired-v5-20260825."
+    },
+    {
+      "dataset": "AMPds",
+      "compressed_database": "root.amp",
+      "plain_database": "root.amp_plain",
+      "status": "QUERY_CONTRACT_MATCHED"
+    },
+    {
+      "dataset": "CM",
+      "compressed_database": "root.cm",
+      "plain_database": "root.cm_plain",
+      "status": "QUERY_CONTRACT_MATCHED"
+    },
+    {
+      "dataset": "LR",
+      "compressed_database": "root.lr",
+      "plain_database": "root.lr_plain",
+      "status": "QUERY_CONTRACT_MATCHED"
+    },
+    {
+      "dataset": "SG",
+      "compressed_database": "root.sg",
+      "plain_database": "root.sg_plain",
+      "status": "QUERY_CONTRACT_MATCHED"
+    },
+    {
+      "dataset": "IoT-benchmark-five-sensor",
+      "compressed_database": "root.test_5",
+      "plain_database": "root.test_p_5",
+      "status": "MATCHED_WITH_DECLARED_RLE_QUANTIZATION",
+      "evidence": "QT1-QT3 pass the 0.005 Uncompressed-oracle tolerance and strict encoded-peer comparison in correctness-paper-paired-v5-20260825."
+    }
+  ]
+}

@@ -20,24 +20,14 @@
 package org.apache.tsfile.read;
 
 import org.apache.tsfile.annotations.TsFileApi;
-import org.apache.tsfile.encoding.segment.QueryIntent;
-import org.apache.tsfile.encrypt.segment.AuthenticatedQueryExecutionMode;
 import org.apache.tsfile.enums.TSDataType;
-import org.apache.tsfile.exception.filter.QueryFilterOptimizationException;
-import org.apache.tsfile.file.metadata.ChunkMetadata;
 import org.apache.tsfile.file.metadata.IDeviceID;
-import org.apache.tsfile.read.common.Path;
-import org.apache.tsfile.read.common.RowRecord;
-import org.apache.tsfile.read.common.TimeRange;
 import org.apache.tsfile.read.controller.CachedChunkLoaderImpl;
 import org.apache.tsfile.read.controller.IChunkLoader;
 import org.apache.tsfile.read.controller.IMetadataQuerier;
 import org.apache.tsfile.read.controller.MetadataQuerierByFileImpl;
-import org.apache.tsfile.read.expression.IExpression;
 import org.apache.tsfile.read.expression.QueryExpression;
-import org.apache.tsfile.read.expression.impl.GlobalTimeExpression;
-import org.apache.tsfile.read.expression.util.ExpressionOptimizer;
-import org.apache.tsfile.read.query.dataset.AuthenticatedQueryDataSet;
+import org.apache.tsfile.read.query.dataset.PaginatedQueryDataSet;
 import org.apache.tsfile.read.query.dataset.QueryDataSet;
 import org.apache.tsfile.read.query.executor.TsFileAggregation;
 import org.apache.tsfile.read.query.executor.TsFileAggregationExecutor;
@@ -48,20 +38,11 @@ import org.apache.tsfile.write.schema.MeasurementSchema;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
-import static org.apache.tsfile.read.AuthenticatedQueryExecutionReport.FallbackReason.CHUNK_LAYOUT_MISMATCH;
-import static org.apache.tsfile.read.AuthenticatedQueryExecutionReport.FallbackReason.CROSS_DEVICE_SELECTION;
-import static org.apache.tsfile.read.AuthenticatedQueryExecutionReport.FallbackReason.DELETION_REQUIRES_MATERIALIZATION;
-import static org.apache.tsfile.read.AuthenticatedQueryExecutionReport.FallbackReason.FORCED_ALL_MATERIALIZATION;
-import static org.apache.tsfile.read.AuthenticatedQueryExecutionReport.FallbackReason.NON_ALIGNED_LAYOUT;
-import static org.apache.tsfile.read.AuthenticatedQueryExecutionReport.FallbackReason.OPERATOR_REQUIRES_MATERIALIZATION;
 import static org.apache.tsfile.read.AuthenticatedQueryExecutionReport.FallbackReason.PARTITION_CONSTRAINT;
-import static org.apache.tsfile.read.AuthenticatedQueryExecutionReport.FallbackReason.SELECTIVE_EXECUTION_DECLINED;
-import static org.apache.tsfile.read.AuthenticatedQueryExecutionReport.FallbackReason.UNSUPPORTED_ENCODING;
 
 public class TsFileReader implements AutoCloseable {
 
@@ -69,6 +50,8 @@ public class TsFileReader implements AutoCloseable {
   private IMetadataQuerier metadataQuerier;
   private IChunkLoader chunkLoader;
   private TsFileExecutor tsfileExecutor;
+  private AuthenticatedQueryDispatcher authenticatedQueryDispatcher;
+  private AuthenticatedFallbackVerifier authenticatedFallbackVerifier;
   private AuthenticatedQueryExecutionReport lastQueryExecutionReport =
       AuthenticatedQueryExecutionReport.notExecuted();
 
@@ -83,6 +66,8 @@ public class TsFileReader implements AutoCloseable {
     this.metadataQuerier = new MetadataQuerierByFileImpl(fileReader);
     this.chunkLoader = new CachedChunkLoaderImpl(fileReader);
     this.tsfileExecutor = new TsFileExecutor(metadataQuerier, chunkLoader);
+    this.authenticatedQueryDispatcher = new AuthenticatedQueryDispatcher(fileReader);
+    this.authenticatedFallbackVerifier = new AuthenticatedFallbackVerifier(fileReader);
   }
 
   public QueryDataSet query(QueryExpression queryExpression) throws IOException {
@@ -90,70 +75,61 @@ public class TsFileReader implements AutoCloseable {
         fileReader.isAuthenticatedSegmentsEnabled()
             ? AuthenticatedQueryExecutionReport.notExecuted()
             : AuthenticatedQueryExecutionReport.featureOff();
-    QueryDataSet authenticated = tryExecuteAuthenticatedAligned(queryExpression);
+    if (fileReader.isAuthenticatedSegmentsEnabled()) {
+      fileReader.beginAuthenticatedSelectiveIo();
+    }
+    QueryDataSet authenticated =
+        tryExecuteAuthenticated(queryExpression, TsFileQueryOptions.builder().build());
     if (authenticated != null) {
       return authenticated;
     }
     if (fileReader.isAuthenticatedSegmentsEnabled()) {
-      // A fallback may otherwise return a lazy data set before a later page authenticates. Verify
-      // the complete committed generation before publishing any fallback data-set handle.
-      fileReader.verifyAllAuthenticatedPages();
+      // The legacy executor is lazy. Authenticate its complete query scope before publishing the
+      // handle, but never scan devices and chunks that this expression cannot reach.
+      authenticatedFallbackVerifier.verify(queryExpression);
     }
     return tsfileExecutor.execute(queryExpression);
   }
 
   /**
-   * Executes a public query with explicit scan order and pagination. Non-default options are
-   * applied inside the reader only after the complete authenticated result has been committed.
+   * Executes a public query with explicit scan order and pagination. Authenticated scans push the
+   * requested window into chunk/page traversal; other paths retain the bounded streaming wrapper.
    */
   public QueryDataSet query(QueryExpression queryExpression, TsFileQueryOptions options)
       throws IOException {
     if (options == null) {
       throw new IllegalArgumentException();
     }
-    boolean hasDeletions = !options.getDeletionIntervals().isEmpty();
     QueryDataSet source;
-    if (hasDeletions && fileReader.isAuthenticatedSegmentsEnabled()) {
-      authenticatedFallback(DELETION_REQUIRES_MATERIALIZATION);
-      // Deletion metadata is trusted by the caller but is not allowed to bypass v5 verification.
-      fileReader.verifyAllAuthenticatedPages();
-      source = tsfileExecutor.execute(queryExpression);
-    } else {
-      source = query(queryExpression);
-    }
-    List<RowRecord> rows = new ArrayList<>();
-    while (source.hasNext()) {
-      RowRecord row = source.next();
-      if (!isDeleted(row.getTimestamp(), options.getDeletionIntervals())) {
-        rows.add(row);
+    boolean sourceInRequestedOrder;
+    if (fileReader.isAuthenticatedSegmentsEnabled()) {
+      lastQueryExecutionReport = AuthenticatedQueryExecutionReport.notExecuted();
+      fileReader.beginAuthenticatedSelectiveIo();
+      source = tryExecuteAuthenticated(queryExpression, options);
+      if (source == null) {
+        authenticatedFallbackVerifier.verify(queryExpression);
+        source = tsfileExecutor.execute(queryExpression);
+        sourceInRequestedOrder = options.getScanOrder() == TsFileQueryOptions.ScanOrder.ASCENDING;
+      } else {
+        sourceInRequestedOrder = true;
       }
+    } else {
+      lastQueryExecutionReport = AuthenticatedQueryExecutionReport.featureOff();
+      source = tsfileExecutor.execute(queryExpression);
+      sourceInRequestedOrder = options.getScanOrder() == TsFileQueryOptions.ScanOrder.ASCENDING;
     }
-    rows.sort(
-        options.getScanOrder() == TsFileQueryOptions.ScanOrder.ASCENDING
-            ? java.util.Comparator.comparingLong(RowRecord::getTimestamp)
-            : java.util.Comparator.comparingLong(RowRecord::getTimestamp).reversed());
-    long start = Math.min(options.getOffset(), rows.size());
-    long selectedCount = Math.min(options.getLimit(), rows.size() - start);
-    long end = start + selectedCount;
-    List<RowRecord> selected =
-        new ArrayList<>(rows.subList(Math.toIntExact(start), Math.toIntExact(end)));
-    if (fileReader.isAuthenticatedSegmentsEnabled()
-        && lastQueryExecutionReport.getMode()
-            == AuthenticatedQueryExecutionReport.Mode.AUTHENTICATED_SELECTIVE_DIRECT) {
-      lastQueryExecutionReport =
-          AuthenticatedQueryExecutionReport.selective(
-              true,
-              lastQueryExecutionReport.getSelectedCiphertextBytes(),
-              lastQueryExecutionReport.getAvailableCiphertextBytes(),
-              lastQueryExecutionReport.getOpenedSegmentCount());
-    }
-    return new MaterializedQueryDataSet(
-        source.getPaths(), source.getDataTypes(), selected, options.getScanOrder());
+    return new PaginatedQueryDataSet(source, options, sourceInRequestedOrder);
   }
 
   /** Executes a single-series scalar aggregate in the TsFile query engine. */
   public TsFileAggregationResult aggregate(
       QueryExpression queryExpression, TsFileAggregation aggregation) throws IOException {
+    TsFileAggregationResult direct =
+        tryAuthenticatedCount(
+            queryExpression, aggregation, TsFileQueryOptions.builder().build(), null);
+    if (direct != null) {
+      return direct;
+    }
     return TsFileAggregationExecutor.execute(query(queryExpression), aggregation);
   }
 
@@ -164,6 +140,12 @@ public class TsFileReader implements AutoCloseable {
   public TsFileAggregationResult aggregate(
       QueryExpression queryExpression, TsFileAggregation aggregation, TSDataType declaredDataType)
       throws IOException {
+    TsFileAggregationResult direct =
+        tryAuthenticatedCount(
+            queryExpression, aggregation, TsFileQueryOptions.builder().build(), declaredDataType);
+    if (direct != null) {
+      return direct;
+    }
     return TsFileAggregationExecutor.execute(query(queryExpression), aggregation, declaredDataType);
   }
 
@@ -171,6 +153,11 @@ public class TsFileReader implements AutoCloseable {
   public TsFileAggregationResult aggregate(
       QueryExpression queryExpression, TsFileAggregation aggregation, TsFileQueryOptions options)
       throws IOException {
+    TsFileAggregationResult direct =
+        tryAuthenticatedCount(queryExpression, aggregation, options, null);
+    if (direct != null) {
+      return direct;
+    }
     return TsFileAggregationExecutor.execute(query(queryExpression, options), aggregation);
   }
 
@@ -181,126 +168,55 @@ public class TsFileReader implements AutoCloseable {
       TsFileQueryOptions options,
       TSDataType declaredDataType)
       throws IOException {
+    TsFileAggregationResult direct =
+        tryAuthenticatedCount(queryExpression, aggregation, options, declaredDataType);
+    if (direct != null) {
+      return direct;
+    }
     return TsFileAggregationExecutor.execute(
         query(queryExpression, options), aggregation, declaredDataType);
   }
 
-  private QueryDataSet tryExecuteAuthenticatedAligned(QueryExpression queryExpression)
+  private TsFileAggregationResult tryAuthenticatedCount(
+      QueryExpression queryExpression,
+      TsFileAggregation aggregation,
+      TsFileQueryOptions options,
+      TSDataType declaredDataType)
       throws IOException {
-    if (!fileReader.isAuthenticatedSegmentsEnabled()
-        || queryExpression == null
-        || queryExpression.getSelectedSeries() == null
-        || queryExpression.getSelectedSeries().isEmpty()) {
+    if (aggregation != TsFileAggregation.COUNT || !fileReader.isAuthenticatedSegmentsEnabled()) {
       return null;
     }
-    AuthenticatedQueryExecutionMode executionMode = fileReader.getAuthenticatedQueryExecutionMode();
-    if (executionMode == AuthenticatedQueryExecutionMode.FORCE_ALL_MATERIALIZE) {
-      return authenticatedFallback(FORCED_ALL_MATERIALIZATION);
+    lastQueryExecutionReport = AuthenticatedQueryExecutionReport.notExecuted();
+    fileReader.beginAuthenticatedSelectiveIo();
+    AuthenticatedQueryDispatcher.CountOutcome outcome =
+        authenticatedQueryDispatcher.tryCount(queryExpression, options);
+    if (!outcome.isApplicable() || !outcome.isExecuted()) {
+      return null;
     }
-    List<Path> paths = queryExpression.getSelectedSeries();
-    GlobalTimeExpression globalTimeExpression = null;
-    if (queryExpression.hasQueryFilter()) {
-      IExpression expression = queryExpression.getExpression();
-      try {
-        IExpression optimized =
-            expression instanceof GlobalTimeExpression
-                ? expression
-                : ExpressionOptimizer.getInstance().optimize(expression.clone(), paths);
-        if (!(optimized instanceof GlobalTimeExpression)) {
-          return authenticatedFallback(OPERATOR_REQUIRES_MATERIALIZATION);
-        }
-        globalTimeExpression = (GlobalTimeExpression) optimized;
-      } catch (QueryFilterOptimizationException | UnsupportedOperationException e) {
-        return authenticatedFallback(OPERATOR_REQUIRES_MATERIALIZATION);
-      }
+    if (declaredDataType != null && declaredDataType != outcome.getDataType()) {
+      throw new IllegalArgumentException();
     }
-    IDeviceID device = paths.get(0).getIDeviceID();
-    for (Path path : paths) {
-      if (!device.equals(path.getIDeviceID())) {
-        return authenticatedFallback(CROSS_DEVICE_SELECTION);
-      }
+    lastQueryExecutionReport = outcome.getReport();
+    return TsFileAggregationResult.authenticatedCount(outcome.getDataType(), outcome.getCount());
+  }
+
+  private QueryDataSet tryExecuteAuthenticated(
+      QueryExpression queryExpression, TsFileQueryOptions options) throws IOException {
+    AuthenticatedQueryDispatcher.Outcome outcome =
+        authenticatedQueryDispatcher.tryExecute(queryExpression, options);
+    if (!outcome.isApplicable()) {
+      return null;
     }
-    Map<String, List<ChunkMetadata>> chunks = fileReader.readChunkMetadataInDevice(device);
-    List<ChunkMetadata> timeChunks = chunks.get("");
-    if (timeChunks == null || timeChunks.isEmpty()) {
-      return authenticatedFallback(NON_ALIGNED_LAYOUT);
-    }
-    if (hasDeletions(timeChunks)) {
-      return authenticatedFallback(DELETION_REQUIRES_MATERIALIZATION);
-    }
-    List<List<ChunkMetadata>> valueChunksByPath = new ArrayList<>(paths.size());
-    List<TSDataType> valueDataTypes = new ArrayList<>(paths.size());
-    for (Path path : paths) {
-      List<ChunkMetadata> valueChunks = chunks.get(path.getMeasurement());
-      if (valueChunks == null || valueChunks.size() != timeChunks.size()) {
-        return authenticatedFallback(CHUNK_LAYOUT_MISMATCH);
-      }
-      if (hasDeletions(valueChunks)) {
-        return authenticatedFallback(DELETION_REQUIRES_MATERIALIZATION);
-      }
-      valueChunksByPath.add(valueChunks);
-      valueDataTypes.add(valueChunks.get(0).getDataType());
-    }
-    QueryIntent.Builder timeIntent = QueryIntent.builder(0).timeColumn();
-    if (globalTimeExpression != null) {
-      List<TimeRange> timeRanges = globalTimeExpression.getFilter().getTimeRanges();
-      for (TimeRange range : timeRanges) {
-        timeIntent.addTimeRange(range.getMin(), range.getMax());
-      }
-    }
-    QueryIntent valueIntent = QueryIntent.builder(0).aligned().build();
-    List<AuthenticatedQueryDataSet.CommittedBatch> committedBatches = new ArrayList<>();
-    long selectedCiphertextBytes = 0;
-    long availableCiphertextBytes = 0;
-    long openedSegmentCount = 0;
-    try {
-      for (int chunkIndex = 0; chunkIndex < timeChunks.size(); chunkIndex++) {
-        List<ChunkMetadata> selectedValueChunks = new ArrayList<>(paths.size());
-        for (List<ChunkMetadata> valueChunks : valueChunksByPath) {
-          selectedValueChunks.add(valueChunks.get(chunkIndex));
-        }
-        List<TsFileSequenceReader.AuthenticatedAlignedPageResult> pageResults =
-            fileReader.queryAuthenticatedAlignedColumns(
-                timeChunks.get(chunkIndex), selectedValueChunks, timeIntent.build(), valueIntent);
-        for (TsFileSequenceReader.AuthenticatedAlignedPageResult result : pageResults) {
-          if (!result.isCommitted()) {
-            return authenticatedFallback(SELECTIVE_EXECUTION_DECLINED);
-          }
-          selectedCiphertextBytes =
-              Math.addExact(selectedCiphertextBytes, result.getAuthenticatedCiphertextBytes());
-          availableCiphertextBytes =
-              Math.addExact(availableCiphertextBytes, result.getAvailableCiphertextBytes());
-          openedSegmentCount = Math.addExact(openedSegmentCount, result.getOpenedSegmentCount());
-          committedBatches.add(
-              AuthenticatedQueryDataSet.committedBatch(
-                  result.getTimeColumn(), result.getValueColumns()));
-        }
-      }
-    } catch (UnsupportedOperationException e) {
-      return authenticatedFallback(UNSUPPORTED_ENCODING);
-    }
-    committedBatches.sort(
-        java.util.Comparator.comparingLong(
-            AuthenticatedQueryDataSet.CommittedBatch::getFirstTimestamp));
-    boolean materialized =
-        executionMode == AuthenticatedQueryExecutionMode.FORCE_SELECTED_MATERIALIZE;
-    lastQueryExecutionReport =
-        AuthenticatedQueryExecutionReport.selective(
-            materialized, selectedCiphertextBytes, availableCiphertextBytes, openedSegmentCount);
-    return new AuthenticatedQueryDataSet(paths, valueDataTypes, committedBatches, materialized);
+    lastQueryExecutionReport = outcome.getReport();
+    return outcome.getDataSet();
   }
 
   private QueryDataSet authenticatedFallback(
       AuthenticatedQueryExecutionReport.FallbackReason reason) throws IOException {
     fileReader.recordAuthenticatedQueryFallback();
-    TsFileSequenceReader.AuthenticatedCiphertextInventory inventory =
-        fileReader.authenticatedCiphertextInventory();
-    lastQueryExecutionReport =
-        AuthenticatedQueryExecutionReport.fallback(
-            reason,
-            inventory.getCiphertextBytes(),
-            inventory.getCiphertextBytes(),
-            inventory.getSegmentCount());
+    // Path selection must not scan the file merely to populate diagnostic counters. The fallback
+    // loader records actual work while the normal executor reads the chunks it needs.
+    lastQueryExecutionReport = AuthenticatedQueryExecutionReport.fallback(reason);
     return null;
   }
 
@@ -309,33 +225,13 @@ public class TsFileReader implements AutoCloseable {
     return lastQueryExecutionReport;
   }
 
-  private static boolean hasDeletions(List<ChunkMetadata> chunks) {
-    for (ChunkMetadata chunk : chunks) {
-      if (chunk.getDeleteIntervalList() != null && !chunk.getDeleteIntervalList().isEmpty()) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  private static boolean isDeleted(long timestamp, List<TimeRange> intervals) {
-    for (TimeRange interval : intervals) {
-      if (timestamp < interval.getMin()) {
-        return false;
-      }
-      if (interval.contains(timestamp)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
   public QueryDataSet query(
       QueryExpression queryExpression, long partitionStartOffset, long partitionEndOffset)
       throws IOException {
     if (fileReader.isAuthenticatedSegmentsEnabled()) {
       authenticatedFallback(PARTITION_CONSTRAINT);
-      fileReader.verifyAllAuthenticatedPages();
+      authenticatedFallbackVerifier.verify(
+          queryExpression, partitionStartOffset, partitionEndOffset);
     } else {
       lastQueryExecutionReport = AuthenticatedQueryExecutionReport.featureOff();
     }
@@ -362,32 +258,5 @@ public class TsFileReader implements AutoCloseable {
   @TsFileApi
   public void close() throws IOException {
     fileReader.close();
-  }
-
-  private static final class MaterializedQueryDataSet extends QueryDataSet {
-    private final List<RowRecord> rows;
-    private int index;
-
-    private MaterializedQueryDataSet(
-        List<Path> paths,
-        List<TSDataType> dataTypes,
-        List<RowRecord> rows,
-        TsFileQueryOptions.ScanOrder scanOrder) {
-      super(paths, dataTypes, scanOrder == TsFileQueryOptions.ScanOrder.ASCENDING);
-      this.rows = Collections.unmodifiableList(new ArrayList<>(rows));
-    }
-
-    @Override
-    public boolean hasNextWithoutConstraint() {
-      return index < rows.size();
-    }
-
-    @Override
-    public RowRecord nextWithoutConstraint() {
-      if (!hasNextWithoutConstraint()) {
-        throw new IllegalStateException("No materialized row remains");
-      }
-      return rows.get(index++);
-    }
   }
 }

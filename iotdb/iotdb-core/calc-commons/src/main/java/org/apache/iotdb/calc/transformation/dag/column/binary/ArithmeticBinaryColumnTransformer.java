@@ -25,6 +25,7 @@ import org.apache.iotdb.calc.transformation.dag.column.EncodedColumnTransformerU
 
 import org.apache.tsfile.block.column.Column;
 import org.apache.tsfile.block.column.ColumnBuilder;
+import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.read.common.block.column.DeltaEncodedColumn;
 import org.apache.tsfile.read.common.block.column.RunLengthEncodedColumn;
 import org.apache.tsfile.read.common.type.Type;
@@ -150,10 +151,36 @@ public abstract class ArithmeticBinaryColumnTransformer extends BinaryColumnTran
     }
     Column transformedFirst =
         transformScalarValues(deltaColumn.getRegion(0, 1), scalar, scalarIsLeft);
+    DeltaEncodedColumn outputColumn = outputCompatibleDelta(deltaColumn, transformedFirst);
+    if (outputColumn == null) {
+      return null;
+    }
     return (negateDeltas
-            ? deltaColumn.withNegatedDeltasAndFirstValue(transformedFirst)
-            : deltaColumn.withShiftedFirstValue(transformedFirst))
+            ? outputColumn.withNegatedDeltasAndFirstValue(transformedFirst)
+            : outputColumn.withShiftedFirstValue(transformedFirst))
         .orElse(null);
+  }
+
+  private DeltaEncodedColumn outputCompatibleDelta(
+      DeltaEncodedColumn deltaColumn, Column transformedFirst) {
+    TSDataType sourceType = deltaColumn.getDataType();
+    TSDataType outputType = transformedFirst.getDataType();
+    if (sourceType == outputType) {
+      return deltaColumn;
+    }
+    boolean integerSource =
+        sourceType == TSDataType.INT32
+            || sourceType == TSDataType.DATE
+            || sourceType == TSDataType.INT64
+            || sourceType == TSDataType.TIMESTAMP;
+    if (integerSource && (outputType == TSDataType.FLOAT || outputType == TSDataType.DOUBLE)) {
+      try {
+        return deltaColumn.toFloatingPoint(outputType, 1, false);
+      } catch (IllegalArgumentException ignored) {
+        return null;
+      }
+    }
+    return null;
   }
 
   protected boolean canShiftLeftDelta() {
@@ -215,9 +242,13 @@ public abstract class ArithmeticBinaryColumnTransformer extends BinaryColumnTran
     }
     Column transformedFirst =
         transformPlainColumns(leftColumn.getRegion(0, 1), rightColumn.getRegion(0, 1), 1);
+    DeltaEncodedColumn outputColumn = outputCompatibleDelta(deltaColumn, transformedFirst);
+    if (outputColumn == null) {
+      return null;
+    }
     return (negateDeltas
-            ? deltaColumn.withNegatedDeltasAndFirstValue(transformedFirst)
-            : deltaColumn.withShiftedFirstValue(transformedFirst))
+            ? outputColumn.withNegatedDeltasAndFirstValue(transformedFirst)
+            : outputColumn.withShiftedFirstValue(transformedFirst))
         .map(column -> column.getRegion(0, positionCount))
         .orElse(null);
   }

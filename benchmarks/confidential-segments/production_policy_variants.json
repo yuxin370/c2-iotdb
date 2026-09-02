@@ -1,0 +1,42 @@
+{
+  "schema_version": "CCDB-PRODUCTION-POLICY-1",
+  "iotdb_version": "2.0.11-SNAPSHOT",
+  "reference_variant": "PLAIN_COMPRESSED",
+  "query_catalog": "/home/tangyuxin/iotdb-homo/confidential-compressiotdb/benchmarks/confidential-segments/paper_queries.json",
+  "measurement": {
+    "warmups_per_block": 5,
+    "measurements_per_block": 5,
+    "measurements_per_variant": 10,
+    "seed": 20260827,
+    "result_classification": "FORMAL"
+  },
+  "variants": [
+    {
+      "id": "PLAIN_COMPRESSED",
+      "layout": "PAGE_PRESERVING_PLAIN",
+      "runtime_root": "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/current/ccdb-paper-plain-production-runtime-20260827",
+      "dataset_root": "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/current/ccdb-paper-plain-production-runtime-20260827/data/datanode/data",
+      "jdbc_url": "jdbc:iotdb://127.0.0.1:7369/",
+      "username": "root",
+      "password": "root"
+    },
+    {
+      "id": "WHOLE_PAGE_AEAD",
+      "layout": "PAGE_PRESERVING_AUTHENTICATED",
+      "runtime_root": "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/current/ccdb-paper-whole-production-runtime-20260827",
+      "dataset_root": "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/current/ccdb-paper-whole-production-runtime-20260827/data/datanode/data",
+      "jdbc_url": "jdbc:iotdb://127.0.0.1:7269/",
+      "username": "root",
+      "password": "root"
+    },
+    {
+      "id": "SEGMENT_AEAD_SELECTIVE",
+      "layout": "SEGMENTED_AUTHENTICATED",
+      "runtime_root": "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/current/ccdb-paper-segment-production-runtime-20260827",
+      "dataset_root": "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/current/ccdb-paper-segment-production-runtime-20260827/data/datanode/data",
+      "jdbc_url": "jdbc:iotdb://127.0.0.1:7469/",
+      "username": "root",
+      "password": "root"
+    }
+  ]
+}
