@@ -241,6 +241,68 @@ public class AuthenticatedPageQueryExecutorTest {
   }
 
   @Test
+  public void testCoveredTimeRangePreservesDeletionPaginationAndBoundaryFiltering()
+      throws Exception {
+    long[] timestamps = {100, 110, 120, 130, 140, 150};
+    PageIdentity identity = identity(0, 0);
+    Ts2DiffSegmentAdapter adapter = new Ts2DiffSegmentAdapter(TSDataType.TIMESTAMP, false, true);
+    EncodingAnalysis analysis =
+        adapter.analyze(
+            ByteBuffer.wrap(encodeDeltaLong(timestamps)), identity, SegmentPolicy.oneNaturalUnit());
+
+    try (FileCryptoContext context = context(new InMemorySecureTelemetry())) {
+      AuthenticatedEncodingPageCodec codec = new AuthenticatedEncodingPageCodec(context);
+      AuthenticatedSegmentContainer container =
+          codec.open(
+              seal(
+                  codec,
+                  analysis,
+                  identity,
+                  TSEncoding.TS_2DIFF,
+                  TSDataType.TIMESTAMP,
+                  17_000,
+                  LeakageMode.STRICT),
+              identity);
+      AuthenticatedPageQueryExecutor executor = new AuthenticatedPageQueryExecutor(context);
+      AuthenticatedPageQueryExecutor.QueryResult covered =
+          executor.execute(
+              container,
+              QueryIntent.builder(0)
+                  .timeColumn()
+                  .addTimeRange(99, 151)
+                  .addLogicalRange(1, 6)
+                  .addDeletionRange(3, 4)
+                  .pagination(1, 2)
+                  .build(),
+              adapter,
+              TSDataType.TIMESTAMP);
+      assertArrayEquals(new long[] {2, 4}, covered.getLogicalPositions());
+      assertEquals(120, covered.getColumn().getLong(0));
+      assertEquals(140, covered.getColumn().getLong(1));
+
+      AuthenticatedPageQueryExecutor.QueryResult boundary =
+          executor.execute(
+              container,
+              QueryIntent.builder(0).timeColumn().addTimeRange(110, 120).build(),
+              adapter,
+              TSDataType.TIMESTAMP);
+      assertArrayEquals(new long[] {1, 2}, boundary.getLogicalPositions());
+
+      AuthenticatedPageQueryExecutor.QueryResult disjoint =
+          executor.execute(
+              container,
+              QueryIntent.builder(0)
+                  .timeColumn()
+                  .addTimeRange(100, 110)
+                  .addTimeRange(140, 150)
+                  .build(),
+              adapter,
+              TSDataType.TIMESTAMP);
+      assertArrayEquals(new long[] {0, 1, 4, 5}, disjoint.getLogicalPositions());
+    }
+  }
+
+  @Test
   public void testTimeFilterDeletionDescendingPaginationAndMultiSegmentCover() throws Exception {
     long[] timestamps = new long[390];
     for (int i = 0; i < timestamps.length; i++) {

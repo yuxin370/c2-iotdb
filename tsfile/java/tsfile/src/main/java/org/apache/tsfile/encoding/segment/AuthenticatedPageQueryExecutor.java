@@ -197,7 +197,7 @@ public final class AuthenticatedPageQueryExecutor {
             intent.isAligned()
                 ? rehydrateAligned(valueData, plan.getRowRanges(), bitmap, dataType)
                 : valueData;
-        result = finishData(plan, intent, candidate, selection);
+        result = finishData(plan, intent, candidate, selection, container.getDirectory());
       }
       result =
           result.withAvailableCiphertextBytes(container.getDirectory().getCiphertextAreaLength());
@@ -339,7 +339,11 @@ public final class AuthenticatedPageQueryExecutor {
   }
 
   private static QueryResult finishData(
-      QueryPlan plan, QueryIntent intent, CroppedData candidate, SegmentSelection selection) {
+      QueryPlan plan,
+      QueryIntent intent,
+      CroppedData candidate,
+      SegmentSelection selection,
+      SegmentDirectory directory) {
     int positionCount = candidate.column.getPositionCount();
     BitMap selected = new BitMap(positionCount);
     selected.markAll();
@@ -349,11 +353,14 @@ public final class AuthenticatedPageQueryExecutor {
           && candidate.column.getDataType() != TSDataType.TIMESTAMP) {
         malformed();
       }
-      selected =
-          EncodedColumnFilterUtils.satisfy(
-              candidate.column,
-              selected,
-              (column, position) -> matchesTime(column.getLong(position), intent.getTimeRanges()));
+      if (!coversPageTimeRange(intent.getTimeRanges(), directory)) {
+        selected =
+            EncodedColumnFilterUtils.satisfy(
+                candidate.column,
+                selected,
+                (column, position) ->
+                    matchesTime(column.getLong(position), intent.getTimeRanges()));
+      }
     }
     if (intent.getValuePredicateCapability() == ValuePredicateCapability.ENCODED_COLUMN) {
       selected =
@@ -620,6 +627,20 @@ public final class AuthenticatedPageQueryExecutor {
       position += step;
     }
     return count;
+  }
+
+  private static boolean coversPageTimeRange(
+      List<QueryRequirement.TimeRange> ranges, SegmentDirectory directory) {
+    if ((directory.getSelectionFlags() & SegmentDescriptor.TIME_RANGE_PRESENT) == 0) {
+      return false;
+    }
+    for (QueryRequirement.TimeRange range : ranges) {
+      if (range.getMinimumInclusive() <= directory.getTimeMin()
+          && range.getMaximumInclusive() >= directory.getTimeMax()) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private static boolean matchesTime(long timestamp, List<QueryRequirement.TimeRange> ranges) {

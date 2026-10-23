@@ -933,6 +933,22 @@ final class AuthenticatedSelectiveQueryEngine {
         throw new IllegalArgumentException();
       }
       List<Column> visibleValues = applyValueDeletions(valueDeletionIntervals);
+      if (rowDeletionIntervals.isEmpty()
+          && queryWindow.getRemainingOffset() == 0
+          && queryWindow.getRemainingLimit() >= getPositionCount()
+          && visibleValues.stream().anyMatch(value -> !value.mayHaveNull())) {
+        // One non-null column makes every row publishable, including rows with nulls in the
+        // other columns. Keep the same window accounting without decoding timestamps or values.
+        queryWindow.publish(getPositionCount());
+        return visibleValues == valueColumns
+            ? this
+            : committed(
+                timeColumn,
+                visibleValues,
+                authenticatedCiphertextBytes,
+                availableCiphertextBytes,
+                openedSegmentCount);
+      }
       AuthenticatedQueryWindow.WindowSelection selection =
           queryWindow.selectPositions(
               timeColumn.getPositionCount(),
@@ -1000,7 +1016,8 @@ final class AuthenticatedSelectiveQueryEngine {
 
     private boolean isPublishable(
         int position, List<TimeRange> rowDeletionIntervals, List<Column> visibleValues) {
-      if (isDeleted(timeColumn.getLong(position), rowDeletionIntervals)) {
+      if (!rowDeletionIntervals.isEmpty()
+          && isDeleted(timeColumn.getLong(position), rowDeletionIntervals)) {
         return false;
       }
       for (Column value : visibleValues) {

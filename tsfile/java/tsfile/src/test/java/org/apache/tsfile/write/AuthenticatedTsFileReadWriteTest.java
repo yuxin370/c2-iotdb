@@ -935,6 +935,146 @@ public class AuthenticatedTsFileReadWriteTest {
   }
 
   @Test
+  public void testNonAlignedSegmentBridgeAppliesTimeFilterBeforePagination() throws Exception {
+    AuthenticatedTsFileConfig secureConfig =
+        AuthenticatedTsFileConfig.builder(MASTER_KEY)
+            .externalGeneration(7)
+            .fileEpoch(11)
+            .segmentLayoutMode(SegmentLayoutMode.FORCE_SEGMENTED)
+            .queryExecutionMode(AuthenticatedQueryExecutionMode.SEGMENT_AEAD_SELECTIVE)
+            .build();
+    TSFileConfig fileConfig = TSFileDescriptor.getInstance().getConfig();
+    int previousPagePoints = fileConfig.getMaxNumberOfPointsInPage();
+    fileConfig.setMaxNumberOfPointsInPage(32);
+    try {
+      try (TsFileWriter writer = new TsFileWriter(file, secureConfig)) {
+        writer.registerTimeseries(
+            new Path(DEVICE),
+            new MeasurementSchema(
+                "value", TSDataType.INT32, TSEncoding.RLE, CompressionType.UNCOMPRESSED));
+        for (int index = 0; index < 96; index++) {
+          TSRecord record = new TSRecord(DEVICE, index);
+          record.addTuple(new IntDataPoint("value", index));
+          writer.writeRecord(record);
+        }
+      }
+      try (TsFileSequenceReader reader =
+          new TsFileSequenceReader(file.getAbsolutePath(), secureConfig)) {
+        ChunkMetadata chunk = reader.readChunkMetadataInDevice(DEVICE).get("value").get(0);
+        for (boolean withValueFilter : new boolean[] {false, true}) {
+          IChunkReader chunkReader =
+              reader.createAuthenticatedSegmentChunkReader(
+                  chunk, TimeFilterApi.between(10, 90), QueryExecutionTelemetry.NONE);
+          PaginationController pagination = new PaginationController(60, 5);
+          int count = 0;
+          int firstTimestamp = withValueFilter ? 25 : 15;
+          for (IPageReader page : chunkReader.loadPageReaderList()) {
+            if (withValueFilter) {
+              page.addRecordFilter(ValueFilterApi.gtEq(0, 20, TSDataType.INT32));
+            }
+            page.setLimitOffset(pagination);
+            TsBlock block = page.getAllSatisfiedData();
+            for (int index = 0; index < block.getPositionCount(); index++) {
+              assertEquals(firstTimestamp + count, block.getTimeByIndex(index));
+              assertEquals(firstTimestamp + count, block.getColumn(0).getInt(index));
+              count++;
+            }
+          }
+          assertEquals(60, count);
+          assertEquals(0, pagination.getCurOffset());
+          assertEquals(0, pagination.getCurLimit());
+        }
+      }
+    } finally {
+      fileConfig.setMaxNumberOfPointsInPage(previousPagePoints);
+      secureConfig.close();
+    }
+  }
+
+  @Test
+  public void testAlignedSegmentBridgePreservesSparseColumnsAcrossPagination() throws Exception {
+    AuthenticatedTsFileConfig secureConfig =
+        AuthenticatedTsFileConfig.builder(MASTER_KEY)
+            .externalGeneration(7)
+            .fileEpoch(11)
+            .segmentLayoutMode(SegmentLayoutMode.FORCE_SEGMENTED)
+            .queryExecutionMode(AuthenticatedQueryExecutionMode.SEGMENT_AEAD_SELECTIVE)
+            .build();
+    List<IMeasurementSchema> measurements =
+        Arrays.asList(
+            new MeasurementSchema(
+                "dense", TSDataType.INT32, TSEncoding.RLE, CompressionType.UNCOMPRESSED),
+            new MeasurementSchema(
+                "sparse", TSDataType.INT32, TSEncoding.RLE, CompressionType.UNCOMPRESSED),
+            new MeasurementSchema(
+                "empty", TSDataType.INT32, TSEncoding.RLE, CompressionType.UNCOMPRESSED));
+    TSFileConfig fileConfig = TSFileDescriptor.getInstance().getConfig();
+    int previousPagePoints = fileConfig.getMaxNumberOfPointsInPage();
+    fileConfig.setMaxNumberOfPointsInPage(32);
+    try {
+      try (TsFileWriter writer = new TsFileWriter(file, secureConfig)) {
+        writer.registerAlignedTimeseries(new Path(DEVICE), measurements);
+        Tablet tablet = new Tablet(DEVICE.toString(), measurements, 96);
+        for (int index = 0; index < 96; index++) {
+          tablet.addTimestamp(index, index);
+          tablet.addValue("dense", index, index / 8);
+          tablet.addValue("sparse", index, index % 3 == 0 ? null : index);
+          tablet.addValue("empty", index, null);
+        }
+        writer.writeAligned(tablet);
+      }
+    } finally {
+      fileConfig.setMaxNumberOfPointsInPage(previousPagePoints);
+    }
+
+    try (TsFileSequenceReader reader =
+        new TsFileSequenceReader(file.getAbsolutePath(), secureConfig)) {
+      Map<String, List<ChunkMetadata>> chunks = reader.readChunkMetadataInDevice(DEVICE);
+      for (boolean withDeletion : new boolean[] {false, true}) {
+        if (withDeletion) {
+          chunks.get("").get(0).insertIntoSortedDeletions(new TimeRange(30, 40));
+        }
+        IChunkReader chunkReader =
+            reader.createAuthenticatedAlignedSegmentChunkReader(
+                new AlignedChunkMetadata(
+                    chunks.get("").get(0),
+                    Arrays.asList(
+                        chunks.get("dense").get(0),
+                        chunks.get("sparse").get(0),
+                        chunks.get("empty").get(0))),
+                null,
+                QueryExecutionTelemetry.NONE);
+        PaginationController pagination = new PaginationController(70, 5);
+        int count = 0;
+        int timestamp = 5;
+        for (IPageReader page : chunkReader.loadPageReaderList()) {
+          page.setLimitOffset(pagination);
+          TsBlock block = page.getAllSatisfiedData();
+          for (int index = 0; index < block.getPositionCount(); index++) {
+            if (withDeletion && timestamp == 30) {
+              timestamp = 41;
+            }
+            assertEquals(timestamp, block.getTimeByIndex(index));
+            assertEquals(timestamp / 8, block.getColumn(0).getInt(index));
+            assertEquals(timestamp % 3 == 0, block.getColumn(1).isNull(index));
+            if (timestamp % 3 != 0) {
+              assertEquals(timestamp, block.getColumn(1).getInt(index));
+            }
+            assertTrue(block.getColumn(2).isNull(index));
+            timestamp++;
+            count++;
+          }
+        }
+        assertEquals(70, count);
+        assertEquals(0, pagination.getCurOffset());
+        assertEquals(0, pagination.getCurLimit());
+      }
+    } finally {
+      secureConfig.close();
+    }
+  }
+
+  @Test
   public void testAuthenticatedAlignedSparseAndFullyNullColumnsUseLegacyVisibility()
       throws Exception {
     AuthenticatedTsFileConfig secureConfig = secureConfig(MASTER_KEY);

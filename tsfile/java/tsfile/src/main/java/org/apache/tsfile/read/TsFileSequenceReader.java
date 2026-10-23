@@ -877,16 +877,17 @@ public class TsFileSequenceReader implements AutoCloseable {
     if (values.size() != 1) {
       throw new SecureFormatException(SecureFormatError.IDENTITY_MISMATCH);
     }
+    recordDirectSlice(queryTelemetry, values, initialOffset, initialLimit);
+    if (recordFilter == null) {
+      // The authenticated query already applied visibility and pagination. A temporary page
+      // reader would only rebuild statistics by scanning these encoded columns again.
+      return new TsBlock(result.getTimeColumn(), new Column[] {values.get(0)});
+    }
     EncodedColumnPageReader delegate =
         new EncodedColumnPageReader(result.getTimeColumn(), values.get(0), valueDataType);
-    recordDirectSlice(queryTelemetry, values, initialOffset, initialLimit);
     delegate.setQueryExecutionTelemetry(queryTelemetry);
-    if (recordFilter != null) {
-      delegate.addRecordFilter(recordFilter);
-    }
-    if (!preApplyWindow) {
-      delegate.setLimitOffset(pagination);
-    }
+    delegate.addRecordFilter(recordFilter);
+    delegate.setLimitOffset(pagination);
     return delegate.getAllSatisfiedData(filterRowsRecorder);
   }
 
@@ -1073,15 +1074,14 @@ public class TsFileSequenceReader implements AutoCloseable {
       values[index] = valueBuilders.get(index).build();
     }
     recordDirectSlice(queryTelemetry, Arrays.asList(values), initialOffset, initialLimit);
+    if (recordFilter == null) {
+      return new TsBlock(timeBuilder.build(), values);
+    }
     EncodedColumnPageReader delegate =
         new EncodedColumnPageReader(timeBuilder.build(), Arrays.asList(values), valueTypes);
     delegate.setQueryExecutionTelemetry(queryTelemetry);
-    if (recordFilter != null) {
-      delegate.addRecordFilter(recordFilter);
-    }
-    if (!preApplyWindow) {
-      delegate.setLimitOffset(pagination);
-    }
+    delegate.addRecordFilter(recordFilter);
+    delegate.setLimitOffset(pagination);
     return delegate.getAllSatisfiedData(filterRowsRecorder);
   }
 
