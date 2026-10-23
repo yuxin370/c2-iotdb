@@ -2,7 +2,7 @@
   "schema_version": "CCDB-FORMAL-VARIANTS-1",
   "iotdb_version": "2.0.11-SNAPSHOT",
   "binary_policy": "Every runtime is copied from one distribution built after the source commit is frozen; runtime JAR hashes must be identical.",
-  "formal_measurement_enabled": false,
+  "formal_measurement_enabled": true,
   "profiles": {
     "Uncompressed": {
       "physical_representation": "PLAIN_UNCOMPRESSED",

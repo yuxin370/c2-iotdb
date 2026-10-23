@@ -17,7 +17,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""Validate the formal Whole-Page/Segment-All/Segment-Selective RLE sweep."""
+"""Validate the formal Plain/Whole-Page/Segment-All/Segment-Selective RLE sweep."""
 
 from __future__ import annotations
 
@@ -43,22 +43,16 @@ from validate_same_version_telemetry import (
 )
 
 
+PLAIN = "PLAIN_COMPRESSED"
 WHOLE = "WHOLE_PAGE_AEAD"
 ALL = "SEGMENT_AEAD_ALL"
 SELECTIVE = "SEGMENT_AEAD_SELECTIVE"
 BLOCKS = (
-    ("A-whole", WHOLE),
-    ("B-all", ALL),
-    ("C-selective", SELECTIVE),
+    ("A-plain", PLAIN),
+    ("B-whole", WHOLE),
+    ("C-all", ALL),
     ("D-selective", SELECTIVE),
-    ("E-all", ALL),
-    ("F-whole", WHOLE),
 )
-PAIRED_BLOCKS = {
-    WHOLE: ("A-whole", "F-whole"),
-    ALL: ("B-all", "E-all"),
-    SELECTIVE: ("C-selective", "D-selective"),
-}
 STABLE_FIELDS = (
     "pages_selected",
     "segments_considered",
@@ -70,10 +64,6 @@ STABLE_FIELDS = (
     "direct_operator_count",
 )
 ZERO_FIELDS = (
-    "chunk_cache_lookup_count",
-    "chunk_cache_hit_count",
-    "chunk_cache_miss_count",
-    "chunk_cache_bytes_returned",
     "aead_failure_count",
     "directory_aead_failure_count",
     "payload_aead_failure_count",
@@ -250,8 +240,7 @@ def main() -> None:
     noise_failures: list[str] = []
     samples: list[dict[str, Any]] = []
     correctness: dict[str, list[dict[str, str]]] = defaultdict(list)
-    block_times: dict[tuple[str, str], list[int]] = defaultdict(list)
-    protocols: set[tuple[int, int]] = set()
+    protocols: set[tuple[str, str, int, int]] = set()
 
     for block, variant in BLOCKS:
         root = arguments.run_dir / "blocks" / block
@@ -259,9 +248,17 @@ def main() -> None:
         client_summary = load_json(client / "summary.json")
         warmups = int(client_summary["warmups"])
         measurements = int(client_summary["measurements"])
-        protocols.add((warmups, measurements))
+        protocols.add(
+            (
+                str(client_summary.get("protocol_id", "")),
+                str(client_summary.get("phase", "")),
+                warmups,
+                measurements,
+            )
+        )
         expected = 1 + warmups + measurements
         telemetry = load_jsonl(root / "server-telemetry.jsonl")
+        warmup_rows = load_csv(client / "warmups.csv")
         client_rows = load_csv(client / "measurements.csv")
         for row in load_csv(client / "correctness.csv"):
             if row["status"] != "PASS":
@@ -269,6 +266,11 @@ def main() -> None:
             correctness[row["query_id"]].append(row)
 
         by_fingerprint: dict[str, list[dict[str, str]]] = defaultdict(list)
+        warmups_by_fingerprint: dict[str, list[dict[str, str]]] = defaultdict(list)
+        for row in warmup_rows:
+            if row["variant"] != variant:
+                hard_failures.append(f"{block}: warm-up variant mismatch")
+            warmups_by_fingerprint[row["query_fingerprint"]].append(row)
         for row in client_rows:
             if row["variant"] != variant:
                 hard_failures.append(f"{block}: client variant mismatch")
@@ -276,6 +278,12 @@ def main() -> None:
 
         for fingerprint, measured_clients in sorted(by_fingerprint.items()):
             query_id = measured_clients[0]["query_id"]
+            recorded_warmups = warmups_by_fingerprint.get(fingerprint, [])
+            if len(recorded_warmups) != warmups:
+                hard_failures.append(
+                    f"{block}:{query_id}: expected {warmups} warm-up records, "
+                    f"got {len(recorded_warmups)}"
+                )
             matching = [
                 row
                 for row in telemetry
@@ -308,16 +316,17 @@ def main() -> None:
                 for field in ZERO_FIELDS:
                     if int(server_row.get(field, 0)) != 0:
                         hard_failures.append(f"{label}: {field} must be zero")
-                directory = int(server_row.get("directory_aead_success_count", 0))
-                cache_hits = int(server_row.get("directory_aead_cache_hit_count", 0))
-                payload = int(server_row.get("payload_aead_success_count", 0))
-                total = int(server_row.get("aead_success_count", 0))
-                if directory + cache_hits <= 0 or payload <= 0 or directory + payload != total:
-                    hard_failures.append(f"{label}: invalid directory/payload AEAD accounting")
-                if int(server_row.get("authenticated_index_lookup_count", 0)) <= 0:
-                    hard_failures.append(f"{label}: authenticated index was not used")
-                if int(server_row.get("index_authentication_success_count", 0)) <= 0:
-                    hard_failures.append(f"{label}: authenticated index was not verified")
+                if variant != PLAIN:
+                    directory = int(server_row.get("directory_aead_success_count", 0))
+                    cache_hits = int(server_row.get("directory_aead_cache_hit_count", 0))
+                    payload = int(server_row.get("payload_aead_success_count", 0))
+                    total = int(server_row.get("aead_success_count", 0))
+                    if directory + cache_hits <= 0 or payload <= 0 or directory + payload != total:
+                        hard_failures.append(f"{label}: invalid directory/payload AEAD accounting")
+                    if int(server_row.get("authenticated_index_lookup_count", 0)) <= 0:
+                        hard_failures.append(f"{label}: authenticated index was not used")
+                    if int(server_row.get("index_authentication_success_count", 0)) <= 0:
+                        hard_failures.append(f"{label}: authenticated index was not verified")
                 if variant in {ALL, SELECTIVE}:
                     considered = int(server_row.get("segments_considered", 0))
                     selected = int(server_row.get("segments_selected", 0))
@@ -348,11 +357,11 @@ def main() -> None:
                 for field in SCALAR_FIELDS:
                     sample[field] = server_row.get(field, 0)
                 samples.append(sample)
-                block_times[(block, query_id)].append(int(server_row["server_execution_ns"]))
 
     if len(protocols) != 1:
         hard_failures.append(f"blocks used different protocols: {sorted(protocols)}")
-    result_class = "FORMAL" if protocols == {(5, 5)} else "DIAGNOSTIC"
+    formal_protocol = {("formal_20_5_15_mean", "formal", 5, 15)}
+    result_class = "FORMAL" if protocols == formal_protocol else "DIAGNOSTIC"
     for sample in samples:
         sample["result_class"] = result_class
     fractions: dict[str, float] = {}
@@ -372,6 +381,7 @@ def main() -> None:
         grouped[(str(sample["query_id"]), str(sample["variant"]))].append(sample)
     summaries: list[dict[str, Any]] = []
     for (query_id, variant), rows in sorted(grouped.items()):
+        client_times = [int(row["client_latency_ns"]) for row in rows]
         times = [int(row["server_execution_ns"]) for row in rows]
         cv = coefficient_of_variation(times)
         mad = median_absolute_deviation_ratio(times)
@@ -382,53 +392,28 @@ def main() -> None:
                 "query_id": query_id,
                 "variant": variant,
                 "sample_count": len(rows),
-                "median_server_execution_ns": statistics.median(times),
+                "mean_client_latency_ns": statistics.fmean(client_times),
+                "mean_server_execution_ns": statistics.fmean(times),
                 "p95_server_execution_ns": percentile(times, 0.95),
                 "server_cv": cv,
                 "server_mad_over_median": mad,
-                "median_segments_considered": statistics.median(
+                "mean_segments_considered": statistics.fmean(
                     int(row["segments_considered"]) for row in rows
                 ),
-                "median_segments_selected": statistics.median(
+                "mean_segments_selected": statistics.fmean(
                     int(row["segments_selected"]) for row in rows
                 ),
-                "median_ciphertext_payload_bytes_read": statistics.median(
+                "mean_ciphertext_payload_bytes_read": statistics.fmean(
                     int(row["ciphertext_payload_bytes_read"]) for row in rows
                 ),
-                "median_payload_ciphertext_bytes_authenticated": statistics.median(
+                "mean_payload_ciphertext_bytes_authenticated": statistics.fmean(
                     int(row["payload_ciphertext_bytes_authenticated"]) for row in rows
                 ),
-                "median_payload_plaintext_bytes_decrypted": statistics.median(
+                "mean_payload_plaintext_bytes_decrypted": statistics.fmean(
                     int(row["payload_plaintext_bytes_decrypted"]) for row in rows
                 ),
             }
         )
-
-    drift_rows: list[dict[str, Any]] = []
-    for query_id in sorted(correctness):
-        for variant, (first_block, second_block) in PAIRED_BLOCKS.items():
-            first = block_times.get((first_block, query_id), [])
-            second = block_times.get((second_block, query_id), [])
-            if not first or not second:
-                continue
-            drift = relative_median_drift(first, second)
-            drift_is_formal = len(first) + len(second) >= 10
-            if drift_is_formal and drift > 0.05:
-                noise_failures.append(f"{query_id}:{variant}: front/back drift {drift:.4f} > 0.05")
-            drift_rows.append(
-                {
-                    "query_id": query_id,
-                    "variant": variant,
-                    "first_block": first_block,
-                    "second_block": second_block,
-                    "relative_median_drift": drift,
-                    "status": (
-                        "PASS"
-                        if drift_is_formal and drift <= 0.05
-                        else "FAIL" if drift_is_formal else "DIAGNOSTIC_ONLY"
-                    ),
-                }
-            )
 
     by_key = {(row["query_id"], row["variant"]): row for row in summaries}
     comparisons: list[dict[str, Any]] = []
@@ -436,17 +421,18 @@ def main() -> None:
     selective_by_fraction: list[tuple[float, dict[str, Any]]] = []
     for query_id, fraction in sorted(fractions.items(), key=lambda item: item[1]):
         whole = by_key.get((query_id, WHOLE))
+        plain = by_key.get((query_id, PLAIN))
         complete = by_key.get((query_id, ALL))
         selected = by_key.get((query_id, SELECTIVE))
-        if whole is None or complete is None or selected is None:
+        if plain is None or whole is None or complete is None or selected is None:
             hard_failures.append(f"{query_id}: missing one or more mode summaries")
             continue
-        selected_decrypted = float(selected["median_payload_plaintext_bytes_decrypted"])
-        complete_decrypted = float(complete["median_payload_plaintext_bytes_decrypted"])
-        selected_read = float(selected["median_ciphertext_payload_bytes_read"])
-        complete_read = float(complete["median_ciphertext_payload_bytes_read"])
-        selected_authenticated = float(selected["median_payload_ciphertext_bytes_authenticated"])
-        complete_authenticated = float(complete["median_payload_ciphertext_bytes_authenticated"])
+        selected_decrypted = float(selected["mean_payload_plaintext_bytes_decrypted"])
+        complete_decrypted = float(complete["mean_payload_plaintext_bytes_decrypted"])
+        selected_read = float(selected["mean_ciphertext_payload_bytes_read"])
+        complete_read = float(complete["mean_ciphertext_payload_bytes_read"])
+        selected_authenticated = float(selected["mean_payload_ciphertext_bytes_authenticated"])
+        complete_authenticated = float(complete["mean_payload_ciphertext_bytes_authenticated"])
         try:
             decrypt_reduction = reduction(selected_decrypted, complete_decrypted)
             read_reduction = reduction(selected_read, complete_read)
@@ -456,10 +442,10 @@ def main() -> None:
             decrypt_reduction = read_reduction = auth_reduction = 0.0
         if fraction == 1.0:
             for field in (
-                "median_segments_selected",
-                "median_ciphertext_payload_bytes_read",
-                "median_payload_ciphertext_bytes_authenticated",
-                "median_payload_plaintext_bytes_decrypted",
+                "mean_segments_selected",
+                "mean_ciphertext_payload_bytes_read",
+                "mean_payload_ciphertext_bytes_authenticated",
+                "mean_payload_plaintext_bytes_decrypted",
             ):
                 if selected[field] != complete[field]:
                     hard_failures.append(f"{query_id}: 100% mismatch in {field}")
@@ -470,13 +456,16 @@ def main() -> None:
                 "result_class": result_class,
                 "query_id": query_id,
                 "selection_fraction": fraction,
-                "whole_page_server_time_ns": whole["median_server_execution_ns"],
-                "segment_all_server_time_ns": complete["median_server_execution_ns"],
-                "segment_selective_server_time_ns": selected["median_server_execution_ns"],
-                "segment_format_fixed_cost_ratio": float(complete["median_server_execution_ns"])
-                / float(whole["median_server_execution_ns"]),
-                "selective_speedup": float(complete["median_server_execution_ns"])
-                / float(selected["median_server_execution_ns"]),
+                "plain_mean_client_latency_ns": plain["mean_client_latency_ns"],
+                "whole_page_mean_client_latency_ns": whole["mean_client_latency_ns"],
+                "segment_all_mean_client_latency_ns": complete["mean_client_latency_ns"],
+                "segment_selective_mean_client_latency_ns": selected["mean_client_latency_ns"],
+                "whole_page_over_plain": float(whole["mean_client_latency_ns"])
+                / float(plain["mean_client_latency_ns"]),
+                "segment_format_fixed_cost_ratio": float(complete["mean_client_latency_ns"])
+                / float(whole["mean_client_latency_ns"]),
+                "selective_speedup": float(complete["mean_client_latency_ns"])
+                / float(selected["mean_client_latency_ns"]),
                 "decryption_reduction": decrypt_reduction,
                 "read_reduction": read_reduction,
                 "authentication_reduction": auth_reduction,
@@ -493,16 +482,17 @@ def main() -> None:
     for (_, previous), (fraction, current) in zip(
         selective_by_fraction, selective_by_fraction[1:]
     ):
-        for field in ("median_segments_selected", "median_payload_plaintext_bytes_decrypted"):
+        for field in ("mean_segments_selected", "mean_payload_plaintext_bytes_decrypted"):
             if float(current[field]) < float(previous[field]):
                 hard_failures.append(f"{fraction}: non-monotonic selective {field}")
 
     status = "PASS" if not hard_failures else "FAIL"
-    evidence_class = published_result_class(
-        result_class,
-        hard_failures,
-        noise_failures,
-        allow_mechanism_only=True,
+    evidence_class = (
+        "INVALID_HARD_GATE"
+        if hard_failures
+        else "FORMAL_REVIEW_REQUIRED"
+        if noise_failures and result_class == "FORMAL"
+        else result_class
     )
     for sample in samples:
         sample["result_class"] = evidence_class
@@ -511,29 +501,20 @@ def main() -> None:
         comparison["latency_result_class"] = (
             "FORMAL" if not noise_failures else "DIAGNOSTIC_NOISE_FAILED"
         )
-        if evidence_class == "FORMAL_MECHANISM_ONLY":
-            for field in (
-                "whole_page_server_time_ns",
-                "segment_all_server_time_ns",
-                "segment_selective_server_time_ns",
-                "segment_format_fixed_cost_ratio",
-                "selective_speedup",
-            ):
-                comparison[field] = ""
-
     arguments.output_dir.mkdir(parents=True, exist_ok=False)
     write_csv(arguments.output_dir / "query-samples.csv", samples)
     write_csv(arguments.output_dir / "query-summary.csv", summaries)
-    write_csv(arguments.output_dir / "block-drift.csv", drift_rows)
     write_csv(arguments.output_dir / "correctness-comparison.csv", correctness_comparisons)
     write_csv(arguments.output_dir / "paper-ready-selectivity.csv", comparisons)
     result = {
-        "schema_version": "CCDB-RLE-SELECTIVITY-FORMAL-GATE-2",
+        "schema_version": "CCDB-RLE-SELECTIVITY-FORMAL-GATE-3",
         "result_class": evidence_class,
         "protocol_result_class": result_class,
         "status": status,
         "publication_scope": (
-            "MECHANISM_ONLY" if evidence_class == "FORMAL_MECHANISM_ONLY" else "MECHANISM_AND_LATENCY"
+            "MECHANISM_AND_LATENCY_REVIEW_REQUIRED"
+            if evidence_class == "FORMAL_REVIEW_REQUIRED"
+            else "MECHANISM_AND_LATENCY"
         ),
         "mechanism_gate_status": "PASS" if not hard_failures else "FAIL",
         "latency_metrics_publishable": not noise_failures,

@@ -26,7 +26,7 @@ readonly CONFIG=${CCDB_BENCHMARK_CONFIG:-${REPOSITORY}/benchmarks/confidential-s
 
 if [[ $# -lt 1 ]]; then
   echo "Usage: $0 OUTPUT_DIR [PersistentJdbcBenchmark options]" >&2
-  echo "Example: $0 /mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/results/same-version-smoke-20260826 --queries Q1,Q2 --warmups 2 --measurements 5" >&2
+  echo "Example: $0 /path/to/formal-output --queries Q1 --warmups 5 --measurements 15" >&2
   exit 2
 fi
 

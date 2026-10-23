@@ -65,6 +65,9 @@ import java.util.TreeSet;
 public final class PersistentJdbcBenchmark {
 
   private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+  private static final String FORMAL_PROTOCOL_ID = "formal_20_5_15_mean";
+  private static final int FORMAL_WARMUPS = 5;
+  private static final int FORMAL_MEASUREMENTS = 15;
   private static final int BOOTSTRAP_SAMPLES = 10_000;
   private static final int CORRECTNESS_PREVIEW_MAX_ROWS = 16;
   private static final int CORRECTNESS_PREVIEW_MAX_CHARACTERS = 16 * 1024;
@@ -94,15 +97,31 @@ public final class PersistentJdbcBenchmark {
             ? arguments.measurements
             : requiredInt(measurement, "measurements");
     long seed = requiredLong(measurement, "seed");
+    String phase = optionalString(measurement, "phase", "validation");
+    String protocolId = optionalString(measurement, "protocol_id", "unspecified");
+    boolean formal = phase.equals("formal");
     if (warmups < 0 || repetitions <= 0) {
       throw new IllegalArgumentException("warmups must be >= 0 and measurements must be > 0");
+    }
+    if (formal
+        && (!protocolId.equals(FORMAL_PROTOCOL_ID)
+            || warmups != FORMAL_WARMUPS
+            || repetitions != FORMAL_MEASUREMENTS)) {
+      throw new IllegalArgumentException(
+          "Formal runs require protocol_id="
+              + FORMAL_PROTOCOL_ID
+              + ", warmups="
+              + FORMAL_WARMUPS
+              + ", measurements="
+              + FORMAL_MEASUREMENTS);
     }
 
     Files.createDirectories(arguments.outputDir);
     Path rawCsv = arguments.outputDir.resolve("measurements.csv");
+    Path warmupCsv = arguments.outputDir.resolve("warmups.csv");
     Path correctnessCsv = arguments.outputDir.resolve("correctness.csv");
     Path summaryJson = arguments.outputDir.resolve("summary.json");
-    for (Path output : List.of(rawCsv, correctnessCsv, summaryJson)) {
+    for (Path output : List.of(rawCsv, warmupCsv, correctnessCsv, summaryJson)) {
       if (Files.exists(output)) {
         throw new IllegalArgumentException("Refusing to overwrite existing result: " + output);
       }
@@ -131,11 +150,24 @@ public final class PersistentJdbcBenchmark {
         }
       }
 
+      List<Measurement> warmupMeasurements = new ArrayList<>();
       for (Query query : queries) {
         for (int warmup = 0; warmup < warmups; warmup++) {
           List<Variant> order = shuffledVariants(variants, seed, query.id, -warmup - 1L);
-          for (Variant variant : order) {
-            execute(connections.get(variant.id), query.sql);
+          for (int executionOrder = 0; executionOrder < order.size(); executionOrder++) {
+            Variant variant = order.get(executionOrder);
+            Execution execution = execute(connections.get(variant.id), query.sql);
+            warmupMeasurements.add(
+                new Measurement(
+                    query.id,
+                    query.fingerprint,
+                    warmup,
+                    executionOrder,
+                    variant.id,
+                    variant.layout,
+                    execution.latencyNs,
+                    execution.rowCount,
+                    execution.sha256));
           }
         }
       }
@@ -161,6 +193,7 @@ public final class PersistentJdbcBenchmark {
           }
         }
       }
+      writeMeasurements(warmupCsv, warmupMeasurements);
       writeMeasurements(rawCsv, measurements);
       writeSummary(
           summaryJson,
@@ -168,9 +201,12 @@ public final class PersistentJdbcBenchmark {
           queries,
           variants,
           referenceId,
+          protocolId,
+          phase,
           warmups,
           repetitions,
           seed,
+          warmupMeasurements,
           measurements);
       System.out.printf(
           Locale.ROOT,
@@ -378,17 +414,27 @@ public final class PersistentJdbcBenchmark {
       List<Query> queries,
       List<Variant> variants,
       String referenceId,
+      String protocolId,
+      String phase,
       int warmups,
       int repetitions,
       long seed,
+      List<Measurement> warmupMeasurements,
       List<Measurement> measurements)
       throws IOException {
+    boolean formal = phase.equals("formal");
     JsonObject root = new JsonObject();
-    root.addProperty("schema_version", "CCDB-PERSISTENT-JDBC-2");
+    root.addProperty("schema_version", "CCDB-PERSISTENT-JDBC-3");
     root.addProperty("status", "PASS");
+    root.addProperty("protocol_id", protocolId);
+    root.addProperty("phase", phase);
     root.addProperty("reference_variant", referenceId);
+    root.addProperty("total_runs", warmups + repetitions);
     root.addProperty("warmups", warmups);
     root.addProperty("measurements", repetitions);
+    root.addProperty("latency_statistic", formal ? "arithmetic_mean" : "descriptive");
+    root.addProperty("cache_condition", "warm");
+    root.addProperty("consume_full_result", true);
     root.addProperty("seed", seed);
     root.addProperty("client_latency_boundary", "Statement.execute through full ResultSet consumption");
     root.addProperty("jvm_startup_included", false);
@@ -397,12 +443,14 @@ public final class PersistentJdbcBenchmark {
     root.addProperty("server_operator_telemetry_status", "UNAVAILABLE_NOT_EXPOSED_BY_JDBC");
     root.addProperty(
         "statistics_status",
-        repetitions < 10
-            ? "DIAGNOSTIC_ONLY"
-            : repetitions < 30 ? "PREFLIGHT_ONLY" : "REPORTABLE");
+        formal
+            ? "FORMAL_ARITHMETIC_MEAN"
+            : repetitions < 10 ? "DIAGNOSTIC_ONLY" : "NON_FORMAL_DESCRIPTIVE");
     root.addProperty(
         "bootstrap_95_ci_status",
-        repetitions < 10 ? "NOT_REPORTED_INSUFFICIENT_SAMPLE" : "REPORTED");
+        formal
+            ? "NOT_USED_BY_FORMAL_PROTOCOL"
+            : repetitions < 10 ? "NOT_REPORTED_INSUFFICIENT_SAMPLE" : "REPORTED");
     root.add("source_config", redactedConfig(config));
 
     JsonArray querySummaries = new JsonArray();
@@ -426,15 +474,47 @@ public final class PersistentJdbcBenchmark {
       for (Variant variant : variants) {
         List<Long> latencies =
             new ArrayList<>(latencyByVariantAndPair.get(variant.id).values());
+        if (latencies.size() != repetitions) {
+          throw new IllegalStateException(
+              "Expected "
+                  + repetitions
+                  + " measured samples for "
+                  + query.id
+                  + " variant="
+                  + variant.id
+                  + ", got "
+                  + latencies.size());
+        }
+        long warmupCount =
+            warmupMeasurements.stream()
+                .filter(
+                    measurement ->
+                        measurement.queryId.equals(query.id)
+                            && measurement.variant.equals(variant.id))
+                .count();
+        if (warmupCount != warmups) {
+          throw new IllegalStateException(
+              "Expected "
+                  + warmups
+                  + " warm-up samples for "
+                  + query.id
+                  + " variant="
+                  + variant.id
+                  + ", got "
+                  + warmupCount);
+        }
         latencies.sort(Comparator.naturalOrder());
         JsonObject variantObject = new JsonObject();
         variantObject.addProperty("variant", variant.id);
         variantObject.addProperty("layout", variant.layout);
+        variantObject.addProperty("warmup_sample_count", warmupCount);
         variantObject.addProperty("sample_count", latencies.size());
         variantObject.addProperty("mean_client_latency_ns", mean(latencies));
-        variantObject.addProperty("median_client_latency_ns", percentile(latencies, 0.5));
-        variantObject.addProperty("p95_client_latency_ns", percentile(latencies, 0.95));
         variantObject.addProperty("client_latency_cv", coefficientOfVariation(latencies));
+        if (!formal) {
+          variantObject.addProperty("median_client_latency_ns", percentile(latencies, 0.5));
+          variantObject.addProperty("p95_client_latency_ns", percentile(latencies, 0.95));
+        }
 
         List<Double> ratios = new ArrayList<>();
         Map<Integer, Long> referenceLatencies = latencyByVariantAndPair.get(referenceId);
@@ -446,8 +526,16 @@ public final class PersistentJdbcBenchmark {
           }
           ratios.add(actual.doubleValue() / reference.doubleValue());
         }
-        variantObject.addProperty("median_paired_latency_ratio_to_reference", medianDouble(ratios));
-        if (repetitions >= 10) {
+        if (formal) {
+          List<Long> referenceLatencyValues =
+              new ArrayList<>(latencyByVariantAndPair.get(referenceId).values());
+          variantObject.addProperty(
+              "mean_latency_ratio_to_reference", mean(latencies) / mean(referenceLatencyValues));
+        } else {
+          variantObject.addProperty(
+              "median_paired_latency_ratio_to_reference", medianDouble(ratios));
+        }
+        if (!formal && repetitions >= 10) {
           BootstrapInterval interval =
               bootstrapMedian(ratios, seed ^ query.id.hashCode() ^ variant.id.hashCode());
           variantObject.addProperty("paired_ratio_bootstrap_95_ci_low", interval.low);
@@ -628,6 +716,11 @@ public final class PersistentJdbcBenchmark {
       throw new IllegalArgumentException("Missing string field: " + name);
     }
     return value.getAsString();
+  }
+
+  private static String optionalString(JsonObject object, String name, String defaultValue) {
+    JsonElement value = object.get(name);
+    return value == null ? defaultValue : value.getAsString();
   }
 
   private static int requiredInt(JsonObject object, String name) {

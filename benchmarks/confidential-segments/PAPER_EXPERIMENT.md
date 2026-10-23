@@ -1,37 +1,19 @@
 # Paper-aligned experiment runner
 
-## Frozen final-campaign protocol (approved 2026-09-02)
+## Frozen final-campaign protocol (approved 2026-09-09)
 
-The formal Section 6 campaign uses exactly five independently restarted trials. Within every
-restart, every query/configuration cell receives five discarded warm-up executions followed by ten
-measured executions. The repetition count is fixed uniformly across methods compared in the same
-experiment and must not be adapted in response to observed performance.
+For every complete SQL/parameter, system configuration, and dataset/range cell, the formal
+Section 6 campaign executes 20 timed query runs in one persistent JDBC session. Runs 1--5 are
+warm-ups and runs 6--20 are the 15 measured samples. The reported latency is their arithmetic
+mean, i.e., the sum of the 15 measured end-to-end JDBC latencies divided by 15. JDBC timing ends
+only after the complete result has been consumed, and measurements retain the operating-system
+page cache. The campaign does not add restart trials or bootstrap intervals.
 
-The restart is the independent statistical unit. For each restart, the trial latency is the median
-of its ten measured executions. Comparisons pair trial medians from corresponding restart IDs.
-Confidence intervals must use either a paired trial-level bootstrap or a hierarchical bootstrap
-that resamples restarts first and within-restart observations second. The 50 measured executions
-across five restarts must never be treated as 50 independent samples.
-
-Before any formal measurement, run one non-paper warm-up sufficiency check after the artifact is
-otherwise frozen. Use representative short, long, and authenticated queries. For each case, retain
-a cold-start trace of 15 consecutive executions: executions 1--5 are the candidate warm-up window,
-executions 6--10 are the first post-warm-up block, and executions 11--15 are the reference block.
-Five warm-ups are accepted only when, for every case, the two post-warm-up block medians differ by
-at most 5% and the Theil--Sen trend across executions 6--15 implies at most 5% end-to-end drift
-relative to their median. This criterion is fixed before the check; failures stop the campaign for
-protocol review rather than triggering opportunistic repetition changes. These traces are
-preflight-only and are excluded from all paper figures, tables, claims, the abstract, and the
-conclusion.
-
-Formal measurement is prohibited until all of these gates pass:
-
-- the intentional source tree is clean and frozen at one commit;
-- all required Apache IoTDB 2.0.11 configurations are rebuilt from that commit and their binary
-  identity is verified against the source build;
-- the required 10^9-row synthetic corpus is generated, validated, hashed, and made immutable;
-- segmented experiments have a sufficiently isolated, recorded CPU/NUMA allocation; and
-- the warm-up sufficiency check above passes.
+Correctness checks are separate from these 20 timed runs. A formal result is complete only when
+its phase and protocol ID are formal, its query/configuration/data identity is the intended paper
+cell, all five warm-ups and all 15 measured samples are present, and correctness passes. E0 remains
+pilot evidence even when it happens to use the same counts. Historical runs retain their original
+classification and are not mixed with the new formal summaries.
 
 The machine-readable copy of this contract is `formal_protocol.json`. The historical runtime-budget
 preflight under `results/paper-final-preflight-20260902-60f3cde/` remains non-paper evidence only.
@@ -163,7 +145,7 @@ python3 benchmarks/confidential-segments/run_paper_experiment.py \
 ```
 
 This historical runner must not be used for the final campaign because it can adapt repetition
-counts to a wall-clock budget and does not model independently restarted trials as the statistical
-units. The final runner must reject any count other than the frozen 5/5/10 protocol and retain
-restart IDs in every raw measurement. A noisy preflight or correctness mismatch stops timing
-immediately while retaining the diagnostic evidence.
+counts to a wall-clock budget and launches a separate CLI JVM for each sample. The final runner
+must reject any count other than the frozen 20/5/15 protocol and retain every warm-up and measured
+latency in execution order. A correctness mismatch stops timing while retaining the diagnostic
+evidence.

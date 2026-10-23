@@ -133,7 +133,8 @@ datanode_pid() {
   local runtime=$1
   local pid
   while IFS= read -r pid; do
-    if tr '\0' ' ' <"/proc/${pid}/cmdline" | grep -F -- "${runtime}" >/dev/null; then
+    if [[ $(readlink "/proc/${pid}/exe") == */java ]] \
+        && tr '\0' ' ' <"/proc/${pid}/cmdline" | grep -F -- "${runtime}" >/dev/null; then
       echo "${pid}"
       return 0
     fi
@@ -225,10 +226,10 @@ case $1 in
     start_profile Whole-Page PAGE_PRESERVING_AUTHENTICATED "${WHOLE_PAGE_RUNTIME}" true true true true
     ;;
   start-segment-all)
-    start_profile Segment-All SEGMENTED_AUTHENTICATED "${SEGMENTED_RUNTIME}" true true true true ALL
+    start_profile Segment-All SEGMENTED_AUTHENTICATED "${SEGMENTED_RUNTIME}" true true true true SEGMENT_AEAD_ALL
     ;;
   start-segment-selective)
-    start_profile Segment-Selective SEGMENTED_AUTHENTICATED "${SEGMENTED_RUNTIME}" true true true true SELECTIVE
+    start_profile Segment-Selective SEGMENTED_AUTHENTICATED "${SEGMENTED_RUNTIME}" true true true true SEGMENT_AEAD_SELECTIVE
     ;;
   stop)
     stop_all

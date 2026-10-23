@@ -1,20 +1,30 @@
 {
-  "schema_version": "CCDB-RLE-SELECTIVITY-FORMAL-1",
+  "schema_version": "CCDB-RLE-SELECTIVITY-FORMAL-2",
   "iotdb_version": "2.0.11-SNAPSHOT",
   "reference_variant": "SEGMENT_AEAD_ALL",
   "query_catalog": "/home/tangyuxin/iotdb-homo/confidential-compressiotdb/benchmarks/confidential-segments/segment_mechanism_queries.json",
   "measurement": {
-    "warmups_per_block": 5,
-    "measurements_per_block": 5,
-    "measurements_per_variant": 10,
+    "protocol_id": "formal_20_5_15_mean",
+    "phase": "formal",
+    "warmups": 5,
+    "measurements": 15,
     "seed": 20260827,
     "result_classification": "FORMAL"
   },
   "variants": [
     {
+      "id": "PLAIN_COMPRESSED",
+      "layout": "PAGE_PRESERVING_PLAIN",
+      "runtime_root": "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/current/ccdb-paper-plain-production-runtime-20260827",
+      "dataset_root": "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/datasets/baseline-compressed-paired-v2",
+      "jdbc_url": "jdbc:iotdb://127.0.0.1:7369/",
+      "username": "root",
+      "password": "root"
+    },
+    {
       "id": "WHOLE_PAGE_AEAD",
       "layout": "PAGE_PRESERVING_AUTHENTICATED",
-      "runtime_root": "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/current/ccdb-paper-secure-paired-formal-20260827",
+      "runtime_root": "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/current/ccdb-paper-whole-production-runtime-20260827",
       "dataset_root": "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/datasets/secure-page-preserving-paired-v2",
       "jdbc_url": "jdbc:iotdb://127.0.0.1:7269/",
       "username": "root",
@@ -23,7 +33,7 @@
     {
       "id": "SEGMENT_AEAD_ALL",
       "layout": "SEGMENTED_AUTHENTICATED",
-      "runtime_root": "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/current/ccdb-paper-secure-segmented-logical1024-runtime-20260827",
+      "runtime_root": "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/current/ccdb-paper-segment-production-runtime-20260827",
       "dataset_root": "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/datasets/secure-segmented-logical1024-v1",
       "jdbc_url": "jdbc:iotdb://127.0.0.1:7469/",
       "username": "root",
@@ -32,7 +42,7 @@
     {
       "id": "SEGMENT_AEAD_SELECTIVE",
       "layout": "SEGMENTED_AUTHENTICATED",
-      "runtime_root": "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/current/ccdb-paper-secure-segmented-logical1024-runtime-20260827",
+      "runtime_root": "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/current/ccdb-paper-segment-production-runtime-20260827",
       "dataset_root": "/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace/datasets/secure-segmented-logical1024-v1",
       "jdbc_url": "jdbc:iotdb://127.0.0.1:7469/",
       "username": "root",

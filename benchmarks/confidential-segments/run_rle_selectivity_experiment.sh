@@ -23,18 +23,15 @@ readonly REPOSITORY=/home/tangyuxin/iotdb-homo/confidential-compressiotdb
 readonly SCRIPT_DIR=${REPOSITORY}/benchmarks/confidential-segments
 readonly WORKSPACE=/mnt/nvme2/home/tangyuxin/ccdb-paper-workspace
 readonly CONFIG=${CCDB_RLE_SELECTIVITY_CONFIG:-${SCRIPT_DIR}/rle_selectivity_variants.json}
-readonly WHOLE_RUNTIME=${CCDB_RLE_WHOLE_RUNTIME:-${WORKSPACE}/current/ccdb-paper-secure-paired-formal-20260827}
-readonly SEGMENT_RUNTIME=${CCDB_RLE_SEGMENT_RUNTIME:-${WORKSPACE}/current/ccdb-paper-secure-segmented-logical1024-runtime-20260827}
+readonly PLAIN_RUNTIME=${CCDB_RLE_PLAIN_RUNTIME:-${WORKSPACE}/current/ccdb-paper-plain-production-runtime-20260827}
+readonly WHOLE_RUNTIME=${CCDB_RLE_WHOLE_RUNTIME:-${WORKSPACE}/current/ccdb-paper-whole-production-runtime-20260827}
+readonly SEGMENT_RUNTIME=${CCDB_RLE_SEGMENT_RUNTIME:-${WORKSPACE}/current/ccdb-paper-segment-production-runtime-20260827}
 readonly SEGMENT_LOGICAL_POSITIONS=${CCDB_RLE_SEGMENT_LOGICAL_POSITIONS:-1024}
 readonly OUTPUT_DIR=${1:-${WORKSPACE}/results/rle-selectivity-formal-$(date +%Y%m%d-%H%M%S)}
 readonly QUERIES=${2:-RLE_SCAN_TIME_001,RLE_SCAN_TIME_01,RLE_SCAN_TIME_10,RLE_SCAN_TIME_50,RLE_SCAN_TIME_100}
-readonly WARMUPS_PER_BLOCK=${3:-5}
-readonly MEASUREMENTS_PER_BLOCK=${4:-5}
-if (( WARMUPS_PER_BLOCK == 5 && MEASUREMENTS_PER_BLOCK == 5 )); then
-  readonly RESULT_CLASS=FORMAL
-else
-  readonly RESULT_CLASS=DIAGNOSTIC
-fi
+readonly WARMUPS=${3:-5}
+readonly MEASUREMENTS=${4:-15}
+readonly RESULT_CLASS=FORMAL
 readonly RUN_ID=$(basename "${OUTPUT_DIR}")
 readonly AUTO_SELECT_CPUS=${CCDB_AUTO_SELECT_CPUS:-false}
 readonly CPU_BINDING_MODE=${CCDB_CPU_BINDING_MODE:-CPUSET}
@@ -84,6 +81,7 @@ freeze_storage_manifest() {
 stop_all() {
   CCDB_SECURE_RUNTIME=${WHOLE_RUNTIME} \
   CCDB_SEGMENT_RUNTIME=${SEGMENT_RUNTIME} \
+  CCDB_PLAIN_RUNTIME=${PLAIN_RUNTIME} \
     "${SCRIPT_DIR}/control_cache_aligned_runtime.sh" stop >/dev/null 2>&1 || true
 }
 
@@ -149,6 +147,7 @@ run_block() {
   fi
   CCDB_SECURE_RUNTIME=${WHOLE_RUNTIME} \
   CCDB_SEGMENT_RUNTIME=${SEGMENT_RUNTIME} \
+  CCDB_PLAIN_RUNTIME=${PLAIN_RUNTIME} \
   CCDB_QUERY_TELEMETRY_FILE=${root}/server-telemetry.jsonl \
   CCDB_BENCHMARK_RUN_ID=${RUN_ID} \
   CCDB_SERVER_CPUSET=${SERVER_CPUSET} \
@@ -166,8 +165,8 @@ run_block() {
     "${SCRIPT_DIR}/run_persistent_jdbc_benchmark.sh" "${root}/client" \
       --variants "${variant}" \
       --queries "${QUERIES}" \
-      --warmups "${WARMUPS_PER_BLOCK}" \
-      --measurements "${MEASUREMENTS_PER_BLOCK}"
+      --warmups "${WARMUPS}" \
+      --measurements "${MEASUREMENTS}"
   stop_all
 }
 
@@ -175,12 +174,13 @@ if [[ -e ${OUTPUT_DIR} ]]; then
   echo "Refusing to overwrite output: ${OUTPUT_DIR}" >&2
   exit 1
 fi
-if (( WARMUPS_PER_BLOCK < 0 || MEASUREMENTS_PER_BLOCK < 1 )); then
-  echo 'Warmups must be non-negative and measurements positive.' >&2
+if (( WARMUPS != 5 || MEASUREMENTS != 15 )); then
+  echo 'Formal RLE selectivity runs require exactly 5 warmups and 15 measurements.' >&2
   exit 2
 fi
 for required in \
   "${CONFIG}" \
+  "${PLAIN_RUNTIME}/sbin/start-standalone.sh" \
   "${WHOLE_RUNTIME}/sbin/start-standalone.sh" \
   "${SEGMENT_RUNTIME}/sbin/start-standalone.sh"; do
   [[ -e ${required} ]]
@@ -192,15 +192,23 @@ if [[ ${AUTO_SELECT_CPUS} == true ]]; then
 fi
 freeze_storage_manifest "${WHOLE_RUNTIME}" "${OUTPUT_DIR}/whole-storage-before.tsv"
 freeze_storage_manifest "${SEGMENT_RUNTIME}" "${OUTPUT_DIR}/segment-storage-before.tsv"
+freeze_storage_manifest "${PLAIN_RUNTIME}" "${OUTPUT_DIR}/plain-storage-before.tsv"
 {
-  echo 'schema_version=CCDB-RLE-SELECTIVITY-FORMAL-RUN-1'
+  echo 'schema_version=CCDB-RLE-SELECTIVITY-FORMAL-RUN-2'
   echo "result_class=${RESULT_CLASS}"
   echo "run_id=${RUN_ID}"
   echo "queries=${QUERIES}"
-  echo "warmups_per_block=${WARMUPS_PER_BLOCK}"
-  echo "measurements_per_block=${MEASUREMENTS_PER_BLOCK}"
-  echo "measurements_per_variant=$((MEASUREMENTS_PER_BLOCK * 2))"
-  echo 'block_order=A-whole,B-all,C-selective,D-selective,E-all,F-whole'
+  echo "config=${CONFIG}"
+  echo "plain_runtime=${PLAIN_RUNTIME}"
+  echo "whole_runtime=${WHOLE_RUNTIME}"
+  echo "segment_runtime=${SEGMENT_RUNTIME}"
+  echo 'protocol_id=formal_20_5_15_mean'
+  echo 'phase=formal'
+  echo "total_runs_per_variant=$((WARMUPS + MEASUREMENTS))"
+  echo "warmups_per_variant=${WARMUPS}"
+  echo "measurements_per_variant=${MEASUREMENTS}"
+  echo 'latency_statistic=arithmetic_mean'
+  echo 'block_order=A-plain,B-whole,C-all,D-selective'
   echo "segment_logical_positions=${SEGMENT_LOGICAL_POSITIONS}"
   echo "server_cpuset=${SERVER_CPUSET}"
   echo "client_cpuset=${CLIENT_CPUSET}"
@@ -210,18 +218,29 @@ freeze_storage_manifest "${SEGMENT_RUNTIME}" "${OUTPUT_DIR}/segment-storage-befo
   echo "maximum_pre_block_host_cpu_utilization=${MAX_HOST_CPU_UTILIZATION}"
 } >"${OUTPUT_DIR}/run-protocol.properties"
 
-trap stop_all EXIT INT TERM
-run_block A-whole start-secure WHOLE_PAGE_AEAD "${WHOLE_RUNTIME}" 7269
-run_block B-all start-segment-all SEGMENT_AEAD_ALL "${SEGMENT_RUNTIME}" 7469
-run_block C-selective start-segment-selective SEGMENT_AEAD_SELECTIVE "${SEGMENT_RUNTIME}" 7469
+record_exit() {
+  local status=$?
+  stop_all
+  if (( status == 0 )); then
+    printf 'PASS\n' >"${OUTPUT_DIR}/run.status"
+  else
+    printf 'FAIL exit_code=%d\n' "${status}" >"${OUTPUT_DIR}/run.status"
+  fi
+  return "${status}"
+}
+
+trap record_exit EXIT
+run_block A-plain start-plain-production PLAIN_COMPRESSED "${PLAIN_RUNTIME}" 7369
+run_block B-whole start-secure WHOLE_PAGE_AEAD "${WHOLE_RUNTIME}" 7269
+run_block C-all start-segment-all SEGMENT_AEAD_ALL "${SEGMENT_RUNTIME}" 7469
 run_block D-selective start-segment-selective SEGMENT_AEAD_SELECTIVE "${SEGMENT_RUNTIME}" 7469
-run_block E-all start-segment-all SEGMENT_AEAD_ALL "${SEGMENT_RUNTIME}" 7469
-run_block F-whole start-secure WHOLE_PAGE_AEAD "${WHOLE_RUNTIME}" 7269
 
 freeze_storage_manifest "${WHOLE_RUNTIME}" "${OUTPUT_DIR}/whole-storage-after.tsv"
 freeze_storage_manifest "${SEGMENT_RUNTIME}" "${OUTPUT_DIR}/segment-storage-after.tsv"
 cmp "${OUTPUT_DIR}/whole-storage-before.tsv" "${OUTPUT_DIR}/whole-storage-after.tsv"
 cmp "${OUTPUT_DIR}/segment-storage-before.tsv" "${OUTPUT_DIR}/segment-storage-after.tsv"
+freeze_storage_manifest "${PLAIN_RUNTIME}" "${OUTPUT_DIR}/plain-storage-after.tsv"
+cmp "${OUTPUT_DIR}/plain-storage-before.tsv" "${OUTPUT_DIR}/plain-storage-after.tsv"
 printf 'PASS\n' >"${OUTPUT_DIR}/storage-invariance.status"
 
 python3 "${SCRIPT_DIR}/validate_rle_selectivity.py" \
@@ -232,4 +251,5 @@ python3 "${SCRIPT_DIR}/validate_rle_selectivity.py" \
 
 stop_all
 trap - EXIT INT TERM
+printf 'PASS\n' >"${OUTPUT_DIR}/run.status"
 echo "RLE_SELECTIVITY_${RESULT_CLASS}_PASS output=${OUTPUT_DIR}"
