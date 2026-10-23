@@ -379,16 +379,19 @@ public final class AuthenticatedEncodingPageCodec {
     long constructionStartNanos = System.nanoTime();
     SegmentedColumnBuilder columns = new SegmentedColumnBuilder(null, 1, dataType);
     for (SegmentDirectory.Entry selected : selection.getSelectedEntries()) {
-      int ordinal = selected.getDescriptor().getSegmentOrdinal();
+      SegmentDescriptor descriptor = selected.getDescriptor();
+      int ordinal = descriptor.getSegmentOrdinal();
       if (ordinal < 0 || ordinal >= container.getDirectory().getEntries().size()) {
         malformed();
       }
       EncryptedSegment frame = container.getSegment(ordinal);
-      if (!MessageDigest.isEqual(
-          frame.getDescriptor().serialize(), selected.getDescriptor().serialize())) {
+      // Installed frames normally retain the authenticated directory descriptor instance. Keep
+      // the exact comparison for callers that supply an equivalent or mismatched selection.
+      if (frame.getDescriptor() != descriptor
+          && !MessageDigest.isEqual(frame.getDescriptor().serialize(), descriptor.serialize())) {
         throw new SecureFormatException(SecureFormatError.IDENTITY_MISMATCH);
       }
-      SegmentKind kind = selected.getDescriptor().getSegmentKind();
+      SegmentKind kind = descriptor.getSegmentKind();
       if (!isDataSegment(kind) && dependencies.containsKind(kind)) {
         continue;
       }

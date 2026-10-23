@@ -91,6 +91,31 @@ public final class AlignedBitmapIndex {
     return !isSet(bitmap, row);
   }
 
+  /** Returns the first row after the null/non-null run beginning at {@code row}. */
+  int runEnd(int row, int endExclusive) {
+    checkRow(row);
+    if (endExclusive <= row || endExclusive > rowCount) {
+      malformed();
+    }
+    boolean set = isSet(bitmap, row);
+    int position = row + 1;
+    while (position < endExclusive && (position & (Byte.SIZE - 1)) != 0) {
+      if (isSet(bitmap, position) != set) {
+        return position;
+      }
+      position++;
+    }
+    int expectedByte = set ? 0xFF : 0;
+    while (position + Byte.SIZE <= endExclusive
+        && Byte.toUnsignedInt(bitmap[position / Byte.SIZE]) == expectedByte) {
+      position += Byte.SIZE;
+    }
+    while (position < endExclusive && isSet(bitmap, position) == set) {
+      position++;
+    }
+    return position;
+  }
+
   /** Number of non-null values in {@code [0, row)}. */
   public int valueOrdinalBefore(int row) {
     if (row < 0 || row > rowCount) {
@@ -154,10 +179,21 @@ public final class AlignedBitmapIndex {
 
   private static int countSetBits(byte[] bitmap, int start, int end) {
     int count = 0;
-    for (int position = start; position < end; position++) {
-      if (isSet(bitmap, position)) {
+    while (start < end && (start & (Byte.SIZE - 1)) != 0) {
+      if (isSet(bitmap, start)) {
         count++;
       }
+      start++;
+    }
+    while (start + Byte.SIZE <= end) {
+      count += Integer.bitCount(Byte.toUnsignedInt(bitmap[start / Byte.SIZE]));
+      start += Byte.SIZE;
+    }
+    while (start < end) {
+      if (isSet(bitmap, start)) {
+        count++;
+      }
+      start++;
     }
     return count;
   }

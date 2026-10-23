@@ -575,6 +575,12 @@ public final class SegmentedColumn implements Column {
       return position - segmentOffsets[locatedSegment];
     }
 
+    /** Tests nullness while reusing this query-local locator. */
+    public boolean isNull(int position) {
+      int locatedSegment = locate(position);
+      return segments[locatedSegment].isNull(position - segmentOffsets[locatedSegment]);
+    }
+
     public boolean isHintIndexEnabled() {
       return hintIndexEnabled;
     }

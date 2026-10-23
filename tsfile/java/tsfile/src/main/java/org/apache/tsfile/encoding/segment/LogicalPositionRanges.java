@@ -151,21 +151,42 @@ public final class LogicalPositionRanges {
   }
 
   public boolean hasSamePositions(LogicalPositionRanges other) {
-    if (other == null || positionCount != other.positionCount) {
+    return other != null
+        && positionCount == other.positionCount
+        && order == other.order
+        && Arrays.equals(runStarts, other.runStarts)
+        && Arrays.equals(runLengths, other.runLengths);
+  }
+
+  /** Tests an ascending contiguous range directly against the compact run representation. */
+  public boolean matchesAscendingRange(int positionOffset, long start, int length) {
+    if (order != ScanOrder.ASCENDING
+        || positionOffset < 0
+        || length < 0
+        || positionOffset > positionCount - length) {
       return false;
     }
-    if (positionCount == 0) {
+    if (length == 0) {
       return true;
     }
-    if (order != other.order) {
-      return false;
+
+    int run = Arrays.binarySearch(runEnds, positionOffset + 1);
+    if (run < 0) {
+      run = -run - 1;
     }
-    Cursor left = cursor();
-    Cursor right = other.cursor();
-    while (left.hasNext()) {
-      if (left.next() != right.next()) {
+    int runOffset = positionOffset - (run == 0 ? 0 : runEnds[run - 1]);
+    int matched = 0;
+    while (matched < length) {
+      long actualStart = Math.addExact(runStarts[run], runOffset);
+      long expectedStart = Math.addExact(start, matched);
+      if (actualStart != expectedStart) {
         return false;
       }
+      int available = runLengths[run] - runOffset;
+      int count = Math.min(length - matched, available);
+      matched += count;
+      run++;
+      runOffset = 0;
     }
     return true;
   }

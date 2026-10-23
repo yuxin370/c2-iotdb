@@ -38,6 +38,7 @@ import org.apache.tsfile.encrypt.segment.SegmentKind;
 import org.apache.tsfile.encrypt.segment.SegmentSelection;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.read.common.block.column.NullColumn;
+import org.apache.tsfile.read.common.block.column.SegmentedColumn;
 import org.apache.tsfile.read.common.block.column.SegmentedColumnBuilder;
 import org.apache.tsfile.read.filter.basic.EncodedColumnFilterUtils;
 import org.apache.tsfile.read.telemetry.QueryExecutionTelemetry;
@@ -391,6 +392,17 @@ public final class AuthenticatedPageQueryExecutor {
       long offset,
       long limit,
       boolean columnRequired) {
+    int candidateCount = candidate.column.getPositionCount();
+    if (columnRequired
+        && outputOrder == ScanOrder.ASCENDING
+        && candidate.logicalPositions.getOrder() == ScanOrder.ASCENDING
+        && offset == 0
+        && limit >= candidateCount
+        && selected.isAllMarked()) {
+      // COUNT does not require a column and therefore does not use this path. Other consumers can
+      // retain the already cropped encoded column without recounting or rebuilding every row.
+      return new SelectedRows(candidate.column, candidate.logicalPositions, candidateCount, 0);
+    }
     int selectedCount = countSelected(selected, outputOrder, offset, limit);
     if (selectedCount == 0) {
       return new SelectedRows(
@@ -414,6 +426,10 @@ public final class AuthenticatedPageQueryExecutor {
     int nonNullCount = 0;
     int rangeStart = -1;
     int rangeLength = 0;
+    SegmentedColumn.Cursor segmentCursor =
+        candidate.column instanceof SegmentedColumn
+            ? ((SegmentedColumn) candidate.column).cursor()
+            : null;
     while (position >= 0 && position < selected.getSize() && output < selectedCount) {
       if (!selected.isMarked(position)) {
         position += step;
@@ -425,7 +441,9 @@ public final class AuthenticatedPageQueryExecutor {
         continue;
       }
       logicalPositions.addPosition(candidate.logicalPositions.getPosition(position));
-      if (!candidate.column.isNull(position)) {
+      if (!(segmentCursor == null
+          ? candidate.column.isNull(position)
+          : segmentCursor.isNull(position))) {
         nonNullCount++;
       }
       if (columnBuilder != null) {
@@ -540,26 +558,33 @@ public final class AuthenticatedPageQueryExecutor {
     LogicalPositionRanges rows = LogicalPositionRanges.fromRanges(rowRanges, ScanOrder.ASCENDING);
     SegmentedColumnBuilder builder = new SegmentedColumnBuilder(null, rowCount, dataType);
     int valueInput = 0;
+    int nonNullCount = bitmap.getNonNullCount();
+    boolean allNull = nonNullCount == 0;
+    boolean allNonNull = nonNullCount == bitmap.getRowCount();
     for (QueryRequirement.LogicalRange range : rowRanges) {
+      if (allNull || allNonNull) {
+        int row = Math.toIntExact(range.getStartInclusive());
+        int runLength = Math.toIntExact(range.getEndExclusive() - range.getStartInclusive());
+        if (allNull) {
+          builder.appendNulls(runLength);
+        } else {
+          int expectedOrdinal = bitmap.valueOrdinalBefore(row);
+          validateAlignedValueRun(values.logicalPositions, valueInput, expectedOrdinal, runLength);
+          builder.appendRange(values.column, valueInput, runLength);
+          valueInput += runLength;
+        }
+        continue;
+      }
       for (long rowValue = range.getStartInclusive(); rowValue < range.getEndExclusive(); ) {
         int row = Math.toIntExact(rowValue);
         boolean isNull = bitmap.isNull(row);
-        long runEnd = rowValue + 1;
-        while (runEnd < range.getEndExclusive()
-            && bitmap.isNull(Math.toIntExact(runEnd)) == isNull) {
-          runEnd++;
-        }
-        int runLength = Math.toIntExact(runEnd - rowValue);
+        int runEnd = bitmap.runEnd(row, Math.toIntExact(range.getEndExclusive()));
+        int runLength = runEnd - row;
         if (isNull) {
           builder.appendNulls(runLength);
         } else {
-          for (int i = 0; i < runLength; i++) {
-            int expectedOrdinal = bitmap.valueOrdinalBefore(row + i);
-            if (valueInput + i >= values.logicalPositions.getPositionCount()
-                || values.logicalPositions.getPosition(valueInput + i) != expectedOrdinal) {
-              malformed();
-            }
-          }
+          int expectedOrdinal = bitmap.valueOrdinalBefore(row);
+          validateAlignedValueRun(values.logicalPositions, valueInput, expectedOrdinal, runLength);
           builder.appendRange(values.column, valueInput, runLength);
           valueInput += runLength;
         }
@@ -570,6 +595,13 @@ public final class AuthenticatedPageQueryExecutor {
       malformed();
     }
     return new CroppedData(builder.build(), rows);
+  }
+
+  static void validateAlignedValueRun(
+      LogicalPositionRanges valuePositions, int valueInput, int expectedOrdinal, int runLength) {
+    if (!valuePositions.matchesAscendingRange(valueInput, expectedOrdinal, runLength)) {
+      malformed();
+    }
   }
 
   private static int countSelected(BitMap selected, ScanOrder order, long offset, long limit) {

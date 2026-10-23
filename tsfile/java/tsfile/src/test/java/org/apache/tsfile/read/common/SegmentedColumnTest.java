@@ -58,10 +58,29 @@ public class SegmentedColumnTest {
     Assert.assertEquals(3, cursor.locate(8));
     Assert.assertEquals(0, cursor.locate(1));
     Assert.assertEquals(1, cursor.offsetInSegment(3));
+    Assert.assertFalse(cursor.isNull(5));
+    Assert.assertTrue(cursor.isNull(6));
+    Assert.assertTrue(cursor.isNull(7));
+    Assert.assertFalse(cursor.isNull(1));
 
     column.reverse();
     Assert.assertEquals(0, cursor.locate(0));
     Assert.assertEquals(3, cursor.locate(8));
+    Assert.assertTrue(cursor.isNull(1));
+    Assert.assertFalse(cursor.isNull(8));
+
+    SegmentedColumn boundaryColumn =
+        new SegmentedColumn(
+            TSDataType.INT32,
+            new RunLengthEncodedColumn(singleIntColumn(1), 1024),
+            NullColumn.create(TSDataType.INT32, 3),
+            new RunLengthEncodedColumn(singleIntColumn(2), 1024));
+    SegmentedColumn.Cursor boundaryCursor = boundaryColumn.cursor();
+    Assert.assertFalse(boundaryCursor.isNull(1023));
+    Assert.assertTrue(boundaryCursor.isNull(1024));
+    Assert.assertTrue(boundaryCursor.isNull(1026));
+    Assert.assertFalse(boundaryCursor.isNull(1027));
+    Assert.assertFalse(boundaryCursor.isNull(0));
   }
 
   @Test

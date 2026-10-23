@@ -34,6 +34,7 @@ import org.apache.tsfile.encrypt.segment.InMemorySecureTelemetry;
 import org.apache.tsfile.encrypt.segment.LeakageMode;
 import org.apache.tsfile.encrypt.segment.NonceAllocator;
 import org.apache.tsfile.encrypt.segment.PageIdentity;
+import org.apache.tsfile.encrypt.segment.QueryRequirement;
 import org.apache.tsfile.encrypt.segment.SecureFormatError;
 import org.apache.tsfile.encrypt.segment.SecureFormatException;
 import org.apache.tsfile.encrypt.segment.SecureTelemetry;
@@ -394,6 +395,130 @@ public class AuthenticatedPageQueryExecutorTest {
       assertEquals(260, paginatedNonNull.getColumn().getInt(0));
       assertEquals(270, paginatedNonNull.getColumn().getInt(1));
       assertEquals(290, paginatedNonNull.getColumn().getInt(2));
+    }
+  }
+
+  @Test
+  public void testAlignedRankReuseAcrossBitmapBlocksAndSparseRanges() throws Exception {
+    int rowCount = 520;
+    byte[] bitmap = new byte[(rowCount + Byte.SIZE - 1) / Byte.SIZE];
+    List<Integer> values = new ArrayList<>();
+    for (int row = 0; row < rowCount; row++) {
+      if (row != 255 && row != 256 && row != 511) {
+        bitmap[row / Byte.SIZE] |= (byte) (0x80 >>> (row % Byte.SIZE));
+        values.add(row * 10);
+      }
+    }
+    byte[] encoded =
+        alignedPage(
+            rowCount, bitmap, encodeRleInt(values.stream().mapToInt(Integer::intValue).toArray()));
+    PageIdentity identity = identity(11, 3);
+    RleSegmentAdapter adapter = new RleSegmentAdapter(TSDataType.INT32, true, false);
+    EncodingAnalysis analysis =
+        adapter.analyze(ByteBuffer.wrap(encoded), identity, SegmentPolicy.oneNaturalUnit());
+
+    try (FileCryptoContext context = context(new InMemorySecureTelemetry())) {
+      AuthenticatedEncodingPageCodec codec = new AuthenticatedEncodingPageCodec(context);
+      AuthenticatedSegmentContainer container =
+          codec.open(
+              seal(
+                  codec,
+                  analysis,
+                  identity,
+                  TSEncoding.RLE,
+                  TSDataType.INT32,
+                  15_000,
+                  LeakageMode.STRICT),
+              identity);
+      AuthenticatedPageQueryExecutor.QueryResult result =
+          new AuthenticatedPageQueryExecutor(context)
+              .execute(
+                  container,
+                  QueryIntent.builder(3)
+                      .aligned()
+                      .addLogicalRange(250, 263)
+                      .addLogicalRange(508, 520)
+                      .addDeletionRange(258, 260)
+                      .build(),
+                  adapter,
+                  TSDataType.INT32);
+
+      assertArrayEquals(
+          new long[] {
+            250, 251, 252, 253, 254, 255, 256, 257, 260, 261, 262, 508, 509, 510, 511, 512, 513,
+            514, 515, 516, 517, 518, 519
+          },
+          result.getLogicalPositions());
+      Column column = result.getColumn();
+      assertTrue(column.isNull(5));
+      assertTrue(column.isNull(6));
+      assertTrue(column.isNull(14));
+      assertEquals(2500, column.getInt(0));
+      assertEquals(5120, column.getInt(15));
+      assertEquals(5190, column.getInt(22));
+    }
+  }
+
+  @Test
+  public void testAlignedAllNonNullRangeRetainsEncodedValues() throws Exception {
+    int rowCount = 520;
+    byte[] bitmap = new byte[(rowCount + Byte.SIZE - 1) / Byte.SIZE];
+    Arrays.fill(bitmap, (byte) 0xFF);
+    int unusedBits = bitmap.length * Byte.SIZE - rowCount;
+    bitmap[bitmap.length - 1] &= (byte) (0xFF << unusedBits);
+    int[] values = new int[rowCount];
+    Arrays.fill(values, 17);
+
+    PageIdentity identity = identity(12, 3);
+    RleSegmentAdapter adapter = new RleSegmentAdapter(TSDataType.INT32, true, false);
+    EncodingAnalysis analysis =
+        adapter.analyze(
+            ByteBuffer.wrap(alignedPage(rowCount, bitmap, encodeRleInt(values))),
+            identity,
+            SegmentPolicy.oneNaturalUnit());
+
+    try (FileCryptoContext context = context(new InMemorySecureTelemetry())) {
+      AuthenticatedEncodingPageCodec codec = new AuthenticatedEncodingPageCodec(context);
+      AuthenticatedSegmentContainer container =
+          codec.open(
+              seal(
+                  codec,
+                  analysis,
+                  identity,
+                  TSEncoding.RLE,
+                  TSDataType.INT32,
+                  16_000,
+                  LeakageMode.STRICT),
+              identity);
+      AuthenticatedPageQueryExecutor.QueryResult result =
+          new AuthenticatedPageQueryExecutor(context)
+              .execute(
+                  container,
+                  QueryIntent.builder(3).aligned().addLogicalRange(7, 517).build(),
+                  adapter,
+                  TSDataType.INT32);
+
+      assertEquals(510, result.getCount());
+      assertEquals(1, result.getLogicalPositionRanges().getRunCount());
+      assertEquals(7, result.getLogicalPositionRanges().getPosition(0));
+      assertEquals(516, result.getLogicalPositionRanges().getPosition(509));
+      assertEquals(17, result.getColumn().getInt(0));
+      assertEquals(17, result.getColumn().getInt(509));
+    }
+  }
+
+  @Test
+  public void testAlignedRunValidationStillRejectsIndependentOrdinalMismatch() {
+    LogicalPositionRanges actual =
+        LogicalPositionRanges.fromRanges(
+            Arrays.asList(new QueryRequirement.LogicalRange(4, 7)),
+            QueryIntent.ScanOrder.ASCENDING);
+
+    try {
+      AuthenticatedPageQueryExecutor.validateAlignedValueRun(actual, 0, 3, 3);
+      fail("Expected aligned ordinal mismatch rejection");
+    } catch (SecureFormatException e) {
+      assertEquals(SecureFormatError.MALFORMED_SECURE_FORMAT, e.getError());
     }
   }
 

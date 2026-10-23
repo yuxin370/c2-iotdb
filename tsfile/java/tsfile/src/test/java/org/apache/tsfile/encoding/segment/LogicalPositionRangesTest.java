@@ -32,6 +32,7 @@ import java.util.Optional;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 public class LogicalPositionRangesTest {
@@ -52,6 +53,11 @@ public class LogicalPositionRangesTest {
             ascending.asAscendingRanges(), QueryIntent.ScanOrder.DESCENDING);
     assertEquals(2, descending.getRunCount());
     assertArrayEquals(new long[] {22, 21, 20, 14, 13, 12, 11, 10}, descending.toArray());
+    assertTrue(
+        ascending.hasSamePositions(
+            LogicalPositionRanges.fromRanges(
+                ascending.asAscendingRanges(), QueryIntent.ScanOrder.ASCENDING)));
+    assertFalse(ascending.hasSamePositions(descending));
 
     LogicalPositionRanges millionRows =
         LogicalPositionRanges.builder(QueryIntent.ScanOrder.ASCENDING)
@@ -59,6 +65,26 @@ public class LogicalPositionRangesTest {
             .build();
     assertEquals(1_000_000, millionRows.getPositionCount());
     assertEquals(1, millionRows.getRunCount());
+  }
+
+  @Test
+  public void testMatchesAscendingRangeAgainstCompactRuns() {
+    LogicalPositionRanges positions =
+        LogicalPositionRanges.builder(QueryIntent.ScanOrder.ASCENDING)
+            .addRange(10, 15)
+            .addRange(20, 24)
+            .build();
+
+    assertTrue(positions.matchesAscendingRange(1, 11, 4));
+    assertTrue(positions.matchesAscendingRange(5, 20, 4));
+    assertFalse(positions.matchesAscendingRange(3, 13, 4));
+    assertFalse(positions.matchesAscendingRange(5, 19, 4));
+    assertFalse(positions.matchesAscendingRange(8, 23, 2));
+
+    LogicalPositionRanges descending =
+        LogicalPositionRanges.fromRanges(
+            positions.asAscendingRanges(), QueryIntent.ScanOrder.DESCENDING);
+    assertFalse(descending.matchesAscendingRange(0, 23, 2));
   }
 
   @Test
