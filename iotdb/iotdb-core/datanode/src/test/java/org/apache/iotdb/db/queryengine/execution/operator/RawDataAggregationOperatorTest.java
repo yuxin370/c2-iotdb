@@ -20,6 +20,7 @@
 package org.apache.iotdb.db.queryengine.execution.operator;
 
 import org.apache.iotdb.calc.execution.aggregation.Accumulator;
+import org.apache.iotdb.calc.execution.operator.Operator;
 import org.apache.iotdb.common.rpc.thrift.TAggregationType;
 import org.apache.iotdb.commons.concurrent.IoTDBThreadPoolFactory;
 import org.apache.iotdb.commons.exception.IllegalPathException;
@@ -59,6 +60,9 @@ import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.exception.write.WriteProcessException;
 import org.apache.tsfile.file.metadata.IDeviceID;
 import org.apache.tsfile.read.common.block.TsBlock;
+import org.apache.tsfile.read.common.block.column.DeltaEncodedColumn;
+import org.apache.tsfile.read.common.block.column.IntColumn;
+import org.apache.tsfile.read.common.block.column.SegmentedColumn;
 import org.apache.tsfile.read.filter.basic.Filter;
 import org.apache.tsfile.read.filter.factory.TimeFilterApi;
 import org.apache.tsfile.utils.TimeDuration;
@@ -75,6 +79,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 
@@ -83,6 +88,8 @@ import static org.apache.iotdb.db.queryengine.execution.operator.AggregationOper
 import static org.apache.iotdb.db.queryengine.execution.operator.AggregationUtil.initTimeRangeIterator;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 public class RawDataAggregationOperatorTest {
 
@@ -899,6 +906,83 @@ public class RawDataAggregationOperatorTest {
     }
 
     assertEquals(1, count);
+  }
+
+  @Test
+  public void groupByTimeWithSegmentedTimestampsPreservesBoundariesAndNulls() throws Exception {
+    int[] boundaries = {0, 4, 16, 28, 36};
+    long[] expectedCounts = {7, 8, 7, 5};
+    double[] expectedSums = {33, 117, 173, 163};
+    for (boolean ascending : new boolean[] {true, false}) {
+      List<TsBlock> inputs = new ArrayList<>();
+      for (int blockIndex = 0; blockIndex < boundaries.length - 1; blockIndex++) {
+        int start = boundaries[blockIndex];
+        int count = boundaries[blockIndex + 1] - start;
+        int half = count / 2;
+        SegmentedColumn timeColumn =
+            new SegmentedColumn(
+                TSDataType.TIMESTAMP,
+                DeltaEncodedColumn.createLong(
+                    TSDataType.TIMESTAMP, start, 1, 0, half - 1, new byte[0]),
+                DeltaEncodedColumn.createLong(
+                    TSDataType.TIMESTAMP, start + half, 1, 0, count - half - 1, new byte[0]));
+        int[] values = new int[count];
+        boolean[] nulls = new boolean[count];
+        for (int index = 0; index < count; index++) {
+          values[index] = start + index;
+          nulls[index] = values[index] % 4 == 0;
+        }
+        TsBlock block = new TsBlock(timeColumn, new IntColumn(count, Optional.of(nulls), values));
+        if (!ascending) {
+          block.reverse();
+        }
+        inputs.add(block);
+      }
+      if (!ascending) {
+        Collections.reverse(inputs);
+      }
+      Operator child = mock(Operator.class);
+      when(child.hasNextWithTimer()).thenAnswer(invocation -> !inputs.isEmpty());
+      when(child.nextWithTimer()).thenAnswer(invocation -> inputs.remove(0));
+      OperatorContext context = mock(OperatorContext.class);
+      List<TreeAggregator> aggregators = new ArrayList<>();
+      for (Accumulator accumulator :
+          AccumulatorFactory.createBuiltinAccumulators(
+              Arrays.asList(TAggregationType.COUNT, TAggregationType.SUM),
+              TSDataType.INT32,
+              Collections.emptyList(),
+              Collections.emptyMap(),
+              ascending)) {
+        aggregators.add(new TreeAggregator(accumulator, AggregationStep.SINGLE));
+      }
+      GroupByTimeParameter groupBy =
+          new GroupByTimeParameter(0, 40, new TimeDuration(0, 10), new TimeDuration(0, 10), true);
+      RawDataAggregationOperator operator =
+          new RawDataAggregationOperator(
+              context,
+              aggregators,
+              initTimeRangeIterator(groupBy, ascending, true, ZoneId.systemDefault()),
+              child,
+              ascending,
+              DEFAULT_MAX_TSBLOCK_SIZE_IN_BYTES,
+              new TimeWindowParameter(false));
+      int resultCount = 0;
+      while (operator.hasNext()) {
+        TsBlock result = operator.next();
+        if (result == null) {
+          continue;
+        }
+        for (int row = 0; row < result.getPositionCount(); row++) {
+          int window = ascending ? resultCount : 3 - resultCount;
+          assertEquals(window * 10L, result.getTimeByIndex(row));
+          assertEquals(expectedCounts[window], result.getColumn(0).getLong(row));
+          assertEquals(expectedSums[window], result.getColumn(1).getDouble(row), 0.0);
+          resultCount++;
+        }
+      }
+      assertEquals(4, resultCount);
+      operator.close();
+    }
   }
 
   private RawDataAggregationOperator initRawDataAggregationOperator(

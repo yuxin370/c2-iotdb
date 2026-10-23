@@ -27,6 +27,7 @@ import org.apache.iotdb.db.queryengine.execution.aggregation.timerangeiterator.S
 import org.apache.iotdb.db.queryengine.execution.operator.OperatorContext;
 import org.apache.iotdb.db.queryengine.execution.operator.window.IWindow;
 import org.apache.iotdb.db.queryengine.execution.operator.window.IWindowManager;
+import org.apache.iotdb.db.queryengine.execution.operator.window.TimeWindow;
 import org.apache.iotdb.db.queryengine.execution.operator.window.WindowParameter;
 
 import org.apache.tsfile.block.column.Column;
@@ -177,27 +178,36 @@ public class RawDataAggregationOperator extends SingleInputAggregationOperator {
         controlAndTimeColumn[0] = curWindow.getControlColumn(inputTsBlock);
         controlAndTimeColumn[1] = inputTsBlock.getTimeColumn();
 
-        BitMap needProcess = new BitMap(tsBlockSize);
-        int lastIndexToProcess = -1;
-        boolean hasSkip = false;
-
-        for (int i = 0; i < tsBlockSize; i++) {
-          if (windowManager.isIgnoringNull() && controlAndTimeColumn[0].isNull(i)) {
+        BitMap needProcess = null;
+        int lastIndexToProcess;
+        if (curWindow instanceof TimeWindow
+            && !controlAndTimeColumn[0].mayHaveNull()
+            && curWindow.contains(controlAndTimeColumn[0])) {
+          // Ordered timestamps let a fully contained time window consume the whole block.
+          // TimeWindow.mergeOnePoint has no per-row state to update.
+          lastIndexToProcess = tsBlockSize - 1;
+        } else {
+          needProcess = new BitMap(tsBlockSize);
+          lastIndexToProcess = -1;
+          boolean hasSkip = false;
+          for (int i = 0; i < tsBlockSize; i++) {
+            if (windowManager.isIgnoringNull() && controlAndTimeColumn[0].isNull(i)) {
+              lastIndexToProcess = i;
+              hasSkip = true;
+              continue;
+            }
+            if (!curWindow.satisfy(controlAndTimeColumn[0], i)) {
+              break;
+            }
+            needProcess.mark(i);
+            curWindow.mergeOnePoint(controlAndTimeColumn, i);
             lastIndexToProcess = i;
-            hasSkip = true;
-            continue;
           }
-          if (!curWindow.satisfy(controlAndTimeColumn[0], i)) {
-            break;
-          }
-          needProcess.mark(i);
-          curWindow.mergeOnePoint(controlAndTimeColumn, i);
-          lastIndexToProcess = i;
-        }
 
-        // if no row needs to skip, just send a null parameter.
-        if (!hasSkip) {
-          needProcess = null;
+          // if no row needs to skip, just send a null parameter.
+          if (!hasSkip) {
+            needProcess = null;
+          }
         }
 
         TsBlock inputRegion = inputTsBlock.getRegion(0, lastIndexToProcess + 1);
