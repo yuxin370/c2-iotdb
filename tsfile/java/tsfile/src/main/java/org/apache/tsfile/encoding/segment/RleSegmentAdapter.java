@@ -23,6 +23,7 @@ import org.apache.tsfile.block.column.Column;
 import org.apache.tsfile.common.conf.TSFileConfig;
 import org.apache.tsfile.encoding.decoder.IntRleDecoder;
 import org.apache.tsfile.encoding.decoder.LongRleDecoder;
+import org.apache.tsfile.encoding.decoder.RleDecoder;
 import org.apache.tsfile.encrypt.segment.DirectoryDependency;
 import org.apache.tsfile.encrypt.segment.PageIdentity;
 import org.apache.tsfile.encrypt.segment.SecureFormatError;
@@ -287,10 +288,20 @@ public final class RleSegmentAdapter implements EncodingSegmentAdapter {
 
     SegmentedColumnBuilder builder =
         new SegmentedColumnBuilder(null, descriptor.getLogicalCount(), dataType);
+    // Keep the existing decoder's run state for the entire verified segment instead of copying
+    // and reparsing a synthetic RLE package for every run.
+    ByteBuffer input = frameRuns(segment.getPlaintext(), prefix.bitWidth);
+    RleDecoder decoder =
+        primitiveType == TSDataType.INT32 ? new IntRleDecoder() : new LongRleDecoder();
+    TSDataType decodedType = isFloatingPoint(dataType) ? primitiveType : dataType;
     int segmentOffset = 0;
     for (Run run : runs) {
-      ByteBuffer runBytes = slice(segment.getPlaintext(), new Slice(run.offset, run.length));
-      Column primitiveColumn = decodePrimitiveRun(runBytes, prefix.bitWidth);
+      Column primitiveColumn;
+      try {
+        primitiveColumn = decoder.readColumn(input, decodedType);
+      } catch (IOException | RuntimeException e) {
+        throw new SecureFormatException(SecureFormatError.MALFORMED_SECURE_FORMAT, e);
+      }
       Column decoded =
           prefix.floatMetadata == null
               ? primitiveColumn
@@ -300,6 +311,9 @@ public final class RleSegmentAdapter implements EncodingSegmentAdapter {
                   Math.toIntExact(descriptor.getLogicalStart()) + segmentOffset);
       builder.appendSegment(decoded);
       segmentOffset = Math.addExact(segmentOffset, run.logicalCount);
+    }
+    if (decoder.hasNext(input)) {
+      malformed();
     }
     return builder.build();
   }
@@ -393,13 +407,7 @@ public final class RleSegmentAdapter implements EncodingSegmentAdapter {
   }
 
   private Column decodePrimitiveRun(ByteBuffer encodedRun, int bitWidth) {
-    ByteArrayOutputStream synthetic = new ByteArrayOutputStream();
-    ReadWriteForEncodingUtils.writeUnsignedVarInt(encodedRun.remaining() + 1, synthetic);
-    synthetic.write(bitWidth);
-    byte[] runBytes = new byte[encodedRun.remaining()];
-    encodedRun.get(runBytes);
-    synthetic.write(runBytes, 0, runBytes.length);
-    ByteBuffer input = ByteBuffer.wrap(synthetic.toByteArray());
+    ByteBuffer input = frameRuns(encodedRun, bitWidth);
     try {
       Column decoded;
       if (primitiveType == TSDataType.INT32) {
@@ -415,6 +423,15 @@ public final class RleSegmentAdapter implements EncodingSegmentAdapter {
     } catch (IOException | RuntimeException e) {
       throw new SecureFormatException(SecureFormatError.MALFORMED_SECURE_FORMAT, e);
     }
+  }
+
+  private static ByteBuffer frameRuns(ByteBuffer encodedRuns, int bitWidth) {
+    int length = Math.addExact(encodedRuns.remaining(), 1);
+    ByteBuffer input = ByteBuffer.allocate(Math.addExact(canonicalUnsignedLength(length), length));
+    ReadWriteForEncodingUtils.writeUnsignedVarInt(length, input);
+    input.put((byte) bitWidth).put(encodedRuns);
+    input.flip();
+    return input;
   }
 
   private Column convertFloatingPoint(
@@ -444,6 +461,11 @@ public final class RleSegmentAdapter implements EncodingSegmentAdapter {
   private Column convertRepeatedFloatingPoint(
       Column primitiveColumn, FloatMetadata metadata, int absoluteStart) {
     int count = primitiveColumn.getPositionCount();
+    if (metadata.declaredLogicalCount < 0) {
+      // Without overflow bitmaps, every value in this run uses the same scale.
+      return new RunLengthEncodedColumn(
+          floatingPointValue(primitiveColumn, metadata, absoluteStart), count);
+    }
     SegmentedColumnBuilder builder = new SegmentedColumnBuilder(null, count, dataType);
     int runStart = 0;
     boolean previousScaled = metadata.isScaled(absoluteStart);

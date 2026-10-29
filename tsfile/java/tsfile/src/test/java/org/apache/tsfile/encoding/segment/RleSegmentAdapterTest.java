@@ -288,6 +288,122 @@ public class RleSegmentAdapterTest {
   }
 
   @Test
+  public void testGroupedMixedRunsPreserveSignedValuesAndPackedTail() throws Exception {
+    int[] integers = new int[81];
+    long[] longs = new long[81];
+    for (int index = 0; index < integers.length; index++) {
+      integers[index] =
+          index < 24 ? Integer.MIN_VALUE : index >= 40 && index < 72 ? Integer.MAX_VALUE : index;
+      longs[index] =
+          index < 24
+              ? Long.MIN_VALUE
+              : index >= 40 && index < 72 ? Long.MAX_VALUE : (1L << 40) + index;
+    }
+    Column intColumn =
+        roundTrip(
+            encodeInt(integers),
+            new RleSegmentAdapter(TSDataType.INT32, false, false),
+            TSDataType.INT32,
+            identity(12, 0),
+            13_000,
+            SegmentPolicy.targetBytes(4 * 1024));
+    Column longColumn =
+        roundTrip(
+            encodeLong(longs),
+            new RleSegmentAdapter(TSDataType.INT64, false, false),
+            TSDataType.INT64,
+            identity(13, 0),
+            14_000,
+            SegmentPolicy.targetBytes(4 * 1024));
+    assertEquals(integers.length, intColumn.getPositionCount());
+    assertEquals(longs.length, longColumn.getPositionCount());
+    for (int index = 0; index < integers.length; index++) {
+      assertEquals(integers[index], intColumn.getInt(index));
+      assertEquals(longs[index], longColumn.getLong(index));
+    }
+  }
+
+  @Test
+  public void testGroupedScaledFloatingPointRunsPreserveValuesAndEncoding() throws Exception {
+    List<Float> floats = new ArrayList<>();
+    List<Double> doubles = new ArrayList<>();
+    for (int index = 0; index < 129; index++) {
+      double value = index < 64 ? 1.25 : index < 128 ? -4.5 : 2.75;
+      floats.add((float) value);
+      doubles.add(value);
+    }
+    for (TSDataType type : new TSDataType[] {TSDataType.FLOAT, TSDataType.DOUBLE}) {
+      byte[] encoded = type == TSDataType.FLOAT ? encodeFloat(floats, 2) : encodeDouble(doubles, 2);
+      Column column =
+          roundTrip(
+              encoded,
+              new RleSegmentAdapter(type, false, false),
+              type,
+              identity(14, 0),
+              15_000,
+              SegmentPolicy.targetBytes(4 * 1024));
+      assertEquals(129, column.getPositionCount());
+      assertTrue(column instanceof SegmentedColumn);
+      assertTrue(((SegmentedColumn) column).getSegment(0) instanceof RunLengthEncodedColumn);
+      for (int index = 0; index < 129; index++) {
+        if (type == TSDataType.FLOAT) {
+          assertEquals(
+              Float.floatToIntBits(floats.get(index)),
+              Float.floatToIntBits(column.getFloat(index)));
+        } else {
+          assertEquals(
+              Double.doubleToLongBits(doubles.get(index)),
+              Double.doubleToLongBits(column.getDouble(index)));
+        }
+      }
+    }
+  }
+
+  @Test
+  public void testAuthenticatedMalformedRunPayloadsFailClosed() throws Exception {
+    byte[] encoded = encodeInt(new int[] {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13});
+    PageIdentity identity = identity(15, 0);
+    RleSegmentAdapter adapter = new RleSegmentAdapter(TSDataType.INT32, false, false);
+    EncodingAnalysis analysis =
+        adapter.analyze(ByteBuffer.wrap(encoded), identity, SegmentPolicy.targetBytes(4 * 1024));
+    PlaintextSegmentSpec run = analysis.getSegments().get(1);
+    byte[] invalidTail = run.copyPlaintext();
+    invalidTail[unsignedVarIntLength(invalidTail, 0)] = 0;
+    byte[] truncated = Arrays.copyOf(run.copyPlaintext(), run.getPlaintext().remaining() - 1);
+    for (byte[] malformedPayload : new byte[][] {invalidTail, truncated}) {
+      List<PlaintextSegmentSpec> segments = new ArrayList<>(analysis.getSegments());
+      segments.set(
+          1,
+          new PlaintextSegmentSpec(
+              run.getKind(),
+              ByteBuffer.wrap(malformedPayload),
+              run.getLogicalStart(),
+              run.getLogicalCount(),
+              false,
+              0,
+              0,
+              run.getCodecParameter0(),
+              run.getCodecParameter1(),
+              run.getDependency()));
+      EncodingAnalysis malformedAnalysis =
+          EncodingAnalysis.losslesslyReframed(
+              ByteBuffer.wrap(encoded), segments, analysis.getDependencies(), 13, false, 0, 0);
+      try (FileCryptoContext context = context()) {
+        AuthenticatedEncodingPageCodec codec = new AuthenticatedEncodingPageCodec(context);
+        AuthenticatedSegmentContainer opened =
+            codec.open(
+                seal(codec, malformedAnalysis, identity, TSDataType.INT32, 16_000), identity);
+        SegmentSelection selection =
+            new AuthenticatedSegmentSelector()
+                .select(opened.getDirectory(), QueryRequirement.builder().build());
+        expectError(
+            SecureFormatError.MALFORMED_SECURE_FORMAT,
+            () -> codec.openColumns(opened, selection, adapter, TSDataType.INT32));
+      }
+    }
+  }
+
+  @Test
   public void testByteTargetCoalescesOnlyWholeRunsAndBoundsTagAmplification() throws Exception {
     int[] values = new int[100_000];
     for (int i = 0; i < values.length; i++) {
