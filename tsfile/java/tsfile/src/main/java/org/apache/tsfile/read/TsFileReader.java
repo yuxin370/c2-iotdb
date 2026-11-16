@@ -196,7 +196,8 @@ public class TsFileReader implements AutoCloseable {
     if (declaredDataType != null && declaredDataType != outcome.getDataType()) {
       throw new IllegalArgumentException();
     }
-    lastQueryExecutionReport = outcome.getReport();
+    lastQueryExecutionReport =
+        outcome.getReport().withReadLayout(fileReader.getAuthenticatedReadLayout());
     return TsFileAggregationResult.authenticatedCount(outcome.getDataType(), outcome.getCount());
   }
 
@@ -207,7 +208,8 @@ public class TsFileReader implements AutoCloseable {
     if (!outcome.isApplicable()) {
       return null;
     }
-    lastQueryExecutionReport = outcome.getReport();
+    lastQueryExecutionReport =
+        outcome.getReport().withReadLayout(fileReader.getAuthenticatedReadLayout());
     return outcome.getDataSet();
   }
 

@@ -276,6 +276,74 @@ public class AuthenticatedSegmentContainerCodecTest {
   }
 
   @Test
+  public void testSelectionClosesSharedTransitiveDependencies() {
+    try (FileCryptoContext context = context(ROOT_DEK)) {
+      Fixture fixture = fixture(context);
+      List<SegmentDirectory.Entry> entries = fixture.directory.getEntries();
+      DirectoryDependency dictionary =
+          DirectoryDependency.forProducer(
+              fixture.identity,
+              SegmentKind.DICT_VALUES,
+              1,
+              SegmentHashes.sha256(ByteBuffer.wrap(fixture.plaintexts.get(1))));
+      SegmentDirectory.Builder builder =
+          SegmentDirectory.builder(fixture.identity)
+              .logicalRange(0, 6)
+              .selectionFlags(SegmentDescriptor.TIME_RANGE_PRESENT)
+              .timeRange(10, 60)
+              .ciphertextAreaLength(fixture.directory.getCiphertextAreaLength())
+              .addDependency(fixture.directory.getDependencies().get(0))
+              .addDependency(dictionary)
+              .addEntry(entries.get(0))
+              .addEntry(
+                  new SegmentDirectory.Entry(
+                      entries.get(1).getDescriptor().toBuilder()
+                          .segmentKind(SegmentKind.DICT_VALUES)
+                          .logicalCount(0)
+                          .build(),
+                      entries.get(1).getCiphertextDigest()));
+      for (int i = 2; i < entries.size(); i++) {
+        builder.addEntry(
+            new SegmentDirectory.Entry(
+                entries.get(i).getDescriptor().toBuilder()
+                    .dependencyId(dictionary.getId())
+                    .dependencyVersion(dictionary.getVersion())
+                    .dependencyRoot(dictionary.getRoot())
+                    .build(),
+                entries.get(i).getCiphertextDigest()));
+      }
+      SegmentDirectory directory = builder.build();
+      directory =
+          SegmentDirectoryCodec.deserialize(
+              ByteBuffer.wrap(SegmentDirectoryCodec.serialize(directory)), fixture.identity);
+      AuthenticatedSegmentSelector selector = new AuthenticatedSegmentSelector();
+      SegmentSelection selection =
+          selector.select(directory, QueryRequirement.builder().addLogicalRange(4, 6).build());
+      assertEquals(3, selection.getSelectedEntries().size());
+      assertTrue(selection.includesOrdinal(0));
+      assertTrue(selection.includesOrdinal(1));
+      assertFalse(selection.includesOrdinal(2));
+      assertTrue(selection.includesOrdinal(3));
+      assertEquals(
+          4,
+          selector
+              .select(directory, QueryRequirement.builder().addLogicalRange(2, 6).build())
+              .getSelectedEntries()
+              .size());
+      SegmentSelection metadata =
+          selector.select(
+              directory,
+              QueryRequirement.builder()
+                  .metadataOnly()
+                  .requireDependency(SegmentKind.DICT_VALUES)
+                  .build());
+      assertEquals(2, metadata.getSelectedEntries().size());
+      assertTrue(metadata.includesOrdinal(0));
+      assertTrue(metadata.includesOrdinal(1));
+    }
+  }
+
+  @Test
   public void testMissingDependencyAndNonContiguousOffsetsAreRejected() {
     try (FileCryptoContext context = context(ROOT_DEK)) {
       Fixture fixture = fixture(context);

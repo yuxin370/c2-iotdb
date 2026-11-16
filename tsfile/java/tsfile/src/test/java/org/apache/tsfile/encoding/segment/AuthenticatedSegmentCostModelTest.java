@@ -31,6 +31,7 @@ import java.util.Collections;
 import java.util.List;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 public class AuthenticatedSegmentCostModelTest {
@@ -49,12 +50,19 @@ public class AuthenticatedSegmentCostModelTest {
   public void testSelectiveLayoutAndFragmentationFallback() {
     AuthenticatedSegmentCostModel model = AuthenticatedSegmentCostModel.defaults();
     assertTrue(model.useSegmentedLayout(analysis(4, 16 * 1024)));
-    assertTrue(model.useSegmentedLayout(analysis(64, 16)));
+    assertFalse(model.useSegmentedLayout(analysis(64, 16)));
   }
 
   @Test
-  public void testSingleDataSegmentRetainsDirectColumnPath() {
-    assertTrue(AuthenticatedSegmentCostModel.defaults().useSegmentedLayout(analysis(1, 128)));
+  public void testSingleDataSegmentUsesWholePage() {
+    assertFalse(AuthenticatedSegmentCostModel.defaults().useSegmentedLayout(analysis(1, 128)));
+  }
+
+  @Test
+  public void testOuterCompressedWholePageCost() {
+    assertFalse(
+        AuthenticatedSegmentCostModel.defaults()
+            .useSegmentedLayout(analysis(4, 16 * 1024), 1, 2, 0, 0, 128));
   }
 
   @Test

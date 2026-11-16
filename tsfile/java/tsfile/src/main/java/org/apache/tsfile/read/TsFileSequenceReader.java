@@ -94,6 +94,7 @@ import org.apache.tsfile.read.common.block.column.SegmentedColumnBuilder;
 import org.apache.tsfile.read.controller.CachedChunkLoaderImpl;
 import org.apache.tsfile.read.controller.MetadataQuerierByFileImpl;
 import org.apache.tsfile.read.filter.basic.Filter;
+import org.apache.tsfile.read.reader.AuthenticatedMetadataInput;
 import org.apache.tsfile.read.reader.IChunkReader;
 import org.apache.tsfile.read.reader.IPageReader;
 import org.apache.tsfile.read.reader.TsFileInput;
@@ -195,6 +196,7 @@ public class TsFileSequenceReader implements AutoCloseable {
   private boolean authenticatedGenerationFullyVerified;
 
   private long authenticatedSelectivePhysicalBytesRead;
+  private AuthenticatedQueryExecutionReport.StorageLayout authenticatedReadLayout;
 
   private DeserializeConfig deserializeConfig = new DeserializeConfig();
   private volatile boolean cacheTableSchemaMap = false;
@@ -649,8 +651,8 @@ public class TsFileSequenceReader implements AutoCloseable {
     }
     ByteBuffer exactMetadata = readExact(metadataOffset, (int) metadataLength);
     authenticatedManifest.verifyStandardMetadata(metadataOffset, exactMetadata);
-    ByteBuffer metadataSizeBuffer = readExact(manifestOffset - Integer.BYTES, Integer.BYTES);
-    fileMetadataSize = metadataSizeBuffer.getInt();
+    tsFileInput = new AuthenticatedMetadataInput(tsFileInput, metadataOffset, exactMetadata);
+    fileMetadataSize = exactMetadata.getInt(exactMetadata.limit() - Integer.BYTES);
     fileMetadataPos = manifestOffset - Integer.BYTES - fileMetadataSize;
     if (fileMetadataSize < 0 || fileMetadataPos < metadataOffset) {
       throw new SecureFormatException(SecureFormatError.MALFORMED_SECURE_FORMAT);
@@ -1105,6 +1107,11 @@ public class TsFileSequenceReader implements AutoCloseable {
 
   void beginAuthenticatedSelectiveIo() {
     authenticatedSelectivePhysicalBytesRead = 0;
+    authenticatedReadLayout = null;
+  }
+
+  AuthenticatedQueryExecutionReport.StorageLayout getAuthenticatedReadLayout() {
+    return authenticatedReadLayout;
   }
 
   long getAuthenticatedSelectivePhysicalBytesRead() {
@@ -3377,7 +3384,10 @@ public class TsFileSequenceReader implements AutoCloseable {
       TSDataType dataType,
       QueryExecutionTelemetry queryTelemetry)
       throws IOException {
-    return openAuthenticatedPageSelective(page, queryTelemetry).query(intent, adapter, dataType);
+    try (AuthenticatedTsFileReaderSession.SelectivePage opened =
+        openAuthenticatedPageSelective(page, queryTelemetry)) {
+      return opened.query(intent, adapter, dataType);
+    }
   }
 
   AuthenticatedTsFileReaderSession.SelectivePage openAuthenticatedPageSelective(
@@ -3387,7 +3397,17 @@ public class TsFileSequenceReader implements AutoCloseable {
 
   AuthenticatedTsFileReaderSession.SelectivePage openAuthenticatedPageSelective(
       StoredAuthenticatedPage page, QueryExecutionTelemetry queryTelemetry) throws IOException {
-    return authenticatedSelectivePageSource().open(page, queryTelemetry);
+    AuthenticatedTsFileReaderSession.SelectivePage opened =
+        authenticatedSelectivePageSource().open(page, queryTelemetry);
+    AuthenticatedQueryExecutionReport.StorageLayout layout =
+        opened.isWholePage()
+            ? AuthenticatedQueryExecutionReport.StorageLayout.PAGE_PRESERVING
+            : AuthenticatedQueryExecutionReport.StorageLayout.SEGMENTED_SELECTIVE;
+    authenticatedReadLayout =
+        authenticatedReadLayout == null || authenticatedReadLayout == layout
+            ? layout
+            : AuthenticatedQueryExecutionReport.StorageLayout.MIXED;
+    return opened;
   }
 
   private AuthenticatedSelectivePageSource authenticatedSelectivePageSource() {
@@ -3547,6 +3567,17 @@ public class TsFileSequenceReader implements AutoCloseable {
    */
   protected ByteBuffer readData(long position, int totalSize, LongConsumer ioSizeRecorder)
       throws IOException {
+    if (tsFileInput instanceof AuthenticatedMetadataInput) {
+      long start = position < 0 ? tsFileInput.position() : position;
+      ByteBuffer verified =
+          ((AuthenticatedMetadataInput) tsFileInput).metadataSlice(start, totalSize);
+      if (verified != null) {
+        if (position < 0) {
+          tsFileInput.position(start + totalSize);
+        }
+        return verified;
+      }
+    }
     if (ioSizeRecorder != null) {
       ioSizeRecorder.accept(totalSize);
     }

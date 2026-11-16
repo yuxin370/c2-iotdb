@@ -42,6 +42,7 @@ public final class AuthenticatedQueryExecutionReport {
     NOT_APPLICABLE,
     UNKNOWN,
     PAGE_PRESERVING,
+    MIXED,
     SEGMENTED_SELECTIVE
   }
 
@@ -49,6 +50,7 @@ public final class AuthenticatedQueryExecutionReport {
   public enum AuthenticationReadMode {
     NOT_APPLICABLE,
     PAGE_AUTHENTICATED,
+    MIXED,
     SEGMENT_SELECTED
   }
 
@@ -175,6 +177,32 @@ public final class AuthenticatedQueryExecutionReport {
     this.availableCiphertextBytes = availableCiphertextBytes;
     this.openedSegmentCount = openedSegmentCount;
     this.physicalBytesRead = physicalBytesRead;
+  }
+
+  private AuthenticatedQueryExecutionReport(
+      AuthenticatedQueryExecutionReport report, StorageLayout layout) {
+    mode = report.mode;
+    storageLayout = layout;
+    authenticationReadMode =
+        layout == StorageLayout.PAGE_PRESERVING
+            ? AuthenticationReadMode.PAGE_AUTHENTICATED
+            : layout == StorageLayout.MIXED
+                ? AuthenticationReadMode.MIXED
+                : AuthenticationReadMode.SEGMENT_SELECTED;
+    operatorMode = report.operatorMode;
+    fallbackReason = report.fallbackReason;
+    selectedCiphertextBytes = report.selectedCiphertextBytes;
+    availableCiphertextBytes = report.availableCiphertextBytes;
+    openedSegmentCount = report.openedSegmentCount;
+    physicalBytesRead = report.physicalBytesRead;
+  }
+
+  AuthenticatedQueryExecutionReport withReadLayout(StorageLayout layout) {
+    return layout != null
+            && (mode == Mode.AUTHENTICATED_SELECTIVE_DIRECT
+                || mode == Mode.AUTHENTICATED_SELECTIVE_MATERIALIZED)
+        ? new AuthenticatedQueryExecutionReport(this, layout)
+        : this;
   }
 
   static AuthenticatedQueryExecutionReport notExecuted() {

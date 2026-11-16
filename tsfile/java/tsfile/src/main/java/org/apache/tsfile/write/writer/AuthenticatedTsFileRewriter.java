@@ -29,9 +29,11 @@ import org.apache.tsfile.write.TsFileWriter;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.channels.FileChannel;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -110,6 +112,10 @@ public final class AuthenticatedTsFileRewriter {
             StandardCopyOption.REPLACE_EXISTING);
       } catch (AtomicMoveNotSupportedException e) {
         throw new IOException(e);
+      }
+      try (FileChannel directory =
+          FileChannel.open(absoluteTarget.toPath().getParent(), StandardOpenOption.READ)) {
+        directory.force(true);
       }
       AuthenticatedLifecycleTestFailpoint.hit(
           AuthenticatedLifecycleTestFailpoint.Point.AFTER_ATOMIC_REPLACEMENT);

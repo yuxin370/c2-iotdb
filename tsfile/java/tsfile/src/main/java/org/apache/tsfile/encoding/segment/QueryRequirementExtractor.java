@@ -42,6 +42,22 @@ import java.util.List;
 public final class QueryRequirementExtractor {
 
   public QueryPlan extract(AuthenticatedSegmentContainer container, QueryIntent intent) {
+    if (container == null) {
+      malformed();
+    }
+    return extract(container, intent, false, container.getDirectory().getLogicalCount());
+  }
+
+  QueryPlan extractWholePage(
+      AuthenticatedSegmentContainer container, QueryIntent intent, int logicalCount) {
+    return extract(container, intent, true, logicalCount);
+  }
+
+  private QueryPlan extract(
+      AuthenticatedSegmentContainer container,
+      QueryIntent intent,
+      boolean wholePageOpened,
+      int logicalCount) {
     if (container == null || intent == null) {
       malformed();
     }
@@ -50,13 +66,13 @@ public final class QueryRequirementExtractor {
       throw new SecureFormatException(SecureFormatError.IDENTITY_MISMATCH);
     }
 
-    List<QueryRequirement.LogicalRange> rows = candidateRows(directory, intent);
+    List<QueryRequirement.LogicalRange> rows = candidateRows(directory, intent, logicalCount);
     boolean paginationPending = intent.hasExactPredicate() || intent.isAlignedNonNullPagination();
     if (!paginationPending) {
       rows = paginate(rows, intent.getOffset(), intent.getLimit(), intent.getScanOrder());
     }
 
-    FallbackReason fallback = fallbackReason(container, intent);
+    FallbackReason fallback = fallbackReason(container, intent, wholePageOpened);
     if (isHardFallback(fallback)) {
       return plan(Phase.METADATA_ONLY, fallback, metadataOnly(), rows, rows, paginationPending);
     }
@@ -262,7 +278,7 @@ public final class QueryRequirementExtractor {
   }
 
   private static FallbackReason fallbackReason(
-      AuthenticatedSegmentContainer container, QueryIntent intent) {
+      AuthenticatedSegmentContainer container, QueryIntent intent, boolean wholePageOpened) {
     if (!intent.isFeatureEnabled()) {
       return FallbackReason.FEATURE_DISABLED;
     }
@@ -272,8 +288,9 @@ public final class QueryRequirementExtractor {
     if (intent.isStrictLeakageMode() && container.getLeakageMode() != LeakageMode.STRICT) {
       return FallbackReason.LEAKAGE_POLICY_MISMATCH;
     }
-    if (containsWholePage(container.getDirectory())
-        || intent.getOuterCompressionMode() == OuterCompressionMode.WHOLE_PAGE_AUTHENTICATED) {
+    if (!wholePageOpened
+        && (containsWholePage(container.getDirectory())
+            || intent.getOuterCompressionMode() == OuterCompressionMode.WHOLE_PAGE_AUTHENTICATED)) {
       return FallbackReason.CROSS_SEGMENT_OUTER_COMPRESSION;
     }
     if (intent.getValuePredicateCapability() == ValuePredicateCapability.MATERIALIZATION_REQUIRED) {
@@ -297,12 +314,12 @@ public final class QueryRequirementExtractor {
   }
 
   private static List<QueryRequirement.LogicalRange> candidateRows(
-      SegmentDirectory directory, QueryIntent intent) {
+      SegmentDirectory directory, QueryIntent intent, int logicalCount) {
     if (intent.isEmptyLogicalSelection()) {
       return Collections.emptyList();
     }
     long pageStart = directory.getLogicalStart();
-    long pageEnd = Math.addExact(pageStart, Integer.toUnsignedLong(directory.getLogicalCount()));
+    long pageEnd = Math.addExact(pageStart, Integer.toUnsignedLong(logicalCount));
     List<QueryRequirement.LogicalRange> requested = intent.getLogicalRanges();
     List<QueryRequirement.LogicalRange> expanded = new ArrayList<>();
     if (requested.isEmpty()) {

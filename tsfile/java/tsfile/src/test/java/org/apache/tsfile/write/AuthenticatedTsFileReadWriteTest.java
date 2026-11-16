@@ -85,6 +85,7 @@ import org.junit.Test;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardOpenOption;
@@ -936,11 +937,24 @@ public class AuthenticatedTsFileReadWriteTest {
 
   @Test
   public void testNonAlignedSegmentBridgeAppliesTimeFilterBeforePagination() throws Exception {
+    checkNonAlignedSegmentBridgeAppliesTimeFilterBeforePagination(
+        SegmentLayoutMode.FORCE_SEGMENTED);
+  }
+
+  @Test
+  public void testWholePageNonAlignedSegmentBridgeAppliesTimeFilterBeforePagination()
+      throws Exception {
+    checkNonAlignedSegmentBridgeAppliesTimeFilterBeforePagination(
+        SegmentLayoutMode.FORCE_WHOLE_PAGE);
+  }
+
+  private void checkNonAlignedSegmentBridgeAppliesTimeFilterBeforePagination(
+      SegmentLayoutMode layout) throws Exception {
     AuthenticatedTsFileConfig secureConfig =
         AuthenticatedTsFileConfig.builder(MASTER_KEY)
             .externalGeneration(7)
             .fileEpoch(11)
-            .segmentLayoutMode(SegmentLayoutMode.FORCE_SEGMENTED)
+            .segmentLayoutMode(layout)
             .queryExecutionMode(AuthenticatedQueryExecutionMode.SEGMENT_AEAD_SELECTIVE)
             .build();
     TSFileConfig fileConfig = TSFileDescriptor.getInstance().getConfig();
@@ -993,11 +1007,24 @@ public class AuthenticatedTsFileReadWriteTest {
 
   @Test
   public void testAlignedSegmentBridgePreservesSparseColumnsAcrossPagination() throws Exception {
+    checkAlignedSegmentBridgePreservesSparseColumnsAcrossPagination(
+        SegmentLayoutMode.FORCE_SEGMENTED);
+  }
+
+  @Test
+  public void testWholePageAlignedSegmentBridgePreservesSparseColumnsAcrossPagination()
+      throws Exception {
+    checkAlignedSegmentBridgePreservesSparseColumnsAcrossPagination(
+        SegmentLayoutMode.FORCE_WHOLE_PAGE);
+  }
+
+  private void checkAlignedSegmentBridgePreservesSparseColumnsAcrossPagination(
+      SegmentLayoutMode layout) throws Exception {
     AuthenticatedTsFileConfig secureConfig =
         AuthenticatedTsFileConfig.builder(MASTER_KEY)
             .externalGeneration(7)
             .fileEpoch(11)
-            .segmentLayoutMode(SegmentLayoutMode.FORCE_SEGMENTED)
+            .segmentLayoutMode(layout)
             .queryExecutionMode(AuthenticatedQueryExecutionMode.SEGMENT_AEAD_SELECTIVE)
             .build();
     List<IMeasurementSchema> measurements =
@@ -1345,6 +1372,78 @@ public class AuthenticatedTsFileReadWriteTest {
   }
 
   @Test
+  public void testOpenedReaderUsesVerifiedMetadataAfterStorageChanges() throws Exception {
+    AuthenticatedTsFileConfig secureConfig = secureConfig(MASTER_KEY);
+    writeNonAlignedFile(secureConfig);
+    try (TsFileSequenceReader sequenceReader =
+            new TsFileSequenceReader(file.getAbsolutePath(), secureConfig);
+        TsFileReader reader = new TsFileReader(sequenceReader)) {
+      org.apache.tsfile.encrypt.segment.FileManifestV1 manifest =
+          sequenceReader.getAuthenticatedFileManifest().getManifest();
+      byte[] corruptedMetadata = new byte[(int) manifest.getStandardMetadataLength()];
+      Arrays.fill(corruptedMetadata, (byte) 0xFF);
+      try (RandomAccessFile storage = new RandomAccessFile(file, "rw")) {
+        storage.seek(manifest.getStandardMetadataOffset());
+        storage.write(corruptedMetadata);
+      }
+      QueryDataSet dataSet =
+          reader.query(
+              QueryExpression.create(
+                  Collections.singletonList(new Path(DEVICE, "temperature", true)), null));
+      int count = 0;
+      while (dataSet.hasNext()) {
+        assertEquals(count * 3, dataSet.next().getFields().get(0).getIntV());
+        count++;
+      }
+      assertEquals(300, count);
+    }
+    assertThrows(
+        SecureFormatException.class,
+        () -> new TsFileSequenceReader(file.getAbsolutePath(), secureConfig));
+  }
+
+  @Test
+  public void testSegmentedPageStreamReturnsVerifiedPrefixAndRejectsLaterCorruption()
+      throws Exception {
+    AuthenticatedTsFileConfig secureConfig =
+        AuthenticatedTsFileConfig.builder(MASTER_KEY)
+            .externalGeneration(7)
+            .fileEpoch(11)
+            .segmentLayoutMode(SegmentLayoutMode.FORCE_SEGMENTED)
+            .queryExecutionMode(AuthenticatedQueryExecutionMode.SEGMENT_AEAD_SELECTIVE)
+            .build();
+    TSFileConfig fileConfig = TSFileDescriptor.getInstance().getConfig();
+    int previousPagePoints = fileConfig.getMaxNumberOfPointsInPage();
+    fileConfig.setMaxNumberOfPointsInPage(50);
+    try {
+      writeNonAlignedFile(secureConfig);
+    } finally {
+      fileConfig.setMaxNumberOfPointsInPage(previousPagePoints);
+    }
+    byte[] tampered = Files.readAllBytes(file.toPath());
+    int firstPage = find(tampered, "ASC1");
+    int secondPage = find(tampered, "ASC1", firstPage + 4);
+    assertTrue(secondPage > firstPage);
+    tampered[secondPage + 64] ^= 1;
+    Files.write(file.toPath(), tampered);
+    try (TsFileSequenceReader reader =
+        new TsFileSequenceReader(file.getAbsolutePath(), secureConfig)) {
+      ChunkMetadata chunk = reader.readChunkMetadataInDevice(DEVICE).get("temperature").get(0);
+      IChunkReader chunkReader =
+          reader.createAuthenticatedSegmentChunkReader(chunk, null, QueryExecutionTelemetry.NONE);
+      List<IPageReader> pages = chunkReader.loadPageReaderList();
+      assertTrue(pages.size() > 1);
+      TsBlock first = pages.get(0).getAllSatisfiedData();
+      assertEquals(50, first.getPositionCount());
+      for (int i = 0; i < first.getPositionCount(); i++) {
+        assertEquals(i, first.getTimeByIndex(i));
+        assertEquals(i * 3, first.getColumn(0).getInt(i));
+      }
+      assertThrows(SecureFormatException.class, () -> pages.get(1).getAllSatisfiedData());
+    }
+  }
+
+  @Test
   public void testPageTamperAndTrailingGarbageFailClosed() throws Exception {
     AuthenticatedTsFileConfig secureConfig = secureConfig(MASTER_KEY);
     writeNonAlignedFile(secureConfig);
@@ -1664,9 +1763,11 @@ public class AuthenticatedTsFileReadWriteTest {
   }
 
   @Test
-  public void testPagePreservingFallbackRemainsEncodedPartial() throws Exception {
+  public void testWholePageRetainsDirectColumnExecution() throws Exception {
+    InMemorySecureTelemetry telemetry = new InMemorySecureTelemetry();
     AuthenticatedTsFileConfig secureConfig =
         AuthenticatedTsFileConfig.builder(MASTER_KEY)
+            .telemetry(telemetry)
             .externalGeneration(7)
             .fileEpoch(11)
             .segmentLayoutMode(SegmentLayoutMode.FORCE_WHOLE_PAGE)
@@ -1686,22 +1787,20 @@ public class AuthenticatedTsFileReadWriteTest {
         count++;
       }
       assertEquals(300, count);
+      assertEquals(1, telemetry.snapshot().getObjectCount(SecureTelemetry.Event.SEGMENT_OPENED));
 
       AuthenticatedQueryExecutionReport report = reader.getLastQueryExecutionReport();
       assertEquals(
-          AuthenticatedQueryExecutionReport.Mode.AUTHENTICATED_ENCODED_PARTIAL_FALLBACK,
-          report.getMode());
+          AuthenticatedQueryExecutionReport.Mode.AUTHENTICATED_SELECTIVE_DIRECT, report.getMode());
       assertEquals(
           AuthenticatedQueryExecutionReport.StorageLayout.PAGE_PRESERVING,
           report.getStorageLayout());
       assertEquals(
           AuthenticatedQueryExecutionReport.AuthenticationReadMode.PAGE_AUTHENTICATED,
           report.getAuthenticationReadMode());
+      assertEquals(AuthenticatedQueryExecutionReport.OperatorMode.DIRECT, report.getOperatorMode());
       assertEquals(
-          AuthenticatedQueryExecutionReport.OperatorMode.PARTIAL, report.getOperatorMode());
-      assertEquals(
-          AuthenticatedQueryExecutionReport.FallbackReason.NON_ALIGNED_LAYOUT,
-          report.getFallbackReason());
+          AuthenticatedQueryExecutionReport.FallbackReason.NONE, report.getFallbackReason());
     }
   }
 

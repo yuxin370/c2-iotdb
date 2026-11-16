@@ -646,58 +646,60 @@ final class AuthenticatedSelectiveQueryEngine {
       }
       pageTimeIntent = timeIntent.withLogicalRange(rangeStart, rangeEnd);
     }
-    AuthenticatedTsFileReaderSession.SelectivePage selectivePage =
-        reader.openAuthenticatedPageSelective(page, queryTelemetry);
-    AuthenticatedPageQueryExecutor.QueryResult selectedTime =
-        selectivePage.query(pageTimeIntent, timeAdapter, TSDataType.TIMESTAMP);
-    if (!selectedTime.isCommitted()) {
-      return PageResult.fallback(
-          selectedTime.getAvailableCiphertextBytes(), storageLayout(selectedTime));
-    }
-
-    QueryIntent restrictedValue =
-        valueIntent.restrictToLogicalRanges(selectedTime.getLogicalPositionRanges());
-    AuthenticatedPageQueryExecutor.QueryResult selectedValue =
-        selectivePage.query(restrictedValue, valueAdapter, valueDataType);
-    PageResult result;
-    if (!selectedValue.isCommitted()) {
-      result =
-          PageResult.fallback(
-              selectedTime.getAvailableCiphertextBytes(),
-              mergeStorageLayouts(storageLayout(selectedTime), storageLayout(selectedValue)));
-    } else {
-      boolean filteredValue =
-          valueIntent.getValuePredicateCapability() != QueryIntent.ValuePredicateCapability.NONE;
-      LogicalPositionRanges valuePositions = selectedValue.getLogicalPositionRanges();
-      if (!filteredValue
-          && !selectedTime.getLogicalPositionRanges().hasSamePositions(valuePositions)) {
+    try (AuthenticatedTsFileReaderSession.SelectivePage selectivePage =
+        reader.openAuthenticatedPageSelective(page, queryTelemetry)) {
+      AuthenticatedPageQueryExecutor.QueryResult selectedTime =
+          selectivePage.query(pageTimeIntent, timeAdapter, TSDataType.TIMESTAMP);
+      if (!selectedTime.isCommitted()) {
         return PageResult.fallback(
-            selectedTime.getAvailableCiphertextBytes(),
-            AuthenticatedQueryExecutionReport.StorageLayout.SEGMENTED_SELECTIVE);
+            selectedTime.getAvailableCiphertextBytes(), storageLayout(selectedTime));
       }
-      Column outputTime =
-          filteredValue
-              ? selectMatchingTime(selectedTime, valuePositions)
-              : selectedTime.getColumn();
-      result =
-          PageResult.committed(
-              outputTime,
-              Collections.singletonList(selectedValue.getColumn()),
-              Math.addExact(
-                  selectedTime.getAuthenticatedCiphertextBytes(),
-                  selectedValue.getAuthenticatedCiphertextBytes()),
-              selectedTime.getAvailableCiphertextBytes(),
-              Math.addExact(selectedEntryCount(selectedTime), selectedEntryCount(selectedValue)));
-    }
-    if (result.isCommitted()) {
-      if (pageWindowApplied) {
-        queryWindow.publish(result.getPositionCount());
-      } else {
+
+      QueryIntent restrictedValue =
+          valueIntent.restrictToLogicalRanges(selectedTime.getLogicalPositionRanges());
+      AuthenticatedPageQueryExecutor.QueryResult selectedValue =
+          selectivePage.query(restrictedValue, valueAdapter, valueDataType);
+      PageResult result;
+      if (!selectedValue.isCommitted()) {
         result =
-            result.applyWindow(queryWindow, ascending, deletionIntervals, Collections.emptyList());
+            PageResult.fallback(
+                selectedTime.getAvailableCiphertextBytes(),
+                mergeStorageLayouts(storageLayout(selectedTime), storageLayout(selectedValue)));
+      } else {
+        boolean filteredValue =
+            valueIntent.getValuePredicateCapability() != QueryIntent.ValuePredicateCapability.NONE;
+        LogicalPositionRanges valuePositions = selectedValue.getLogicalPositionRanges();
+        if (!filteredValue
+            && !selectedTime.getLogicalPositionRanges().hasSamePositions(valuePositions)) {
+          return PageResult.fallback(
+              selectedTime.getAvailableCiphertextBytes(),
+              AuthenticatedQueryExecutionReport.StorageLayout.SEGMENTED_SELECTIVE);
+        }
+        Column outputTime =
+            filteredValue
+                ? selectMatchingTime(selectedTime, valuePositions)
+                : selectedTime.getColumn();
+        result =
+            PageResult.committed(
+                outputTime,
+                Collections.singletonList(selectedValue.getColumn()),
+                Math.addExact(
+                    selectedTime.getAuthenticatedCiphertextBytes(),
+                    selectedValue.getAuthenticatedCiphertextBytes()),
+                selectedTime.getAvailableCiphertextBytes(),
+                Math.addExact(selectedEntryCount(selectedTime), selectedEntryCount(selectedValue)));
       }
+      if (result.isCommitted()) {
+        if (pageWindowApplied) {
+          queryWindow.publish(result.getPositionCount());
+        } else {
+          result =
+              result.applyWindow(
+                  queryWindow, ascending, deletionIntervals, Collections.emptyList());
+        }
+      }
+      return result;
     }
-    return result;
   }
 
   private static Column selectMatchingTime(

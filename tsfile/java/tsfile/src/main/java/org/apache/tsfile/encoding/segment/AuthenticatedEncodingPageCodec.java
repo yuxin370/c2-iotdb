@@ -193,6 +193,20 @@ public final class AuthenticatedEncodingPageCodec {
     containerCodec.installSelectedFrames(container, selectedFrames);
   }
 
+  public VerifiedWholePage openWholePage(
+      AuthenticatedSegmentContainer container,
+      int uncompressedSize,
+      QueryExecutionTelemetry queryTelemetry)
+      throws IOException {
+    if (container.getDirectory().getEntries().size() != 1
+        || container.getDirectory().getEntries().get(0).getDescriptor().getSegmentKind()
+            != SegmentKind.WHOLE_PAGE) {
+      malformed();
+    }
+    return new VerifiedWholePage(
+        segmentCodec.open(container.getSegment(0), queryTelemetry), uncompressedSize);
+  }
+
   /**
    * Authenticates every slice and reconstructs the exact pre-segmentation byte sequence. This is
    * the compatibility bridge for ordinary page decompressors and whole-page fallback readers.

@@ -38,9 +38,11 @@ import org.slf4j.LoggerFactory;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.channels.FileChannel;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -212,6 +214,12 @@ public class ForceAppendTsFileWriter extends TsFileIOWriter {
           StandardCopyOption.REPLACE_EXISTING);
     } catch (AtomicMoveNotSupportedException e) {
       throw new IOException("atomic authenticated append commit is not supported", e);
+    }
+    try (FileChannel directory =
+        FileChannel.open(
+            authenticatedTargetFile.toPath().toAbsolutePath().getParent(),
+            StandardOpenOption.READ)) {
+      directory.force(true);
     }
     AuthenticatedLifecycleTestFailpoint.hit(
         AuthenticatedLifecycleTestFailpoint.Point.AFTER_ATOMIC_REPLACEMENT);

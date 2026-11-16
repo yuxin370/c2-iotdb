@@ -27,18 +27,24 @@ import org.apache.iotdb.db.service.metrics.FileMetrics;
 import org.apache.iotdb.db.storageengine.dataregion.modification.v1.Deletion;
 import org.apache.iotdb.db.storageengine.dataregion.modification.v1.Modification;
 import org.apache.iotdb.db.storageengine.dataregion.modification.v1.ModificationFileV1;
+import org.apache.iotdb.db.storageengine.dataregion.security.AuthenticatedTsFileAccess;
 import org.apache.iotdb.db.storageengine.dataregion.tsfile.TsFileResource;
 
+import org.apache.tsfile.encrypt.segment.AuthenticatedModificationCodec;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
 import java.io.EOFException;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.UncheckedIOException;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
@@ -67,7 +73,11 @@ public class ModificationFile implements AutoCloseable {
   private static final Logger LOGGER = LoggerFactory.getLogger(ModificationFile.class);
 
   private final File file;
+  private File ownerFile;
   private FileChannel channel;
+  private Boolean authenticated;
+  private AuthenticatedModificationCodec modificationCodec;
+  private AuthenticatedModificationCodec.Chain appendChain;
   private OutputStream fileOutputStream;
   private final ReentrantReadWriteLock lock = new ReentrantReadWriteLock();
 
@@ -85,10 +95,95 @@ public class ModificationFile implements AutoCloseable {
 
   public ModificationFile(File file, boolean updateModMetrics) {
     this.file = file;
+    String path = file.getPath();
+    if (path.endsWith(COMPACT_SUFFIX)) {
+      path = path.substring(0, path.length() - COMPACT_SUFFIX.length());
+    }
+    String suffix = path.endsWith(COMPACTION_FILE_SUFFIX) ? COMPACTION_FILE_SUFFIX : FILE_SUFFIX;
+    if (path.endsWith(TSFILE_SUFFIX + suffix)) {
+      ownerFile = new File(path.substring(0, path.length() - suffix.length()));
+    }
     fileExists = file.length() > 0;
     this.updateMetrics = updateModMetrics;
     if (fileExists) {
       updateModFileMetric(1, file.length());
+    }
+  }
+
+  public boolean isAuthenticated() {
+    if (authenticated == null) {
+      if (ownerFile != null && !ownerFile.exists()) {
+        return false;
+      }
+      try {
+        authenticated =
+            ownerFile != null
+                && AuthenticatedTsFileAccess.hasAuthenticatedHeader(ownerFile.toPath());
+      } catch (IOException e) {
+        throw new UncheckedIOException(e);
+      }
+    }
+    return authenticated;
+  }
+
+  private synchronized AuthenticatedModificationCodec codec() throws IOException {
+    if (modificationCodec == null) {
+      modificationCodec =
+          AuthenticatedTsFileAccess.openModificationCodec(
+              ownerFile.toPath(), file.getPath().contains(COMPACTION_FILE_SUFFIX));
+    }
+    return modificationCodec;
+  }
+
+  private int openOutput() throws IOException {
+    if (fileOutputStream != null) {
+      return 0;
+    }
+    boolean secure = isAuthenticated();
+    boolean existed = Files.exists(file.toPath());
+    if (secure) {
+      appendChain = codec().newChain();
+      if (existed) {
+        try (InputStream input = new BufferedInputStream(Files.newInputStream(file.toPath()))) {
+          appendChain.readHeader(input);
+          while (appendChain.read(input) != null) {
+            // Recover the last authenticated tag once when reopening the append stream.
+          }
+        }
+      }
+    }
+    fileOutputStream =
+        new BufferedOutputStream(Files.newOutputStream(file.toPath(), CREATE, APPEND));
+    channel = FileChannel.open(file.toPath(), CREATE, APPEND);
+    if (secure && !existed) {
+      new DataOutputStream(fileOutputStream).writeInt(AuthenticatedModificationCodec.HEADER);
+      fileOutputStream.flush();
+      channel.force(true);
+      forceDirectory();
+      return Integer.BYTES;
+    }
+    return 0;
+  }
+
+  private long writeEntry(ModEntry entry) throws IOException {
+    if (appendChain == null) {
+      return entry.serialize(fileOutputStream);
+    }
+    ByteArrayOutputStream encoded = new ByteArrayOutputStream(entry.serializedSize());
+    entry.serialize(encoded);
+    return appendChain.write(fileOutputStream, encoded.toByteArray());
+  }
+
+  private void flushOutput() throws IOException {
+    fileOutputStream.flush();
+    if (appendChain != null) {
+      channel.force(true);
+    }
+  }
+
+  private void forceDirectory() throws IOException {
+    try (FileChannel directory = FileChannel.open(file.toPath().toAbsolutePath().getParent())) {
+      directory.force(true);
     }
   }
 
@@ -107,13 +202,9 @@ public class ModificationFile implements AutoCloseable {
     long size = 0;
     try {
       if (!removed) {
-        if (fileOutputStream == null) {
-          fileOutputStream =
-              new BufferedOutputStream(Files.newOutputStream(file.toPath(), CREATE, APPEND));
-          channel = FileChannel.open(file.toPath(), CREATE, APPEND);
-        }
-        size += entry.serialize(fileOutputStream);
-        fileOutputStream.flush();
+        size += openOutput();
+        size += writeEntry(entry);
+        flushOutput();
       }
 
       if (cascadeFiles != null) {
@@ -138,15 +229,11 @@ public class ModificationFile implements AutoCloseable {
     long size = 0;
     try {
       if (!removed) {
-        if (fileOutputStream == null) {
-          fileOutputStream =
-              new BufferedOutputStream(Files.newOutputStream(file.toPath(), CREATE, APPEND));
-          channel = FileChannel.open(file.toPath(), CREATE, APPEND);
-        }
+        size += openOutput();
         for (ModEntry entry : entries) {
-          size += entry.serialize(fileOutputStream);
+          size += writeEntry(entry);
         }
-        fileOutputStream.flush();
+        flushOutput();
       }
 
       if (cascadeFiles != null) {
@@ -190,6 +277,11 @@ public class ModificationFile implements AutoCloseable {
     lock.writeLock().lock();
 
     try {
+      if (modificationCodec != null) {
+        modificationCodec.close();
+        modificationCodec = null;
+      }
+      appendChain = null;
       if (fileOutputStream == null) {
         return;
       }
@@ -246,6 +338,9 @@ public class ModificationFile implements AutoCloseable {
       if (modificationFile.exists()) {
         return modificationFile.getAllMods();
       }
+      if (modificationFile.isAuthenticated() && ModificationFileV1.getNormalMods(tsfile).exists()) {
+        throw new IOException("Authenticated TsFile cannot use an unprotected deletion log");
+      }
     }
     if (!readOldModFileIfNewModFileNotExists) {
       return Collections.emptyList();
@@ -268,20 +363,36 @@ public class ModificationFile implements AutoCloseable {
   public class ModIterator implements Iterator<ModEntry>, AutoCloseable {
     private InputStream inputStream;
     private ModEntry nextEntry;
+    private AuthenticatedModificationCodec.Chain readChain;
+    private long remaining;
 
     public ModIterator(long offset) throws IOException {
-      if (!fileExists) {
-        return;
-      }
-      this.inputStream = new BufferedInputStream(Files.newInputStream(file.toPath()), 64 * 1024);
-      long skipped = inputStream.skip(offset);
-      if (skipped != offset) {
-        LOGGER.warn(
-            StorageEngineMessages
-                .STORAGE_LOG_FAIL_TO_READ_MOD_FILE_EXPECTING_OFFSET_ACTUALLY_SKIPPED_8B96B670,
-            file,
-            offset,
-            skipped);
+      lock.readLock().lock();
+      try {
+        if (!fileExists) {
+          return;
+        }
+        boolean secure = isAuthenticated();
+        if (secure && offset != 0) {
+          throw new IOException("Authenticated deletion logs require the complete chain");
+        }
+        this.inputStream = new BufferedInputStream(Files.newInputStream(file.toPath()), 64 * 1024);
+        remaining = file.length();
+        if (secure) {
+          readChain = codec().newChain();
+          readChain.readHeader(inputStream);
+          remaining -= Integer.BYTES;
+        } else {
+          long skipped = inputStream.skip(offset);
+          if (skipped != offset) {
+            throw new IOException("Incomplete deletion log offset: " + file);
+          }
+        }
+      } catch (IOException | RuntimeException e) {
+        close();
+        throw e;
+      } finally {
+        lock.readLock().unlock();
       }
     }
 
@@ -307,12 +418,37 @@ public class ModificationFile implements AutoCloseable {
       }
       if (nextEntry == null) {
         try {
-          nextEntry = ModEntry.createFrom(inputStream);
+          if (readChain == null) {
+            nextEntry = ModEntry.createFrom(inputStream);
+          } else if (remaining == 0) {
+            close();
+          } else {
+            byte[] payload = readChain.read(inputStream);
+            if (payload == null) {
+              throw new EOFException("Incomplete authenticated deletion log");
+            }
+            remaining -=
+                Integer.BYTES + (long) payload.length + AuthenticatedModificationCodec.TAG_BYTES;
+            if (remaining < 0) {
+              throw new IOException("Deletion record exceeds query snapshot");
+            }
+            ByteArrayInputStream record = new ByteArrayInputStream(payload);
+            nextEntry = ModEntry.createFrom(record);
+            if (record.available() != 0) {
+              throw new IOException("Trailing deletion record bytes");
+            }
+          }
         } catch (EOFException e) {
           close();
+          if (readChain != null) {
+            throw new UncheckedIOException(e);
+          }
         } catch (IOException e) {
-          LOGGER.info(StorageEngineMessages.CANNOT_READ_MOD_FILE_INPUT_STREAM, file, e);
           close();
+          throw new UncheckedIOException(e);
+        } catch (RuntimeException e) {
+          close();
+          throw e;
         }
       }
 
@@ -363,7 +499,9 @@ public class ModificationFile implements AutoCloseable {
               + tsFileName.substring(0, index)
               + TSFILE_SUFFIX;
     }
-    return new ModificationFile(tsFilePath + FILE_SUFFIX, true);
+    ModificationFile result = new ModificationFile(tsFilePath + FILE_SUFFIX, true);
+    result.ownerFile = tsfile;
+    return result;
   }
 
   public static File getExclusiveMods(File tsFile) {
@@ -371,8 +509,11 @@ public class ModificationFile implements AutoCloseable {
   }
 
   public static ModificationFile getCompactionMods(TsFileResource tsFileResource) {
-    return new ModificationFile(
-        new File(tsFileResource.getTsFilePath() + COMPACTION_FILE_SUFFIX), true);
+    ModificationFile result =
+        new ModificationFile(
+            new File(tsFileResource.getTsFilePath() + COMPACTION_FILE_SUFFIX), true);
+    result.ownerFile = tsFileResource.getTsFile();
+    return result;
   }
 
   public static File getCompactionMods(File tsFile) {
@@ -384,6 +525,9 @@ public class ModificationFile implements AutoCloseable {
     try {
       if (channel != null) {
         channel.truncate(size);
+        if (appendChain != null) {
+          close();
+        }
       }
     } finally {
       lock.writeLock().unlock();
@@ -396,44 +540,57 @@ public class ModificationFile implements AutoCloseable {
   }
 
   public void compact() throws IOException {
-    long originFileSize = getFileLength();
-    if (originFileSize > COMPACT_THRESHOLD && !hasCompacted) {
-      File compactedFile = new File(getFile().getPath() + COMPACT_SUFFIX);
-      try {
-        Map<PartialPath, List<ModEntry>> pathModificationMap =
-            getAllMods().stream().collect(Collectors.groupingBy(ModEntry::keyOfPatternTree));
-        try (ModificationFile compactedModificationFile =
-            new ModificationFile(compactedFile, false)) {
-          Set<Entry<PartialPath, List<ModEntry>>> modificationsEntrySet =
-              pathModificationMap.entrySet();
-          for (Map.Entry<PartialPath, List<ModEntry>> modificationEntry : modificationsEntrySet) {
-            List<ModEntry> settledModifications = sortAndMerge(modificationEntry.getValue());
-            compactedModificationFile.write(settledModifications);
+    lock.writeLock().lock();
+    try {
+      long originFileSize = getFileLength();
+      if (originFileSize > COMPACT_THRESHOLD && !hasCompacted) {
+        File compactedFile = new File(getFile().getPath() + COMPACT_SUFFIX);
+        try {
+          Map<PartialPath, List<ModEntry>> pathModificationMap =
+              getAllMods().stream().collect(Collectors.groupingBy(ModEntry::keyOfPatternTree));
+          try (ModificationFile compactedModificationFile =
+              new ModificationFile(compactedFile, false)) {
+            compactedModificationFile.ownerFile = ownerFile;
+            Set<Entry<PartialPath, List<ModEntry>>> modificationsEntrySet =
+                pathModificationMap.entrySet();
+            for (Map.Entry<PartialPath, List<ModEntry>> modificationEntry : modificationsEntrySet) {
+              List<ModEntry> settledModifications = sortAndMerge(modificationEntry.getValue());
+              compactedModificationFile.write(settledModifications);
+            }
+          } catch (IOException e) {
+            LOGGER.error(StorageEngineMessages.COMPACT_MODS_FILE_EXCEPTION, file, e);
+            throw e;
+          }
+          long compactedFileSize = compactedFile.length();
+          close();
+          Files.move(
+              compactedFile.toPath(),
+              file.toPath(),
+              StandardCopyOption.REPLACE_EXISTING,
+              StandardCopyOption.ATOMIC_MOVE);
+          if (isAuthenticated()) {
+            forceDirectory();
+          }
+          if (updateMetrics) {
+            FileMetrics.getInstance().increaseModFileSize(compactedFileSize - originFileSize);
+          }
+          fileExists = compactedFileSize > 0;
+          LOGGER.info(StorageEngineMessages.SETTLE_SUCCESSFUL, file);
+          if (getFileLength() > COMPACT_THRESHOLD) {
+            LOGGER.warn(
+                StorageEngineMessages
+                    .STORAGE_LOG_AFTER_THE_MOD_FILE_IS_SETTLED_THE_FILE_SIZE_IS_STILL_GREATER_FA454979,
+                originFileSize,
+                getFileLength());
           }
         } catch (IOException e) {
-          LOGGER.error(StorageEngineMessages.COMPACT_MODS_FILE_EXCEPTION, file, e);
+          LOGGER.error(StorageEngineMessages.REMOVE_ORIGIN_OR_RENAME_MODS_ERROR, e);
           throw e;
         }
-        long compactedFileSize = compactedFile.length();
-        close();
-        Files.move(compactedFile.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
-        if (updateMetrics) {
-          FileMetrics.getInstance().increaseModFileSize(compactedFileSize - originFileSize);
-        }
-        fileExists = compactedFileSize > 0;
-        LOGGER.info(StorageEngineMessages.SETTLE_SUCCESSFUL, file);
-        if (getFileLength() > COMPACT_THRESHOLD) {
-          LOGGER.warn(
-              StorageEngineMessages
-                  .STORAGE_LOG_AFTER_THE_MOD_FILE_IS_SETTLED_THE_FILE_SIZE_IS_STILL_GREATER_FA454979,
-              originFileSize,
-              getFileLength());
-        }
-      } catch (IOException e) {
-        LOGGER.error(StorageEngineMessages.REMOVE_ORIGIN_OR_RENAME_MODS_ERROR, e);
-        throw e;
+        hasCompacted = true;
       }
-      hasCompacted = true;
+    } finally {
+      lock.writeLock().unlock();
     }
   }
 

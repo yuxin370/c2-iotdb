@@ -237,7 +237,8 @@ public final class AuthenticatedChunkPageWriter {
                   Byte.toUnsignedInt(encoding.serialize()),
                   Byte.toUnsignedInt(dataType.serialize()),
                   Byte.toUnsignedInt(compression.serialize()),
-                  0)) {
+                  0,
+                  storedBody.remaining())) {
             return segmented;
           }
         } finally {
@@ -275,7 +276,6 @@ public final class AuthenticatedChunkPageWriter {
   private static EncodingAnalysis compressSegments(
       EncodingAnalysis analysis, CompressionType compression) throws IOException {
     List<PlaintextSegmentSpec> compressedSpecs = new ArrayList<>(analysis.getSegments().size());
-    long totalBytes = 0;
     for (PlaintextSegmentSpec spec : analysis.getSegments()) {
       ByteBuffer compressed =
           SegmentCompressionFrame.compressIfBeneficial(spec.getPlaintext(), compression);
@@ -299,24 +299,8 @@ public final class AuthenticatedChunkPageWriter {
               flags,
               spec.getEncodingId(),
               spec.getDataTypeId()));
-      totalBytes = Math.addExact(totalBytes, stored.remaining());
     }
-    if (totalBytes > Integer.MAX_VALUE) {
-      malformed();
-    }
-    ByteBuffer storedPage = ByteBuffer.allocate((int) totalBytes);
-    for (PlaintextSegmentSpec spec : compressedSpecs) {
-      storedPage.put(spec.getPlaintext());
-    }
-    storedPage.flip();
-    return new EncodingAnalysis(
-        storedPage,
-        compressedSpecs,
-        analysis.getDependencies(),
-        analysis.getDirectoryLogicalCount(),
-        analysis.hasTimeRange(),
-        analysis.getTimeMin(),
-        analysis.getTimeMax());
+    return analysis.withCompressedSegments(compressedSpecs);
   }
 
   private static EncodingAnalysis wholePageAnalysis(ByteBuffer storedBody, PageHeader header) {

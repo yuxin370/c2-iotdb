@@ -23,8 +23,10 @@ import org.apache.tsfile.encoding.segment.AuthenticatedEncodingPageCodec;
 import org.apache.tsfile.encoding.segment.AuthenticatedPageQueryExecutor;
 import org.apache.tsfile.encoding.segment.EncodingSegmentAdapter;
 import org.apache.tsfile.encoding.segment.QueryIntent;
+import org.apache.tsfile.encoding.segment.VerifiedWholePage;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.read.telemetry.QueryExecutionTelemetry;
+import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -98,6 +100,11 @@ public final class AuthenticatedTsFileReaderSession implements AutoCloseable {
     } finally {
       Arrays.fill(rootDek, (byte) 0);
     }
+  }
+
+  AuthenticatedModificationCodec modificationCodec(boolean compaction) {
+    return new AuthenticatedModificationCodec(
+        context.deriveKey(KeyPurpose.MODIFICATION, 1), compaction);
   }
 
   public AuthenticatedFileManifest openManifest(ByteBuffer encodedManifest) {
@@ -180,7 +187,12 @@ public final class AuthenticatedTsFileReaderSession implements AutoCloseable {
       throws IOException {
     AuthenticatedSegmentContainer container =
         openAndVerifyContainer(encodedContainer, identity, bodyOffset, exactPageHeader);
-    return queryExecutor.execute(container, intent, adapter, dataType);
+    return queryExecutor.executeStoredPage(
+        container,
+        intent,
+        adapter,
+        dataType,
+        ReadWriteForEncodingUtils.readUnsignedVarInt(exactPageHeader.duplicate()));
   }
 
   /**
@@ -198,14 +210,16 @@ public final class AuthenticatedTsFileReaderSession implements AutoCloseable {
       TSDataType dataType,
       AuthenticatedSegmentFrameSource frameSource)
       throws IOException {
-    return openSelectivePage(
+    try (SelectivePage page =
+        openSelectivePage(
             authenticatedDirectoryRecord,
             identity,
             bodyOffset,
             totalBodyLength,
             exactPageHeader,
-            frameSource)
-        .query(intent, adapter, dataType);
+            frameSource)) {
+      return page.query(intent, adapter, dataType);
+    }
   }
 
   /** Opens one query-scoped page whose verified directory and ciphertext frames can be reused. */
@@ -246,7 +260,12 @@ public final class AuthenticatedTsFileReaderSession implements AutoCloseable {
             totalBodyLength,
             exactPageHeader,
             queryTelemetry);
-    return new SelectivePage(container, frameSource, segmentExecutionMode(), queryTelemetry);
+    return new SelectivePage(
+        container,
+        frameSource,
+        segmentExecutionMode(),
+        queryTelemetry,
+        ReadWriteForEncodingUtils.readUnsignedVarInt(exactPageHeader.duplicate()));
   }
 
   /** Opens a page for nonce/format inspection without exposing plaintext or key material. */
@@ -287,7 +306,9 @@ public final class AuthenticatedTsFileReaderSession implements AutoCloseable {
         valueContainer,
         valueIntent,
         valueAdapter,
-        valueDataType);
+        valueDataType,
+        ReadWriteForEncodingUtils.readUnsignedVarInt(exactTimePageHeader.duplicate()),
+        ReadWriteForEncodingUtils.readUnsignedVarInt(exactValuePageHeader.duplicate()));
   }
 
   private AuthenticatedSegmentContainer openAndVerifyDirectory(
@@ -355,21 +376,31 @@ public final class AuthenticatedTsFileReaderSession implements AutoCloseable {
     pageCodec.installSelectedFrames(container, loaded);
   }
 
-  public final class SelectivePage {
+  public final class SelectivePage implements AutoCloseable {
     private final AuthenticatedSegmentContainer container;
     private final AuthenticatedSegmentFrameSource frameSource;
     private final AuthenticatedQueryExecutionMode executionMode;
     private final QueryExecutionTelemetry queryTelemetry;
+    private final int uncompressedSize;
+    private VerifiedWholePage wholePage;
 
     private SelectivePage(
         AuthenticatedSegmentContainer container,
         AuthenticatedSegmentFrameSource frameSource,
         AuthenticatedQueryExecutionMode executionMode,
-        QueryExecutionTelemetry queryTelemetry) {
+        QueryExecutionTelemetry queryTelemetry,
+        int uncompressedSize) {
       this.container = container;
       this.frameSource = frameSource;
       this.executionMode = executionMode;
       this.queryTelemetry = queryTelemetry;
+      this.uncompressedSize = uncompressedSize;
+    }
+
+    public boolean isWholePage() {
+      return container.getDirectory().getEntries().size() == 1
+          && container.getDirectory().getEntries().get(0).getDescriptor().getSegmentKind()
+              == SegmentKind.WHOLE_PAGE;
     }
 
     public AuthenticatedPageQueryExecutor.QueryResult query(
@@ -377,6 +408,16 @@ public final class AuthenticatedTsFileReaderSession implements AutoCloseable {
         throws IOException {
       int loadedBefore = container.getLoadedSegmentCount();
       try {
+        if (isWholePage()) {
+          SegmentSelection opened =
+              new SegmentSelection(Collections.emptyList(), Collections.emptyList());
+          if (wholePage == null) {
+            opened = new AuthenticatedSegmentSelector().selectAll(container.getDirectory());
+            installSelection(container, opened, frameSource, queryTelemetry);
+            wholePage = pageCodec.openWholePage(container, uncompressedSize, queryTelemetry);
+          }
+          return queryExecutor.executeWholePage(container, wholePage, intent, dataType, opened);
+        }
         return queryExecutor.executeSegmented(
             container,
             intent,
@@ -390,6 +431,13 @@ public final class AuthenticatedTsFileReaderSession implements AutoCloseable {
         queryTelemetry.recordSegmentSelection(container.getDirectory().getEntries().size(), loaded);
         queryTelemetry.recordCryptoUnitSelection(
             container.getDirectory().getEntries().size(), loaded);
+      }
+    }
+
+    @Override
+    public void close() {
+      if (wholePage != null) {
+        wholePage.close();
       }
     }
   }

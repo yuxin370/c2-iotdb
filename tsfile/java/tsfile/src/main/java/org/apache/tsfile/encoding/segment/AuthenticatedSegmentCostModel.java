@@ -35,9 +35,8 @@ import org.apache.tsfile.encrypt.segment.SegmentKind;
  * GCM tags instead of charging a guessed per-segment constant. Values not known during analysis
  * (the first file-global nonce and key epoch) use their maximum canonical widths in both layouts.
  * The query score separately charges bytes opened and a small fixed AEAD initialization weight.
- * Adapter-proven direct-column layouts are never demoted to WHOLE_PAGE: their segment policy is
- * already bounded, and losing pushdown costs much more than their small deterministic framing
- * overhead.
+ * Both layouts retain compressed-column execution. The caller supplies the stored whole-page size
+ * so segment-local compression is compared against the original outer-compressed page.
  */
 public final class AuthenticatedSegmentCostModel {
 
@@ -126,18 +125,35 @@ public final class AuthenticatedSegmentCostModel {
       int dataTypeId,
       int compressionId,
       int featureFlags) {
+    if (analysis == null) {
+      throw new SecureFormatException(SecureFormatError.MALFORMED_SECURE_FORMAT);
+    }
+    return useSegmentedLayout(
+        analysis,
+        encodingId,
+        dataTypeId,
+        compressionId,
+        featureFlags,
+        analysis.getOriginalEncodedBytes());
+  }
+
+  public boolean useSegmentedLayout(
+      EncodingAnalysis analysis,
+      int encodingId,
+      int dataTypeId,
+      int compressionId,
+      int featureFlags,
+      int wholePageStoredBytes) {
     validateIdentifiers(encodingId, dataTypeId, compressionId);
     if (analysis == null) {
       throw new SecureFormatException(SecureFormatError.MALFORMED_SECURE_FORMAT);
     }
-    long totalPlaintextBytes = 0;
     long dependencyBytes = 0;
     long dataBytes = 0;
     int dependencySegments = 0;
     int dataSegments = 0;
     for (PlaintextSegmentSpec segment : analysis.getSegments()) {
       int length = segment.getPlaintext().remaining();
-      totalPlaintextBytes = Math.addExact(totalPlaintextBytes, length);
       if (isDataSegment(segment.getKind())) {
         dataBytes = Math.addExact(dataBytes, length);
         dataSegments++;
@@ -146,28 +162,25 @@ public final class AuthenticatedSegmentCostModel {
         dependencySegments++;
       }
     }
-    if (isDirectColumnLayout(analysis)) {
-      return true;
-    }
     long segmentedStorage =
         estimatedSegmentedStorageBytes(
             analysis, encodingId, dataTypeId, compressionId, featureFlags);
     long wholePageStorage =
         estimatedWholePageStorageBytes(
-            analysis, encodingId, dataTypeId, compressionId, featureFlags);
+            analysis, encodingId, dataTypeId, compressionId, featureFlags, wholePageStoredBytes);
     long extraStorage = Math.max(0, Math.subtractExact(segmentedStorage, wholePageStorage));
     double extraStorageRatio =
         wholePageStorage == 0 ? Double.POSITIVE_INFINITY : (double) extraStorage / wholePageStorage;
 
     int selectedDataSegments = Math.max(1, (int) Math.ceil(dataSegments * expectedSelectivity));
-    double selectedDataBytes = dataBytes * expectedSelectivity;
+    double selectedDataBytes =
+        dataSegments == 0 ? 0 : dataBytes * ((double) selectedDataSegments / dataSegments);
     long selectedInvocations = Math.addExact(dependencySegments, selectedDataSegments);
     double selectiveCost =
         dependencyBytes
             + selectedDataBytes
             + selectedInvocations * (double) AEAD_INVOCATION_EQUIVALENT_BYTES;
-    double wholePageCost =
-        analysis.getOriginalEncodedBytes() + (double) AEAD_INVOCATION_EQUIVALENT_BYTES;
+    double wholePageCost = wholePageStoredBytes + (double) AEAD_INVOCATION_EQUIVALENT_BYTES;
     return extraStorageRatio <= maximumExtraStorageRatio && selectiveCost < wholePageCost;
   }
 
@@ -203,11 +216,30 @@ public final class AuthenticatedSegmentCostModel {
       int dataTypeId,
       int compressionId,
       int featureFlags) {
+    if (analysis == null) {
+      throw new SecureFormatException(SecureFormatError.MALFORMED_SECURE_FORMAT);
+    }
+    return estimatedWholePageStorageBytes(
+        analysis,
+        encodingId,
+        dataTypeId,
+        compressionId,
+        featureFlags,
+        analysis.getOriginalEncodedBytes());
+  }
+
+  private long estimatedWholePageStorageBytes(
+      EncodingAnalysis analysis,
+      int encodingId,
+      int dataTypeId,
+      int compressionId,
+      int featureFlags,
+      int wholePageStoredBytes) {
     validateIdentifiers(encodingId, dataTypeId, compressionId);
     if (analysis == null) {
       throw new SecureFormatException(SecureFormatError.MALFORMED_SECURE_FORMAT);
     }
-    long plaintextBytes = analysis.getOriginalEncodedBytes();
+    long plaintextBytes = wholePageStoredBytes;
     long directoryBytes =
         estimateWholePageDirectoryBytes(
             analysis, plaintextBytes, encodingId, dataTypeId, compressionId, featureFlags);
@@ -360,15 +392,6 @@ public final class AuthenticatedSegmentCostModel {
       total = Math.addExact(total, segment.getPlaintext().remaining());
     }
     return total;
-  }
-
-  private static boolean isDirectColumnLayout(EncodingAnalysis analysis) {
-    for (PlaintextSegmentSpec segment : analysis.getSegments()) {
-      if (segment.getKind() == SegmentKind.WHOLE_PAGE) {
-        return false;
-      }
-    }
-    return true;
   }
 
   private static void validateIdentifiers(int encodingId, int dataTypeId, int compressionId) {

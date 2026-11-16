@@ -22,9 +22,12 @@ import org.apache.iotdb.commons.utils.TestOnly;
 
 import org.apache.tsfile.common.conf.TSFileConfig;
 import org.apache.tsfile.encrypt.EncryptParameter;
+import org.apache.tsfile.encrypt.segment.AuthenticatedModificationCodec;
 import org.apache.tsfile.encrypt.segment.AuthenticatedQueryExecutionMode;
 import org.apache.tsfile.encrypt.segment.AuthenticatedTsFileConfig;
 import org.apache.tsfile.encrypt.segment.LeakageMode;
+import org.apache.tsfile.encrypt.segment.SecureFormatError;
+import org.apache.tsfile.encrypt.segment.SecureFormatException;
 import org.apache.tsfile.encrypt.segment.SegmentLayoutMode;
 import org.apache.tsfile.read.TsFileSequenceReader;
 import org.apache.tsfile.write.writer.RestorableTsFileIOWriter;
@@ -85,8 +88,7 @@ public final class AuthenticatedTsFileAccess {
     provider = replacement == null ? DEFAULT_PROVIDER : replacement;
   }
 
-  @TestOnly
-  static boolean hasAuthenticatedHeader(Path file) throws IOException {
+  public static boolean hasAuthenticatedHeader(Path file) throws IOException {
     byte[] magic = TSFileConfig.MAGIC_STRING.getBytes(TSFileConfig.STRING_CHARSET);
     if (!Files.isRegularFile(file) || Files.size(file) < magic.length + Byte.BYTES) {
       return false;
@@ -104,6 +106,15 @@ public final class AuthenticatedTsFileAccess {
     }
     return Arrays.equals(magic, Arrays.copyOf(header, magic.length))
         && header[magic.length] == TSFileConfig.VERSION_NUMBER_V5;
+  }
+
+  public static AuthenticatedModificationCodec openModificationCodec(Path file, boolean compaction)
+      throws IOException {
+    AuthenticatedTsFileConfig config =
+        provider
+            .resolve(file.toAbsolutePath(), AuthenticatedTsFileKeyProvider.Access.READ)
+            .orElseThrow(() -> new SecureFormatException(SecureFormatError.KEY_UNAVAILABLE));
+    return AuthenticatedModificationCodec.open(file, config, compaction);
   }
 
   private static AuthenticatedTsFileKeyProvider loadProvider() {

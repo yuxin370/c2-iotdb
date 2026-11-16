@@ -136,6 +136,23 @@ public final class EncodingAnalysis {
     }
   }
 
+  /** Retains the analyzed boundaries after each payload has been independently compressed. */
+  public EncodingAnalysis withCompressedSegments(List<PlaintextSegmentSpec> compressedSegments) {
+    return new EncodingAnalysis(this, compressedSegments);
+  }
+
+  private EncodingAnalysis(
+      EncodingAnalysis original, List<PlaintextSegmentSpec> compressedSegments) {
+    segments = Collections.unmodifiableList(new ArrayList<>(compressedSegments));
+    dependencies = original.dependencies;
+    directoryLogicalCount = original.directoryLogicalCount;
+    hasTimeRange = original.hasTimeRange;
+    timeMin = original.timeMin;
+    timeMax = original.timeMax;
+    originalEncodedBytes = original.originalEncodedBytes;
+    bytePreserving = false;
+  }
+
   public List<PlaintextSegmentSpec> getSegments() {
     return segments;
   }

@@ -19,6 +19,7 @@
 
 package org.apache.tsfile.encrypt.segment;
 
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -41,6 +42,8 @@ public final class SegmentDirectory {
   private final long ciphertextAreaLength;
   private final List<DirectoryDependency> dependencies;
   private final List<Entry> entries;
+  private final int[] dependencyIndexes;
+  private final int[] dependencyProducers;
 
   private SegmentDirectory(Builder builder) {
     pageIdentity = builder.pageIdentity;
@@ -52,6 +55,10 @@ public final class SegmentDirectory {
     ciphertextAreaLength = builder.ciphertextAreaLength;
     dependencies = Collections.unmodifiableList(new ArrayList<>(builder.dependencies));
     entries = Collections.unmodifiableList(new ArrayList<>(builder.entries));
+    dependencyIndexes = new int[entries.size()];
+    dependencyProducers = new int[entries.size()];
+    Arrays.fill(dependencyIndexes, -1);
+    Arrays.fill(dependencyProducers, -1);
     validate();
   }
 
@@ -75,17 +82,16 @@ public final class SegmentDirectory {
       malformed();
     }
 
+    Map<ByteBuffer, Integer> dependenciesById = new HashMap<>();
     for (int i = 0; i < dependencies.size(); i++) {
-      DirectoryDependency candidate = dependencies.get(i);
-      for (int j = 0; j < i; j++) {
-        if (candidate.sameIdentity(dependencies.get(j))) {
-          throw new SecureFormatException(SecureFormatError.DEPENDENCY_FAILED);
-        }
+      if (dependenciesById.put(ByteBuffer.wrap(dependencies.get(i).getId()), i) != null) {
+        throw new SecureFormatException(SecureFormatError.DEPENDENCY_FAILED);
       }
     }
 
     long expectedOffset = 0;
     Map<Integer, Long> previousDataEnds = new HashMap<>();
+    Map<Integer, Integer> producersByKindAndRole = new HashMap<>();
     for (int i = 0; i < entries.size(); i++) {
       Entry entry = entries.get(i);
       SegmentDescriptor descriptor = entry.descriptor;
@@ -99,23 +105,21 @@ public final class SegmentDirectory {
         malformed();
       }
 
-      int dependencyIndex = dependencyIndex(descriptor);
+      int dependencyIndex = dependencyIndex(descriptor, dependenciesById);
+      dependencyIndexes[i] = dependencyIndex;
       if (dependencyIndex >= 0) {
         DirectoryDependency dependency = dependencies.get(dependencyIndex);
-        int producerCount = 0;
         int consumerRole = descriptor.getFeatureFlags() & SegmentDescriptor.STREAM_ROLE_MASK;
-        for (int producer = 0; producer < i; producer++) {
-          SegmentDescriptor producerDescriptor = entries.get(producer).descriptor;
-          if (producerDescriptor.getSegmentKind() == dependency.getKind()
-              && (producerDescriptor.getFeatureFlags() & SegmentDescriptor.STREAM_ROLE_MASK)
-                  == consumerRole) {
-            producerCount++;
-          }
-        }
-        if (producerCount != 1) {
+        Integer producer = producersByKindAndRole.get(consumerRole | dependency.getKind().getId());
+        if (producer == null || producer < 0) {
           throw new SecureFormatException(SecureFormatError.DEPENDENCY_FAILED);
         }
+        dependencyProducers[i] = producer;
       }
+      int producerKey =
+          (descriptor.getFeatureFlags() & SegmentDescriptor.STREAM_ROLE_MASK)
+              | descriptor.getSegmentKind().getId();
+      producersByKindAndRole.merge(producerKey, i, (previous, current) -> -1);
 
       if (isDataSegment(descriptor.getSegmentKind())) {
         int streamRole = descriptor.getFeatureFlags() & SegmentDescriptor.STREAM_ROLE_MASK;
@@ -140,7 +144,8 @@ public final class SegmentDirectory {
     }
   }
 
-  private int dependencyIndex(SegmentDescriptor descriptor) {
+  private int dependencyIndex(
+      SegmentDescriptor descriptor, Map<ByteBuffer, Integer> dependenciesById) {
     byte[] id = descriptor.getDependencyId();
     byte[] root = descriptor.getDependencyRoot();
     boolean absent = descriptor.getDependencyVersion() == 0 && allZero(id) && allZero(root);
@@ -150,16 +155,19 @@ public final class SegmentDirectory {
     if (descriptor.getDependencyVersion() <= 0) {
       throw new SecureFormatException(SecureFormatError.DEPENDENCY_FAILED);
     }
-    for (int i = 0; i < dependencies.size(); i++) {
-      if (dependencies.get(i).matches(descriptor)) {
-        return i;
-      }
+    Integer index = dependenciesById.get(ByteBuffer.wrap(id));
+    if (index != null && dependencies.get(index).matches(descriptor)) {
+      return index;
     }
     throw new SecureFormatException(SecureFormatError.DEPENDENCY_FAILED);
   }
 
   int dependencyIndexPlusOne(SegmentDescriptor descriptor) {
-    return dependencyIndex(descriptor) + 1;
+    return dependencyIndexes[descriptor.getSegmentOrdinal()] + 1;
+  }
+
+  int dependencyProducer(int ordinal) {
+    return dependencyProducers[ordinal];
   }
 
   private static boolean isDataSegment(SegmentKind kind) {

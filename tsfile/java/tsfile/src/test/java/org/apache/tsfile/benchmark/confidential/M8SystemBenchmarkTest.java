@@ -101,7 +101,15 @@ public class M8SystemBenchmarkTest {
     Assume.assumeTrue(Boolean.getBoolean("confidential.m8.benchmark.enabled"));
     String variant = property("confidential.m8.variant", "BOFF").toUpperCase(Locale.ROOT);
     if (!Arrays.asList(
-            "B0", "B0_REPEAT", "BOFF", "BPAGE", "BSEG_ALL", "BSEG_SELECT_MATERIALIZE", "SECURE")
+            "B0",
+            "B0_REPEAT",
+            "BOFF",
+            "BPAGE",
+            "BPAGE_DIRECT",
+            "BSEG_ALL",
+            "BSEG_SELECTIVE",
+            "BSEG_SELECT_MATERIALIZE",
+            "SECURE")
         .contains(variant)) {
       throw new IllegalArgumentException("Unknown M8 variant: " + variant);
     }
@@ -519,7 +527,13 @@ public class M8SystemBenchmarkTest {
   }
 
   private static boolean isSecureVariant(String variant) {
-    return Arrays.asList("BPAGE", "BSEG_ALL", "BSEG_SELECT_MATERIALIZE", "SECURE")
+    return Arrays.asList(
+            "BPAGE",
+            "BPAGE_DIRECT",
+            "BSEG_ALL",
+            "BSEG_SELECTIVE",
+            "BSEG_SELECT_MATERIALIZE",
+            "SECURE")
         .contains(variant);
   }
 
@@ -536,7 +550,7 @@ public class M8SystemBenchmarkTest {
             .getConstructor()
             .newInstance();
     builder.getClass().getMethod("telemetry", telemetryInterface).invoke(builder, telemetry);
-    if ("BPAGE".equals(variant)) {
+    if ("BPAGE".equals(variant) || "BPAGE_DIRECT".equals(variant)) {
       setEnumBuilder(
           builder,
           "segmentLayoutMode",
@@ -546,8 +560,8 @@ public class M8SystemBenchmarkTest {
           builder,
           "queryExecutionMode",
           "org.apache.tsfile.encrypt.segment.AuthenticatedQueryExecutionMode",
-          "FORCE_ALL_MATERIALIZE");
-    } else if ("BSEG_ALL".equals(variant)) {
+          "BPAGE".equals(variant) ? "FORCE_ALL_MATERIALIZE" : "SEGMENT_AEAD_SELECTIVE");
+    } else if ("BSEG_ALL".equals(variant) || "BSEG_SELECTIVE".equals(variant)) {
       setEnumBuilder(
           builder,
           "segmentLayoutMode",
@@ -557,7 +571,7 @@ public class M8SystemBenchmarkTest {
           builder,
           "queryExecutionMode",
           "org.apache.tsfile.encrypt.segment.AuthenticatedQueryExecutionMode",
-          "FORCE_ALL_MATERIALIZE");
+          "BSEG_ALL".equals(variant) ? "FORCE_ALL_MATERIALIZE" : "SEGMENT_AEAD_SELECTIVE");
     } else if ("BSEG_SELECT_MATERIALIZE".equals(variant)) {
       setEnumBuilder(
           builder,

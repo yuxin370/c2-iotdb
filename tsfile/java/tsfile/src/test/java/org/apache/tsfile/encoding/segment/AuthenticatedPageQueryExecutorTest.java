@@ -921,7 +921,9 @@ public class AuthenticatedPageQueryExecutorTest {
                   .pagination(1, 4)
                   .build(),
               valueAdapter,
-              TSDataType.INT32);
+              TSDataType.INT32,
+              0,
+              0);
 
       assertTrue(result.isCommitted());
       assertArrayEquals(new long[] {68, 67, 66, 65}, result.getLogicalPositions());
@@ -942,7 +944,9 @@ public class AuthenticatedPageQueryExecutorTest {
               valueContainer,
               QueryIntent.builder(1).build(),
               valueAdapter,
-              TSDataType.INT32);
+              TSDataType.INT32,
+              0,
+              0);
       assertTrue(empty.isCommitted());
       assertEquals(0, empty.getCount());
       assertEquals(

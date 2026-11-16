@@ -18,6 +18,12 @@
  */
 package org.apache.iotdb.db.storageengine.dataregion.security;
 
+import org.apache.iotdb.commons.path.MeasurementPath;
+import org.apache.iotdb.db.queryengine.execution.fragment.QueryContext;
+import org.apache.iotdb.db.storageengine.dataregion.modification.ModificationFile;
+import org.apache.iotdb.db.storageengine.dataregion.modification.TreeDeletionEntry;
+import org.apache.iotdb.db.storageengine.dataregion.tsfile.TsFileResource;
+
 import org.apache.tsfile.common.conf.TSFileConfig;
 import org.apache.tsfile.encrypt.EncryptParameter;
 import org.apache.tsfile.encrypt.segment.AuthenticatedTsFileConfig;
@@ -34,18 +40,26 @@ import org.apache.tsfile.write.TsFileWriter;
 import org.apache.tsfile.write.record.TSRecord;
 import org.apache.tsfile.write.record.datapoint.IntDataPoint;
 import org.apache.tsfile.write.schema.MeasurementSchema;
+import org.apache.tsfile.write.writer.AuthenticatedTsFileKeyRewrapper;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 
 import java.io.File;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
 import java.util.Optional;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 public class AuthenticatedTsFileAccessTest {
@@ -71,6 +85,8 @@ public class AuthenticatedTsFileAccessTest {
     AuthenticatedTsFileAccess.setProviderForTest(null);
     config.close();
     Files.deleteIfExists(file.toPath());
+    Files.deleteIfExists(ModificationFile.getExclusiveMods(file).toPath());
+    Files.deleteIfExists(ModificationFile.getCompactionMods(file).toPath());
   }
 
   @Test
@@ -134,5 +150,158 @@ public class AuthenticatedTsFileAccessTest {
     Files.write(file.toPath(), header);
 
     assertFalse(AuthenticatedTsFileAccess.hasAuthenticatedHeader(file.toPath()));
+  }
+
+  private void writeSecureFile(File target) throws Exception {
+    try (TsFileWriter writer = new TsFileWriter(target, config)) {
+      writer.registerTimeseries(
+          new Path(DEVICE),
+          new MeasurementSchema(
+              "s1", TSDataType.INT32, TSEncoding.RLE, CompressionType.UNCOMPRESSED));
+      TSRecord record = new TSRecord(DEVICE, 1);
+      record.addTuple(new IntDataPoint("s1", 7));
+      writer.writeRecord(record);
+    }
+  }
+
+  private TreeDeletionEntry deletion(long start, long end) throws Exception {
+    return new TreeDeletionEntry(new MeasurementPath("root.secure.d1.s1"), start, end);
+  }
+
+  @Test
+  public void testAuthenticatedDeletionAppendReopenAndSnapshot() throws Exception {
+    writeSecureFile(file);
+    File mods = ModificationFile.getExclusiveMods(file);
+    TreeDeletionEntry first = deletion(1, 2);
+    TreeDeletionEntry second = deletion(3, 4);
+    TsFileResource resource = new TsFileResource(file);
+    try (ModificationFile log = resource.getModFileForWrite()) {
+      assertEquals(mods, log.getFile());
+      log.write(first);
+      try (ModificationFile.ModIterator snapshot = log.new ModIterator(0)) {
+        log.write(second);
+        assertEquals(first, snapshot.next());
+        assertFalse(snapshot.hasNext());
+      }
+    }
+    try (ModificationFile log = new ModificationFile(mods, false)) {
+      log.write(deletion(5, 6));
+      assertEquals(Arrays.asList(first, second, deletion(5, 6)), log.getAllMods());
+    }
+  }
+
+  @Test
+  public void testDeletionTamperingReorderingAndIncompleteTailAbortQuery() throws Exception {
+    writeSecureFile(file);
+    File mods = ModificationFile.getExclusiveMods(file);
+    try (ModificationFile log = new ModificationFile(mods, false)) {
+      log.write(Arrays.asList(deletion(1, 2), deletion(3, 4)));
+    }
+    byte[] valid = Files.readAllBytes(mods.toPath());
+    int firstEnd = 4 + 4 + ByteBuffer.wrap(valid).getInt(4) + 32;
+    byte[] altered = valid.clone();
+    altered[9] ^= 1;
+    byte[] reordered = valid.clone();
+    System.arraycopy(valid, firstEnd, reordered, 4, valid.length - firstEnd);
+    System.arraycopy(valid, 4, reordered, 4 + valid.length - firstEnd, firstEnd - 4);
+    for (byte[] invalid :
+        Arrays.asList(altered, reordered, Arrays.copyOf(valid, valid.length - 1))) {
+      Files.write(mods.toPath(), invalid);
+      QueryContext query = new QueryContext(false, false);
+      assertThrows(
+          UncheckedIOException.class,
+          () -> query.loadAllModificationsFromDisk(new TsFileResource(file)));
+      try (ModificationFile log = new ModificationFile(mods, false)) {
+        assertThrows(IOException.class, () -> log.write(deletion(5, 6)));
+      }
+    }
+    // A previous complete prefix is a valid old state: no trusted rollback anchor is available.
+    Files.write(mods.toPath(), Arrays.copyOf(valid, firstEnd));
+    try (ModificationFile log = new ModificationFile(mods, false)) {
+      assertEquals(Collections.singletonList(deletion(1, 2)), log.getAllMods());
+    }
+  }
+
+  @Test
+  public void testDeletionLogCannotBeMovedAcrossFileIdentitiesOrLogRoles() throws Exception {
+    writeSecureFile(file);
+    File mods = ModificationFile.getExclusiveMods(file);
+    try (ModificationFile log = new ModificationFile(mods, false)) {
+      log.write(deletion(1, 2));
+    }
+    byte[] valid = Files.readAllBytes(mods.toPath());
+    File other = Files.createTempFile("secure-other-", ".tsfile").toFile();
+    Files.delete(other.toPath());
+    try {
+      writeSecureFile(other);
+      Files.write(ModificationFile.getExclusiveMods(other).toPath(), valid);
+      try (ModificationFile log =
+          new ModificationFile(ModificationFile.getExclusiveMods(other), false)) {
+        assertThrows(UncheckedIOException.class, log::getAllMods);
+      }
+      Files.write(ModificationFile.getCompactionMods(file).toPath(), valid);
+      assertThrows(
+          UncheckedIOException.class, () -> ModificationFile.readAllCompactionModifications(file));
+    } finally {
+      Files.deleteIfExists(other.toPath());
+      Files.deleteIfExists(ModificationFile.getExclusiveMods(other).toPath());
+    }
+  }
+
+  @Test
+  public void testAuthenticatedFileRejectsUnprotectedDeletionLog() throws Exception {
+    writeSecureFile(file);
+    File mods = ModificationFile.getExclusiveMods(file);
+    try (java.io.OutputStream output = Files.newOutputStream(mods.toPath())) {
+      deletion(1, 2).serialize(output);
+    }
+    assertThrows(
+        UncheckedIOException.class,
+        () ->
+            new QueryContext(false, false).loadAllModificationsFromDisk(new TsFileResource(file)));
+    Files.delete(mods.toPath());
+    TsFileResource resource = new TsFileResource(file);
+    resource.setSharedModFilePathFuture(
+        java.util.concurrent.CompletableFuture.completedFuture("unprotected.mods2"));
+    assertThrows(IllegalStateException.class, resource::getModEntryIterator);
+  }
+
+  @Test
+  public void testDeletionLogSurvivesKeyRewrapping() throws Exception {
+    writeSecureFile(file);
+    File mods = ModificationFile.getExclusiveMods(file);
+    try (ModificationFile log = new ModificationFile(mods, false)) {
+      log.write(deletion(1, 2));
+    }
+    try (AuthenticatedTsFileConfig replacement =
+        AuthenticatedTsFileConfig.builder(
+                "replacement-deletion-log-key".getBytes(StandardCharsets.UTF_8))
+            .build()) {
+      AuthenticatedTsFileKeyRewrapper.rewrap(file, config, replacement);
+      AuthenticatedTsFileAccess.setProviderForTest((path, access) -> Optional.of(replacement));
+      try (ModificationFile log = new ModificationFile(mods, false)) {
+        assertEquals(Collections.singletonList(deletion(1, 2)), log.getAllMods());
+        log.write(deletion(3, 4));
+        assertEquals(2, log.getAllMods().size());
+      }
+    }
+  }
+
+  @Test
+  public void testAuthenticatedDeletionCompactionAllowsAppend() throws Exception {
+    writeSecureFile(file);
+    List<TreeDeletionEntry> entries = new ArrayList<>();
+    for (int i = 0; i < 16000; i++) {
+      entries.add(deletion(0, i));
+    }
+    try (ModificationFile log =
+        new ModificationFile(ModificationFile.getExclusiveMods(file), false)) {
+      log.write(entries);
+      assertTrue(log.getFileLength() > 1024 * 1024);
+      log.compact();
+      assertEquals(Collections.singletonList(deletion(0, 15999)), log.getAllMods());
+      log.write(deletion(20000, 20001));
+      assertEquals(2, log.getAllMods().size());
+    }
   }
 }

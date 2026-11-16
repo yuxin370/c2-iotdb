@@ -40,10 +40,12 @@ import org.apache.tsfile.utils.PublicBAOS;
 import java.io.File;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -101,6 +103,10 @@ public final class AuthenticatedTsFilePagePreservingConverter {
         Files.move(staging, targetPath, StandardCopyOption.ATOMIC_MOVE);
       } catch (AtomicMoveNotSupportedException e) {
         throw new IOException("atomic target publication is required", e);
+      }
+      try (FileChannel directory =
+          FileChannel.open(targetPath.getParent(), StandardOpenOption.READ)) {
+        directory.force(true);
       }
       staging = null;
       return report;

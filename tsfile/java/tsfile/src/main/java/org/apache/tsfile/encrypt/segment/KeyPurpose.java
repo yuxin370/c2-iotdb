@@ -26,6 +26,7 @@ public enum KeyPurpose {
   SEGMENT("segment"),
   DIRECTORY("directory"),
   MANIFEST("manifest"),
+  MODIFICATION("modification"),
   NONCE("nonce");
 
   private final String label;

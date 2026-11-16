@@ -91,6 +91,26 @@ public final class AuthenticatedPageQueryExecutor {
         QueryExecutionTelemetry.NONE);
   }
 
+  /** Executes a stored page with its authenticated uncompressed length. */
+  public QueryResult executeStoredPage(
+      AuthenticatedSegmentContainer container,
+      QueryIntent intent,
+      EncodingSegmentAdapter adapter,
+      TSDataType dataType,
+      int uncompressedSize)
+      throws IOException {
+    if (container.getDirectory().getEntries().size() == 1
+        && container.getDirectory().getEntries().get(0).getDescriptor().getSegmentKind()
+            == SegmentKind.WHOLE_PAGE) {
+      try (VerifiedWholePage page =
+          pageCodec.openWholePage(container, uncompressedSize, QueryExecutionTelemetry.NONE)) {
+        return executeWholePage(
+            container, page, intent, dataType, selector.selectAll(container.getDirectory()));
+      }
+    }
+    return execute(container, intent, adapter, dataType);
+  }
+
   /** Plans against an authenticated directory and loads only each dependency-closed selection. */
   public QueryResult executeSelective(
       AuthenticatedSegmentContainer container,
@@ -219,6 +239,66 @@ public final class AuthenticatedPageQueryExecutor {
         : selector.select(directory, requirement);
   }
 
+  /** Uses the ordinary encoded streams after opening a whole-page authentication unit once. */
+  public QueryResult executeWholePage(
+      AuthenticatedSegmentContainer container,
+      VerifiedWholePage page,
+      QueryIntent intent,
+      TSDataType dataType,
+      SegmentSelection openedSelection)
+      throws IOException {
+    try {
+      AlignedBitmapIndex bitmap = intent.isAligned() ? page.getBitmap() : null;
+      int logicalCount =
+          bitmap == null ? container.getDirectory().getLogicalCount() : bitmap.getRowCount();
+      QueryPlan plan = extractor.extractWholePage(container, intent, logicalCount);
+      if (plan.requiresWholePageFallback()) {
+        return QueryResult.fallback(plan, container.getDirectory().getCiphertextAreaLength());
+      }
+      if (plan.getPhase() == Phase.ALIGNED_BITMAP) {
+        plan = extractor.resolveAligned(plan, bitmap, intent);
+      }
+      QueryResult result;
+      if (plan.getPhase() == Phase.EMPTY) {
+        result = emptyResult(plan, intent, dataType).withSelection(openedSelection);
+      } else if (plan.getPhase() == Phase.METADATA_ONLY) {
+        result = metadataResult(plan, intent, dataType, bitmap).withSelection(openedSelection);
+      } else {
+        Column column = page.readColumn(intent, dataType);
+        boolean fullRange =
+            plan.getValueRanges().size() == 1
+                && plan.getValueRanges().get(0).getStartInclusive() == 0
+                && plan.getValueRanges().get(0).getEndExclusive() == column.getPositionCount();
+        if (!fullRange) {
+          SegmentedColumnBuilder cropped =
+              new SegmentedColumnBuilder(null, column.getPositionCount(), dataType);
+          for (QueryRequirement.LogicalRange range : plan.getValueRanges()) {
+            cropped.appendRange(
+                column,
+                Math.toIntExact(range.getStartInclusive()),
+                Math.toIntExact(range.getEndExclusive() - range.getStartInclusive()));
+          }
+          column = cropped.build();
+        }
+        CroppedData data =
+            new CroppedData(
+                column,
+                LogicalPositionRanges.fromRanges(plan.getValueRanges(), ScanOrder.ASCENDING));
+        if (intent.isAligned()) {
+          data = rehydrateAligned(data, plan.getRowRanges(), bitmap, dataType);
+        }
+        result = finishData(plan, intent, data, openedSelection, container.getDirectory());
+      }
+      telemetry.record(
+          SecureTelemetry.Event.QUERY_COMMITTED, 1, result.getAuthenticatedCiphertextBytes());
+      return result.withAvailableCiphertextBytes(
+          container.getDirectory().getCiphertextAreaLength());
+    } catch (IOException | RuntimeException e) {
+      telemetry.record(SecureTelemetry.Event.QUERY_ABORTED, 1, 0);
+      throw e;
+    }
+  }
+
   /**
    * Executes a time page followed by its value page without exposing an intermediate time result.
    * The exact authenticated time positions are converted to value-page ranges internally.
@@ -230,7 +310,9 @@ public final class AuthenticatedPageQueryExecutor {
       AuthenticatedSegmentContainer valueContainer,
       QueryIntent valueIntent,
       EncodingSegmentAdapter valueAdapter,
-      TSDataType valueDataType)
+      TSDataType valueDataType,
+      int timeUncompressedSize,
+      int valueUncompressedSize)
       throws IOException {
     long availableCiphertextBytes = availableCiphertextBytes(timeContainer, valueContainer);
     if (timeContainer == null
@@ -247,13 +329,17 @@ public final class AuthenticatedPageQueryExecutor {
       malformed();
     }
     try {
-      QueryResult time = execute(timeContainer, timeIntent, timeAdapter, TSDataType.TIMESTAMP);
+      QueryResult time =
+          executeStoredPage(
+              timeContainer, timeIntent, timeAdapter, TSDataType.TIMESTAMP, timeUncompressedSize);
       if (!time.isCommitted()) {
         return PairedQueryResult.fallback(time.getPlan(), availableCiphertextBytes);
       }
       QueryIntent restrictedValue =
           valueIntent.restrictToLogicalRanges(time.getLogicalPositionRanges());
-      QueryResult value = execute(valueContainer, restrictedValue, valueAdapter, valueDataType);
+      QueryResult value =
+          executeStoredPage(
+              valueContainer, restrictedValue, valueAdapter, valueDataType, valueUncompressedSize);
       if (!value.isCommitted()) {
         return PairedQueryResult.fallback(value.getPlan(), availableCiphertextBytes);
       }

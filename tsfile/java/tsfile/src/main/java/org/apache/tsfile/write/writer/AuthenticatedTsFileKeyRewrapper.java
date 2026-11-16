@@ -36,9 +36,11 @@ import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.channels.FileChannel;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.Arrays;
 
 /** Atomic metadata-only root-DEK rewrap for a complete CCDB-AS-1.0 TsFile. */
@@ -138,6 +140,10 @@ public final class AuthenticatedTsFileKeyRewrapper {
             StandardCopyOption.REPLACE_EXISTING);
       } catch (AtomicMoveNotSupportedException e) {
         throw new IOException("atomic authenticated key rewrap is not supported", e);
+      }
+      try (FileChannel directory =
+          FileChannel.open(target.toPath().toAbsolutePath().getParent(), StandardOpenOption.READ)) {
+        directory.force(true);
       }
       AuthenticatedLifecycleTestFailpoint.hit(
           AuthenticatedLifecycleTestFailpoint.Point.AFTER_ATOMIC_REPLACEMENT);

@@ -500,6 +500,10 @@ public class TsFileResource implements PersistentResource, Cloneable {
   }
 
   public ModificationFile getModFileForWrite() throws IOException {
+    if (getExclusiveModFile().isAuthenticated()) {
+      getSharedModFile(); // Reject an existing unauthenticated shared-log reference.
+      return getExclusiveModFile();
+    }
     if (getSharedModFile() != null) {
       return getSharedModFile();
     }
@@ -511,6 +515,15 @@ public class TsFileResource implements PersistentResource, Cloneable {
   }
 
   public ModificationFile getSharedModFile() {
+    if (getExclusiveModFile().isAuthenticated()) {
+      if (sharedModFile != null
+          || sharedModFilePathFuture != null
+          || ModificationFileV1.getNormalMods(this).exists()) {
+        throw new IllegalStateException(
+            "Authenticated TsFile cannot use unprotected deletion state");
+      }
+      return null;
+    }
     if (!useSharedModFile) {
       return null;
     }
@@ -1532,22 +1545,23 @@ public class TsFileResource implements PersistentResource, Cloneable {
     private final Iterator<ModEntry> exclusiveModIterator;
 
     public ModIterator() {
+      ModificationFile shared = getSharedModFile();
       Iterator<ModEntry> exclusiveIterator = null;
       try {
         ModificationFile newMFile = getExclusiveModFile();
         exclusiveIterator = newMFile != null ? newMFile.getModIterator(0) : null;
       } catch (IOException e) {
-        LOGGER.warn(StorageEngineMessages.FAILED_TO_READ_MODS, exclusiveModFile, this, e);
+        throw new java.io.UncheckedIOException(e);
       }
 
       this.exclusiveModIterator = exclusiveIterator;
 
       Iterator<ModEntry> sharedIterator = null;
       try {
-        sharedIterator =
-            getSharedModFile() != null ? sharedModFile.getModIterator(sharedModFileOffset) : null;
+        sharedIterator = shared != null ? shared.getModIterator(sharedModFileOffset) : null;
       } catch (IOException e) {
-        LOGGER.warn(StorageEngineMessages.FAILED_TO_READ_MODS, exclusiveModFile, this, e);
+        closeModIterator(exclusiveModIterator);
+        throw new java.io.UncheckedIOException(e);
       }
 
       this.sharedModIterator = sharedIterator;
