@@ -1058,6 +1058,15 @@ public class AuthenticatedTsFileReadWriteTest {
         new TsFileSequenceReader(file.getAbsolutePath(), secureConfig)) {
       Map<String, List<ChunkMetadata>> chunks = reader.readChunkMetadataInDevice(DEVICE);
       for (boolean withDeletion : new boolean[] {false, true}) {
+        if (!withDeletion && layout == SegmentLayoutMode.FORCE_SEGMENTED) {
+          AlignedChunkMetadata metadata =
+              new AlignedChunkMetadata(
+                  chunks.get("").get(0),
+                  Arrays.asList(chunks.get("dense").get(0), chunks.get("sparse").get(0)));
+          long emptyRead = filteredPayloadBytes(reader, metadata, -1, 0);
+          long fullRead = filteredPayloadBytes(reader, metadata, 96, 64);
+          assertTrue(emptyRead > 0 && emptyRead < fullRead);
+        }
         if (withDeletion) {
           chunks.get("").get(0).insertIntoSortedDeletions(new TimeRange(30, 40));
         }
@@ -1095,10 +1104,59 @@ public class AuthenticatedTsFileReadWriteTest {
         assertEquals(70, count);
         assertEquals(0, pagination.getCurOffset());
         assertEquals(0, pagination.getCurLimit());
+
+        // A non-leading predicate column determines the surviving positions before pagination.
+        // Its nulls, value tombstones and time tombstones must also remove the projected row.
+        ChunkMetadata sparse = chunks.get("sparse").get(0);
+        if (withDeletion) {
+          sparse.insertIntoSortedDeletions(new TimeRange(41, 46));
+        }
+        chunkReader =
+            reader.createAuthenticatedAlignedSegmentChunkReader(
+                new AlignedChunkMetadata(
+                    chunks.get("").get(0), Arrays.asList(chunks.get("dense").get(0), sparse)),
+                null,
+                QueryExecutionTelemetry.NONE);
+        IPageReader filteredPage = chunkReader.loadPageReaderList().get(0);
+        filteredPage.addRecordFilter(ValueFilterApi.gtEq(1, 25, TSDataType.INT32));
+        filteredPage.setLimitOffset(new PaginationController(7, 3));
+        TsBlock filtered = filteredPage.getAllSatisfiedData();
+        int[] expected =
+            withDeletion
+                ? new int[] {29, 47, 49, 50, 52, 53, 55}
+                : new int[] {29, 31, 32, 34, 35, 37, 38};
+        assertEquals(expected.length, filtered.getPositionCount());
+        for (int i = 0; i < expected.length; i++) {
+          assertEquals(expected[i], filtered.getTimeByIndex(i));
+          assertEquals(expected[i] / 8, filtered.getColumn(0).getInt(i));
+          assertEquals(expected[i], filtered.getColumn(1).getInt(i));
+        }
       }
     } finally {
       secureConfig.close();
     }
+  }
+
+  private static long filteredPayloadBytes(
+      TsFileSequenceReader reader, AlignedChunkMetadata metadata, int upperBound, int expectedRows)
+      throws IOException {
+    class PayloadCounter implements QueryExecutionTelemetry {
+      long bytes;
+
+      @Override
+      public void recordCiphertextPayloadRead(long length) {
+        bytes += length;
+      }
+    }
+    PayloadCounter counter = new PayloadCounter();
+    IChunkReader chunk = reader.createAuthenticatedAlignedSegmentChunkReader(metadata, null, counter);
+    int rows = 0;
+    for (IPageReader page : chunk.loadPageReaderList()) {
+      page.addRecordFilter(ValueFilterApi.lt(1, upperBound, TSDataType.INT32));
+      rows += page.getAllSatisfiedData().getPositionCount();
+    }
+    assertEquals(expectedRows, rows);
+    return counter.bytes;
   }
 
   @Test

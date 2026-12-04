@@ -93,7 +93,9 @@ import org.apache.tsfile.read.common.block.TsBlockBuilder;
 import org.apache.tsfile.read.common.block.column.SegmentedColumnBuilder;
 import org.apache.tsfile.read.controller.CachedChunkLoaderImpl;
 import org.apache.tsfile.read.controller.MetadataQuerierByFileImpl;
+import org.apache.tsfile.read.filter.basic.EncodedColumnFilterUtils.ColumnValuePredicate;
 import org.apache.tsfile.read.filter.basic.Filter;
+import org.apache.tsfile.read.filter.basic.ValueFilter;
 import org.apache.tsfile.read.reader.AuthenticatedMetadataInput;
 import org.apache.tsfile.read.reader.IChunkReader;
 import org.apache.tsfile.read.reader.IPageReader;
@@ -1010,6 +1012,26 @@ public class TsFileSequenceReader implements AutoCloseable {
       LongConsumer filterRowsRecorder,
       QueryExecutionTelemetry queryTelemetry)
       throws IOException {
+    // IoTDB attaches the row filter after overlap resolution. Only consume an exact typed
+    // predicate here; merged pages, residual filters and verbose row accounting keep their path.
+    if (getAuthenticatedQueryExecutionMode()
+            == AuthenticatedQueryExecutionMode.SEGMENT_AEAD_SELECTIVE
+        && filterRowsRecorder == null
+        && recordFilter instanceof ValueFilter) {
+      ValueFilter filter = (ValueFilter) recordFilter;
+      int index = filter.getMeasurementIndex();
+      ColumnValuePredicate predicate = filter.getEncodedValuePredicate();
+      if (predicate != null && index >= 0 && index < valueIntents.size()) {
+        valueIntents = new ArrayList<>(valueIntents);
+        valueIntents.set(
+            index,
+            QueryIntent.builder(index)
+                .aligned()
+                .valuePredicate(QueryIntent.ValuePredicateCapability.ENCODED_COLUMN, predicate)
+                .build());
+        recordFilter = null;
+      }
+    }
     boolean preApplyWindow = recordFilter == null;
     long initialOffset = preApplyWindow ? pagination.getCurOffset() : 0;
     long initialLimit =

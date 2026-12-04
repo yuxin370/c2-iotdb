@@ -582,6 +582,34 @@ public final class AuthenticatedPageQueryExecutor {
       SegmentSelection selection,
       List<QueryRequirement.LogicalRange> exactRanges,
       TSDataType dataType) {
+    // When scattered hits have already opened a contiguous span of data segments, gather the
+    // requested ordinals directly. This avoids building an encoded region per short run and
+    // changes neither which ciphertexts are opened nor the exact published rows.
+    if (exactRanges.size() > 1 && count(exactRanges) <= 2L * exactRanges.size()) {
+      long first = -1;
+      long end = -1;
+      for (SegmentDirectory.Entry entry : selection.getSelectedEntries()) {
+        SegmentDescriptor descriptor = entry.getDescriptor();
+        if (!isDataSegment(descriptor.getSegmentKind())) {
+          continue;
+        }
+        if (first < 0) {
+          first = descriptor.getLogicalStart();
+        } else if (descriptor.getLogicalStart() != end) {
+          first = -1;
+          break;
+        }
+        end = Math.addExact(descriptor.getLogicalStart(), descriptor.getLogicalCount());
+      }
+      if (first >= 0
+          && end - first == opened.getPositionCount()
+          && exactRanges.get(0).getStartInclusive() >= first
+          && exactRanges.get(exactRanges.size() - 1).getEndExclusive() <= end) {
+        LogicalPositionRanges positions =
+            LogicalPositionRanges.fromRanges(exactRanges, ScanOrder.ASCENDING);
+        return new CroppedData(positions.gatherFromContiguous(opened, first), positions);
+      }
+    }
     int selectedCount = Math.toIntExact(countSelectedPositions(selection, exactRanges));
     SegmentedColumnBuilder cropped = new SegmentedColumnBuilder(null, selectedCount, dataType);
     LogicalPositionRanges.Builder logicalPositions =
@@ -649,23 +677,24 @@ public final class AuthenticatedPageQueryExecutor {
     }
     int rowCount = Math.toIntExact(count(rowRanges));
     LogicalPositionRanges rows = LogicalPositionRanges.fromRanges(rowRanges, ScanOrder.ASCENDING);
+    if (bitmap.getNonNullCount() == bitmap.getRowCount()) {
+      // Row ordinals and value ordinals coincide. A scattered predicate can have thousands
+      // of small ranges; the already cropped encoded column is in exactly that order.
+      if (rowCount != values.column.getPositionCount()
+          || !rows.hasSamePositions(values.logicalPositions)
+          || (!rows.isEmpty() && rows.getPosition(rowCount - 1) >= bitmap.getRowCount())) {
+        malformed();
+      }
+      return new CroppedData(values.column, rows);
+    }
     SegmentedColumnBuilder builder = new SegmentedColumnBuilder(null, rowCount, dataType);
     int valueInput = 0;
     int nonNullCount = bitmap.getNonNullCount();
     boolean allNull = nonNullCount == 0;
-    boolean allNonNull = nonNullCount == bitmap.getRowCount();
     for (QueryRequirement.LogicalRange range : rowRanges) {
-      if (allNull || allNonNull) {
-        int row = Math.toIntExact(range.getStartInclusive());
+      if (allNull) {
         int runLength = Math.toIntExact(range.getEndExclusive() - range.getStartInclusive());
-        if (allNull) {
-          builder.appendNulls(runLength);
-        } else {
-          int expectedOrdinal = bitmap.valueOrdinalBefore(row);
-          validateAlignedValueRun(values.logicalPositions, valueInput, expectedOrdinal, runLength);
-          builder.appendRange(values.column, valueInput, runLength);
-          valueInput += runLength;
-        }
+        builder.appendNulls(runLength);
         continue;
       }
       for (long rowValue = range.getStartInclusive(); rowValue < range.getEndExclusive(); ) {

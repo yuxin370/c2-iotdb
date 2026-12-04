@@ -33,6 +33,7 @@ import java.util.Optional;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 public class LogicalPositionRangesTest {
@@ -130,6 +131,24 @@ public class LogicalPositionRangesTest {
     assertEquals(104, result.getInt(1));
     assertEquals(102, result.getInt(2));
     assertEquals(101, result.getInt(3));
+  }
+
+  @Test
+  public void testScatteredSelectionFromContiguousColumnChecksBounds() {
+    Column column = new IntColumn(5, Optional.empty(), new int[] {0, 1, 2, 3, 4});
+    LogicalPositionRanges source =
+        LogicalPositionRanges.builder(QueryIntent.ScanOrder.ASCENDING).addRange(12, 17).build();
+    LogicalPositionRanges.Builder subset =
+        LogicalPositionRanges.builder(QueryIntent.ScanOrder.ASCENDING);
+    subset.addPosition(12).addPosition(14).addPosition(16);
+    Column gathered = source.selectFrom(column, subset.build());
+    assertEquals(3, gathered.getPositionCount());
+    assertEquals(0, gathered.getInt(0));
+    assertEquals(2, gathered.getInt(1));
+    assertEquals(4, gathered.getInt(2));
+    subset.addPosition(20);
+    assertThrows(
+        IllegalArgumentException.class, () -> source.selectFrom(column, subset.build()));
   }
 
   @Test

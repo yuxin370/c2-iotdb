@@ -135,13 +135,18 @@ public abstract class ${className} extends ValueFilter {
 
  <#if filter.javaBoxName != "Tag">
   @Override
+  public EncodedColumnFilterUtils.ColumnValuePredicate getEncodedValuePredicate() {
+    return (column, position) -> valueSatisfy(column.get${filter.dataType?cap_first}(position));
+  }
+
+  @Override
   public boolean[] satisfyTsBlock(boolean[] selection, TsBlock tsBlock) {
     Column valueColumn = tsBlock.getValueColumns()[measurementIndex];
     if (EncodedColumnFilterUtils.isReusableEncoding(valueColumn)) {
       return EncodedColumnFilterUtils.satisfy(
           valueColumn,
           selection,
-          (column, position) -> valueSatisfy(column.get${filter.dataType?cap_first}(position)));
+          getEncodedValuePredicate());
     }
     boolean[] satisfyInfo = new boolean[selection.length];
     System.arraycopy(selection, 0, satisfyInfo, 0, selection.length);

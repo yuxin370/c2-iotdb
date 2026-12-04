@@ -95,6 +95,26 @@ public final class LogicalPositionRanges {
     return positionCount == 0;
   }
 
+  boolean prefersIndexedGather() {
+    // At most two positions per run on average. Indexing these positions avoids constructing
+    // a separate region/column for almost every returned value.
+    return getRunCount() > 1 && (long) positionCount <= 2L * getRunCount();
+  }
+
+  Column gatherFromContiguous(Column source, long first) {
+    long last = getPosition(positionCount - 1);
+    if (Math.min(runStarts[0], last) < first
+        || Math.max(runStarts[0], last) - first >= source.getPositionCount()) {
+      throw new IllegalArgumentException("selected positions are not a source subset");
+    }
+    int[] indexes = new int[positionCount];
+    Cursor cursor = cursor();
+    for (int i = 0; i < indexes.length; i++) {
+      indexes[i] = Math.toIntExact(cursor.next() - first);
+    }
+    return source.getPositions(indexes, 0, indexes.length);
+  }
+
   public ScanOrder getOrder() {
     return order;
   }
@@ -201,6 +221,9 @@ public final class LogicalPositionRanges {
     }
     if (selected.isEmpty()) {
       return NullColumn.create(source.getDataType(), 0);
+    }
+    if (getRunCount() == 1 && order == ScanOrder.ASCENDING && selected.prefersIndexedGather()) {
+      return selected.gatherFromContiguous(source, runStarts[0]);
     }
     if (order != selected.order) {
       int[] indexes = matchingIndexes(selected);

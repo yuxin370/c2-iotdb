@@ -118,7 +118,8 @@ public final class QueryRequirementExtractor {
       malformed();
     }
     List<QueryRequirement.LogicalRange> rows = bitmapPlan.getRowRanges();
-    long matchedRows = countAlignedNonNull(rows, bitmap);
+    boolean allNonNull = bitmap.getNonNullCount() == bitmap.getRowCount();
+    long matchedRows = allNonNull ? count(rows) : countAlignedNonNull(rows, bitmap);
     long offsetConsumed = 0;
     if (intent.isAlignedNonNullPagination()) {
       offsetConsumed = Math.min(intent.getOffset(), matchedRows);
@@ -126,7 +127,7 @@ public final class QueryRequirementExtractor {
           paginateAlignedNonNull(
               rows, bitmap, intent.getOffset(), intent.getLimit(), intent.getScanOrder());
     }
-    List<QueryRequirement.LogicalRange> values = bitmap.mapRanges(rows);
+    List<QueryRequirement.LogicalRange> values = allNonNull ? rows : bitmap.mapRanges(rows);
     boolean dataRequired = dataRequired(intent) && !values.isEmpty();
     return planWithPaginationMetrics(
         dataRequired ? Phase.DATA : Phase.METADATA_ONLY,

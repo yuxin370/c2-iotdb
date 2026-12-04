@@ -55,6 +55,11 @@ public abstract class ValueFilter extends Filter {
     return measurementIndex;
   }
 
+  /** Exact test on a non-null physical value, when this filter supports encoded selection. */
+  public EncodedColumnFilterUtils.ColumnValuePredicate getEncodedValuePredicate() {
+    return null;
+  }
+
   @Override
   public boolean satisfy(long time, Object value) {
     if (value == null) {
