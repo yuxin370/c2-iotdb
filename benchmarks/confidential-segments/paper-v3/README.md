@@ -1,4 +1,4 @@
-# 第三版稿件图 13 的 QT4 实验
+# 第三版稿件图 13 的 QT4 和 QT1 实验
 
 对应《VLDBJ_tangyuxin-3.pdf》§6.5.1。入口通过真实的树模型 JDBC 执行 QT4，完整消费结果。每次运行在新的输出目录中生成配置、数据和本地单节点实例。需要 Python 3.11+、JDK 17+ 和带当前 TsFile JAR 的 IoTDB all-bin。本机本轮构建在 `results/qt4-predicate/dist-measured`，运行时各个 JAR 的 SHA-256 见结果目录的 `protocol.json`。
 
@@ -39,7 +39,7 @@ python3 benchmarks/confidential-segments/paper-v3/run_qt4.py \
 
 - 固定 100,000 行候选窗口，三个 FLOAT 投影复用历史模板。独立 FLOAT 谓词列的命中率依次为 0.1%、1%、10%、50%、100%。聚集组取窗口前部连续行，分散组按固定置换挑选行，两组在 100% 时重合。四个值列统一使用 RLE＋LZ4。
 - Page 保护原始页体。SegmentAll 和 Fixed 共用一次离线转换得到的分段文件，目标为 1,024 个逻辑位置。每轮结束检查文件集合和 SHA-256。三种模式使用相同的显式 SQL 和投影。
-- `time_control_512` 在 100% 命中的同一设备上仅缩短时间范围，从偏移 3,127 起读取 512 行，用于验证选择性读路径。该项单独列示，图 13 中 QT1 的聚合查询仍需独立实现和验证。
+- `time_control_512` 在 100% 命中的同一设备上仅缩短时间范围，从偏移 3,127 起读取 512 行，用于验证选择性读路径。该项单独列示，QT1 的五列 AVG 由下文的独立工作负载测量。
 - 明文与每种认证布局先逐行校验时间戳、顺序、NULL 状态和三列值。随后比较每次计时结果摘要与本布局的正确性轮次，跨布局再比一次。服务端按 SQL 指纹核验执行成功、认证成功及样本数。
 
 ## 输出与论文口径
@@ -51,3 +51,17 @@ python3 benchmarks/confidential-segments/paper-v3/run_qt4.py \
 `payload_aead_bytes` 与 `directory_aead_bytes` 分别统计密文、AAD 和每次成功打开的 16 字节 GCM tag。`page_container_aead_ratio` 是二者之和除以相同查询的 Page 值。索引验证另记次数；完整的稿件指标还需计入查询实际触发的索引、manifest 等元数据认证输入字节。`bytes_read` 来自读取器，表示逻辑读取量。分段压缩帧的解压路径没有上报完整的外层解压字节，分析时需保留这一限制。
 
 正式图 13 同时评估 QT1 和 QT4。历史参数 0.5 对应五个源传感器平均约 94.86% 的相邻重复率。延迟比较还应固定缓存状态、记录冷热元数据成本，并在相同资源条件下交错或平衡布局的运行顺序。历史图表的复用范围见[旧结果核对](RESULT_REUSE.md)。
+
+## 图 13 的 QT1 时间窗口聚合
+
+表 2 中的 AGG 沿用仓库已有的 AVG，对 v1 至 v5 分别求平均。用 `--qt1 all` 运行四档窗口和全域；`ranges` 或 `full` 可以分开测。程序从装载后的明文时间页头统计页长，取出现次数最多的页长作为一页，用固定随机种子为每档抽三个起点。相同 SQL 用于全部布局。每条 SQL 返回一行，覆盖多少个输入点见 `cases.tsv` 的第 5 列。后五列是由已经过全量回读校验的生成器独立重放得到的精确整数和，每个 AVG 均通过 JDBC 核对。
+
+```bash
+python3 benchmarks/confidential-segments/paper-v3/run_qt4.py \
+  --distribution results/qt4-predicate/dist-measured \
+  --formal-data results/qt4-predicate/formal-100m \
+  --reuse-layouts results/qt4-predicate/measured-50-150 \
+  --qt1 all --paper-counts --output results/qt1-fig13/reproduction
+```
+
+全域 AVG 可以利用文件或块的统计信息。试跑中该查询的载荷打开数为零；如果 Page 的页容器认证字节数为零，与它相比的认证字节比值留空。文件元数据验证成本须单独度量。

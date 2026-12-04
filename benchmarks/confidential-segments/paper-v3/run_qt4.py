@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the third-draft QT4 JDBC experiment in a fresh, private tree-model instance."""
+"""Run the third-draft QT4 or QT1 JDBC experiment in a fresh, private tree-model instance."""
 import argparse
 from collections import defaultdict
 import contextlib
@@ -138,7 +138,7 @@ def cluster(runtime, port, job, mode, env):
             raise RuntimeError(f"Node failed graceful shutdown. See {job}")
 
 
-def collect(job, mode, cases, measured, warmups):
+def collect(job, mode, cases, measured, warmups, require_payload=True):
     client = job / "client"
     with (client / "measurements.csv").open() as f:
         samples = list(csv.DictReader(f))
@@ -157,7 +157,7 @@ def collect(job, mode, cases, measured, warmups):
             if (r["variant"] != mode or r["query_status"] != "SUCCESS" or r["aead_failure_count"]
                     or r["index_authentication_failure_count"]):
                 raise ValueError(f"{mode}/{name}: failed query or authentication")
-            if r["payload_aead_success_count"] <= 0:
+            if require_payload and r["payload_aead_success_count"] <= 0:
                 raise ValueError(f"{mode}/{name}: query did not open protected payloads")
             if mode == "SegmentAll" and r["segments_considered"] != r["segments_selected"]:
                 raise ValueError(f"{name}: SegmentAll unexpectedly pruned a segment")
@@ -177,6 +177,28 @@ def collect(job, mode, cases, measured, warmups):
     return result
 
 
+def write_qt4_cases(casefile, formal):
+    cases = []
+    windows = []
+
+    def add_case(name, device, hits, first, length):
+        begin = 1000000000003 + ((50000000 if formal else 0) + first) * 1000
+        end = begin + length * 1000
+        series, predicate = ("formal", device) if formal else (device, "v1")
+        sql = (f"SELECT v2, v3, v4 FROM root.qt4.{series} WHERE time >= {begin} "
+               f"AND time < {end} AND {predicate} > 0")
+        cases.append((name, hits, sql))
+        windows.append(f"{name}\t{hits}\t{sql}\t{device}\t{first}\t{length}\n")
+
+    for hits in (100, 1000, 10000, 50000, 100000):
+        for shape in ("clustered", "dispersed"):
+            name = f"{shape}_{hits}"
+            add_case(name, name, hits, 0, 100000)
+    add_case("time_control_512", "clustered_100000", 512, 3127, 512)
+    casefile.write_text("".join(windows))
+    return cases
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--distribution", required=True, type=Path)
@@ -186,7 +208,10 @@ def main():
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--base-port", type=int, default=18730)
     parser.add_argument("--paper-counts", action="store_true", help="50 warm-ups and 150 measurements per cell")
+    parser.add_argument("--qt1", choices=("all", "ranges", "full"), help="Run the five-column AVG workload")
     args = parser.parse_args()
+    if args.qt1 and not args.formal_data:
+        parser.error("--qt1 requires --formal-data")
     dist, out = args.distribution.resolve(), args.output.resolve()
     if ((not args.formal_data and digest(args.pack) != PACK_HASH)
             or not (dist / "sbin/start-datanode.sh").is_file()):
@@ -199,33 +224,18 @@ def main():
     classes = out / "classes"
     classes.mkdir()
     cp = os.pathsep.join([str(classes), str(dist / "lib/*")])
-    invoke(["javac", "-cp", cp, "-d", classes, HERE / "Qt4Fixture.java", HERE / "FormalQt4Data.java",
+    invoke(["javac", "-cp", cp, "-d", classes, HERE / "Qt4Fixture.java", HERE / "FormalQt4Data.java", HERE / "Qt1Fixture.java",
             BENCH / "persistent-jdbc/src/org/apache/iotdb/benchmark/confidential/PersistentJdbcBenchmark.java"],
            out / "prepare.log")
     java = ["java", "-XX:ActiveProcessorCount=4", "-Xmx512m", "-cp", cp]
     fixture = java + ["Qt4Fixture"]
-    cases = []
-    windows = []
-    def add_case(name, device, hits, first, length):
-        begin = 1000000000003 + ((50000000 if args.formal_data else 0) + first) * 1000
-        end = begin + length * 1000
-        series, predicate = ("formal", device) if args.formal_data else (device, "v1")
-        sql = (f"SELECT v2, v3, v4 FROM root.qt4.{series} WHERE time >= {begin} "
-               f"AND time < {end} AND {predicate} > 0")
-        cases.append((name, hits, sql))
-        windows.append(f"{name}\t{hits}\t{sql}\t{device}\t{first}\t{length}\n")
-
-    for hits in (100, 1000, 10000, 50000, 100000):
-        for shape in ("clustered", "dispersed"):
-            name = f"{shape}_{hits}"
-            add_case(name, name, hits, 0, 100000)
-    add_case("time_control_512", "clustered_100000", 512, 3127, 512)
     casefile = out / "cases.tsv"
-    casefile.write_text("".join(windows))
     catalog = out / "queries.json"
-    save(catalog, {"real_queries": [], "synthetic_queries": [{"id": n, "sql": s} for n, _, s in cases]})
-    profile = "paper_v3_50_150" if args.paper_counts else "qt4_smoke_1_2"
+    cases = [] if args.qt1 else write_qt4_cases(casefile, args.formal_data)
+    profile = "paper_v3_50_150" if args.paper_counts else ("qt1_smoke_1_2" if args.qt1 else "qt4_smoke_1_2")
     save(out / "protocol.json", {"protocol_id": profile, "warmups": warmups, "measurements": measured,
+         "workload": "QT1" if args.qt1 else "QT4", "qt1_scope": args.qt1,
+         "qt1_fixture_sha256": digest(HERE / "Qt1Fixture.java"),
          "source_commit": subprocess.check_output(["git", "-C", HERE, "rev-parse", "HEAD"], text=True).strip(),
          "driver_sha256": digest(Path(__file__)), "fixture_sha256": digest(HERE / "Qt4Fixture.java"),
          "formal_generator_sha256": digest(HERE / "FormalQt4Data.java"),
@@ -266,10 +276,17 @@ def main():
             raise ValueError("Invalid experiment key")
         f.write(key + "\n")
     env["IOTDB_AUTHENTICATED_TSFILE_MASTER_KEY_HEX"] = key
+    data = runtime / "data/datanode/data"
     with cluster(runtime, port, prepare, "Plain", env):
         invoke(fixture + ["load", jdbc, inputs] + (["formal"] if args.formal_data else []), prepare / "load.log")
+        if args.qt1:
+            qt1 = java + ["Qt1Fixture"]
+            invoke(qt1 + ["prepare", data, out, args.qt1], prepare / "windows.log")
+            cases = [(fields[0], int(fields[1]), fields[2])
+                     for fields in csv.reader(casefile.read_text().splitlines(), delimiter="\t")]
+            verify = qt1 + ["verify", casefile, jdbc]
         invoke(verify, prepare / "oracle.log")
-    data = runtime / "data/datanode/data"
+    save(catalog, {"real_queries": [], "synthetic_queries": [{"id": n, "sql": s} for n, _, s in cases]})
     resident = sorted(p.relative_to(data) for p in data.rglob("*.tsfile"))
     if not resident or any("root.qt4" not in p.parts for p in resident):
         raise ValueError("Unexpected resident TsFile set in private runtime")
@@ -308,18 +325,19 @@ def main():
         actual = {str(p.relative_to(data)): digest(p) for p in data.rglob("*.tsfile")}
         if actual != manifests[layout]:
             raise ValueError(f"{mode}: storage changed")
-        results.extend(collect(job, mode, cases, measured, warmups))
+        results.extend(collect(job, mode, cases, measured, warmups, require_payload=not args.qt1))
     baseline = {r["query"]: r for r in results if r["variant"] == "Page"}
     for r in results:
         page = baseline[r["query"]]
         if r["result_sha256"] != page["result_sha256"]:
             raise ValueError(f"{r['variant']}/{r['query']}: results differ across layouts")
-        r["page_container_aead_ratio"] = r["page_container_aead_bytes"] / page["page_container_aead_bytes"]
+        r["page_container_aead_ratio"] = (r["page_container_aead_bytes"] / page["page_container_aead_bytes"]
+                                           if page["page_container_aead_bytes"] else None)
     with (out / "summary.csv").open("x") as stream:
         writer = csv.DictWriter(stream, fieldnames=results[0])
         writer.writeheader()
         writer.writerows(results)
-    print(f"PASS: {len(results)} cells including time-window controls; {out / 'summary.csv'}")
+    print(f"PASS: {len(results)} cells; {out / 'summary.csv'}")
 
 
 if __name__ == "__main__":
