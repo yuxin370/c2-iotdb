@@ -1149,7 +1149,8 @@ public class AuthenticatedTsFileReadWriteTest {
       }
     }
     PayloadCounter counter = new PayloadCounter();
-    IChunkReader chunk = reader.createAuthenticatedAlignedSegmentChunkReader(metadata, null, counter);
+    IChunkReader chunk =
+        reader.createAuthenticatedAlignedSegmentChunkReader(metadata, null, counter);
     int rows = 0;
     for (IPageReader page : chunk.loadPageReaderList()) {
       page.addRecordFilter(ValueFilterApi.lt(1, upperBound, TSDataType.INT32));
@@ -1880,6 +1881,48 @@ public class AuthenticatedTsFileReadWriteTest {
       assertFalse(reopened.hasCrashed());
       assertFalse(reopened.canWrite());
     }
+  }
+
+  @Test
+  public void testEmptyAuthenticatedFileCanBeRecreatedForTrustedWalReplay() throws Exception {
+    AuthenticatedTsFileConfig config = secureConfig(MASTER_KEY);
+    try (RestorableTsFileIOWriter initial = new RestorableTsFileIOWriter(file, config)) {
+      assertTrue(initial.hasCrashed());
+    }
+    byte[] prefix = Files.readAllBytes(file.toPath());
+    assertThrows(Exception.class, () -> new RestorableTsFileIOWriter(file, config));
+    try (TsFileWriter writer =
+        new TsFileWriter(AuthenticatedTsFileRepair.recreateEmptyFileForWalReplay(file, config))) {
+      assertFalse(Arrays.equals(prefix, Files.readAllBytes(file.toPath())));
+      writer.registerTimeseries(
+          new Path("d1"), new MeasurementSchema("s1", TSDataType.INT32, TSEncoding.RLE));
+      TSRecord record = new TSRecord("d1", 13);
+      record.addTuple(new IntDataPoint("s1", 17));
+      writer.writeRecord(record);
+    }
+    try (TsFileReader reader =
+        new TsFileReader(new TsFileSequenceReader(file.getAbsolutePath(), config))) {
+      QueryDataSet rows =
+          reader.query(
+              QueryExpression.create(
+                  java.util.Collections.singletonList(new Path("d1", "s1", true)), null));
+      assertTrue(rows.hasNext());
+      org.apache.tsfile.read.common.RowRecord row = rows.next();
+      assertEquals(13, row.getTimestamp());
+      assertEquals(17, row.getFields().get(0).getIntV());
+      assertFalse(rows.hasNext());
+    }
+    byte[] complete = Files.readAllBytes(file.toPath());
+    assertThrows(
+        Exception.class,
+        () -> AuthenticatedTsFileRepair.recreateEmptyFileForWalReplay(file, config));
+    assertArrayEquals(complete, Files.readAllBytes(file.toPath()));
+    prefix[prefix.length - 1] ^= 1;
+    Files.write(file.toPath(), prefix);
+    assertThrows(
+        Exception.class,
+        () -> AuthenticatedTsFileRepair.recreateEmptyFileForWalReplay(file, config));
+    assertArrayEquals(prefix, Files.readAllBytes(file.toPath()));
   }
 
   @Test

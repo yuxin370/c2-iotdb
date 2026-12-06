@@ -19,14 +19,27 @@
 
 package org.apache.tsfile.write.writer;
 
+import org.apache.tsfile.common.conf.TSFileConfig;
 import org.apache.tsfile.encrypt.segment.AuthenticatedTsFileConfig;
+import org.apache.tsfile.encrypt.segment.AuthenticatedTsFileReaderSession;
+import org.apache.tsfile.encrypt.segment.CryptoHeaderCodec;
+import org.apache.tsfile.encrypt.segment.EpochReservationCodec;
 import org.apache.tsfile.encrypt.segment.SecureFormatError;
 import org.apache.tsfile.encrypt.segment.SecureFormatException;
 import org.apache.tsfile.exception.write.WriteProcessException;
+import org.apache.tsfile.file.MetaMarker;
 import org.apache.tsfile.read.AuthenticatedTsFileInspector;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.RandomAccessFile;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -37,6 +50,71 @@ import java.util.List;
 public final class AuthenticatedTsFileRepair {
 
   private AuthenticatedTsFileRepair() {}
+
+  /**
+   * Restarts an initial, header-only file for replay from a trusted WAL. No stored page or
+   * committed generation may be discarded, and the replacement gets a new file identity/key.
+   * Ordinary readers and restorable-writer constructors continue to reject incomplete files.
+   */
+  public static RestorableTsFileIOWriter recreateEmptyFileForWalReplay(
+      File file, AuthenticatedTsFileConfig config) throws IOException {
+    byte[] magic = TSFileConfig.MAGIC_STRING.getBytes(TSFileConfig.STRING_CHARSET);
+    try (RandomAccessFile input = new RandomAccessFile(file, "r")) {
+      byte[] actualMagic = new byte[magic.length];
+      input.readFully(actualMagic);
+      if (!Arrays.equals(magic, actualMagic)
+          || input.readByte() != TSFileConfig.VERSION_NUMBER_V5) {
+        throw new SecureFormatException(SecureFormatError.MALFORMED_SECURE_FORMAT);
+      }
+      input.skipBytes(Integer.BYTES);
+      int headerLength = input.readInt();
+      if (headerLength < 8 || headerLength > CryptoHeaderCodec.MAX_HEADER_SIZE) {
+        throw new SecureFormatException(SecureFormatError.MALFORMED_SECURE_FORMAT);
+      }
+      if (input.length() != magic.length + 2L + headerLength + EpochReservationCodec.RECORD_SIZE) {
+        throw new SecureFormatException(SecureFormatError.MANIFEST_INCOMPLETE);
+      }
+      input.seek(magic.length + 1L);
+      byte[] header = new byte[headerLength];
+      input.readFully(header);
+      if (input.readByte() != MetaMarker.CRYPTO_EPOCH) {
+        throw new SecureFormatException(SecureFormatError.MALFORMED_SECURE_FORMAT);
+      }
+      byte[] epoch = new byte[EpochReservationCodec.RECORD_SIZE];
+      input.readFully(epoch);
+      try (AuthenticatedTsFileReaderSession session =
+          AuthenticatedTsFileReaderSession.openPrefix(
+              config, ByteBuffer.wrap(header), ByteBuffer.wrap(epoch))) {
+        if (session.getEpochReservation().getManifestGeneration() != 1
+            || session.getEpochReservation().getKeyEpoch() != 1) {
+          throw new SecureFormatException(SecureFormatError.ROLLBACK_DETECTED);
+        }
+      }
+    }
+    Path staging =
+        Files.createTempFile(file.toPath().toAbsolutePath().getParent(), ".wal-replay-", ".tsfile");
+    try {
+      RestorableTsFileIOWriter writer = new RestorableTsFileIOWriter(staging.toFile(), config);
+      try {
+        Files.move(
+            staging,
+            file.toPath(),
+            StandardCopyOption.ATOMIC_MOVE,
+            StandardCopyOption.REPLACE_EXISTING);
+        writer.file = file;
+        try (FileChannel directory =
+            FileChannel.open(staging.getParent(), StandardOpenOption.READ)) {
+          directory.force(true);
+        }
+        return writer;
+      } catch (IOException e) {
+        writer.close();
+        throw e;
+      }
+    } finally {
+      Files.deleteIfExists(staging);
+    }
+  }
 
   public static Assessment assess(File file, AuthenticatedTsFileConfig config) throws IOException {
     if (file == null || config == null) {

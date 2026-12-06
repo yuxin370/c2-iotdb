@@ -40,6 +40,7 @@ import org.junit.Test;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -93,6 +94,15 @@ public class AlignedChunkReaderWithoutStatisticsTest {
 
   @Test
   public void testChunkReaderWithoutStatistics() throws IOException {
+    checkChunkReader(false);
+  }
+
+  @Test
+  public void testSlicedValueChunkData() throws IOException {
+    checkChunkReader(true);
+  }
+
+  private void checkChunkReader(boolean sliced) throws IOException {
     try (final TsFileSequenceReader tsFileSequenceReader =
         new TsFileSequenceReader(file.getPath())) {
       for (int i = 0; i < deviceNum; i++) {
@@ -104,17 +114,46 @@ public class AlignedChunkReaderWithoutStatisticsTest {
           Chunk timeChunk =
               tsFileSequenceReader.readMemChunk(
                   (ChunkMetadata) chunkMetadata.getTimeChunkMetadata());
-          timeChunk = new Chunk(timeChunk.getHeader(), timeChunk.getData());
+          if (!sliced) timeChunk = new Chunk(timeChunk.getHeader(), timeChunk.getData());
           final List<Chunk> valueChunkList = new ArrayList<>();
           for (final IChunkMetadata valueChunkMetadata :
               chunkMetadata.getValueChunkMetadataList()) {
             final Chunk valueChunk =
                 tsFileSequenceReader.readMemChunk((ChunkMetadata) valueChunkMetadata);
-            valueChunkList.add(new Chunk(valueChunk.getHeader(), valueChunk.getData()));
+            ByteBuffer data = valueChunk.getData();
+            if (sliced) {
+              ByteBuffer padded = ByteBuffer.allocate(data.remaining() + 37);
+              padded.position(37);
+              padded.put(data).flip().position(37);
+              data = padded.slice();
+            }
+            valueChunkList.add(
+                sliced
+                    ? new Chunk(
+                        valueChunk.getHeader(),
+                        data,
+                        valueChunk.getDeleteIntervalList(),
+                        valueChunk.getChunkStatistic(),
+                        valueChunk.getEncryptParam())
+                    : new Chunk(valueChunk.getHeader(), data));
           }
           final AlignedChunkReader chunkReader =
-              new AlignedChunkReaderWithoutStatistics(timeChunk, valueChunkList);
+              sliced
+                  ? new AlignedChunkReader(timeChunk, valueChunkList)
+                  : new AlignedChunkReaderWithoutStatistics(timeChunk, valueChunkList);
           Assert.assertEquals(1, chunkReader.loadPageReaderList().size());
+          if (sliced) {
+            chunkReader
+                .loadPageReaderList()
+                .get(0)
+                .initTsBlockBuilder(
+                    valueChunkList.stream()
+                        .map(c -> c.getHeader().getDataType())
+                        .collect(java.util.stream.Collectors.toList()));
+            Assert.assertEquals(
+                500,
+                chunkReader.loadPageReaderList().get(0).getAllSatisfiedData().getPositionCount());
+          }
         }
       }
     }

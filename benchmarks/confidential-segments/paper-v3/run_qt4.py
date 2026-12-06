@@ -75,9 +75,16 @@ def configure(dist, runtime, base_port):
              "dn_mpp_data_exchange_port", "dn_schema_region_consensus_port",
              "dn_data_region_consensus_port")
     props = {key: base_port + i for i, key in enumerate(names)}
-    for port in props.values():
-        with socket.socket() as sock:
-            sock.bind(("127.0.0.1", port))
+    with contextlib.ExitStack() as probes:
+        for port in props.values():
+            sock = probes.enter_context(socket.socket())
+            # Match the servers' restart semantics after the previous instance closes.
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                sock.bind(("127.0.0.1", port))
+                sock.listen(1)
+            except OSError as exc:
+                raise OSError(exc.errno, f"Cannot listen on 127.0.0.1:{port}: {exc.strerror}") from exc
     props.update({"cn_internal_address": "127.0.0.1", "dn_internal_address": "127.0.0.1",
                   "dn_rpc_address": "127.0.0.1", "cn_seed_config_node": f"127.0.0.1:{base_port}",
                   "dn_seed_config_node": f"127.0.0.1:{base_port}", "cluster_name": "Qt4Experiment",
@@ -93,20 +100,20 @@ def configure(dist, runtime, base_port):
 
 
 @contextlib.contextmanager
-def cluster(runtime, port, job, mode, env):
+def cluster(runtime, port, job, mode, env, java_options="", memory="2G", halt_datanode=False):
     env = dict(env, IOTDB_HOME=str(runtime), IOTDB_CONF=str(runtime / "conf"),
                IOTDB_AUTHENTICATED_TSFILE_QUERY_MODE=MODES.get(mode, "AUTO"),
                IOTDB_CONFIDENTIAL_QUERY_TELEMETRY_FILE=str(job / "telemetry.jsonl"),
                IOTDB_CONFIDENTIAL_BENCHMARK_RUN_ID=job.parent.name,
                IOTDB_CONFIDENTIAL_VARIANT=mode, IOTDB_CONFIDENTIAL_LAYOUT=mode,
-               JAVA_TOOL_OPTIONS="-XX:ActiveProcessorCount=4")
+               JAVA_TOOL_OPTIONS=("-XX:ActiveProcessorCount=4 " + java_options).strip())
     processes = []
     try:
-        for node, memory in (("confignode", "1G"), ("datanode", "2G")):
+        for node, node_memory in (("confignode", "1G"), ("datanode", memory)):
             with (job / (node + ".log")).open("w") as stream:
                 processes.append(subprocess.Popen(
                     ["bash", runtime / "sbin" / f"start-{node}.sh", "-f"], cwd=runtime,
-                    env=dict(env, MEMORY_SIZE=memory), stdout=stream, stderr=subprocess.STDOUT,
+                    env=dict(env, MEMORY_SIZE=node_memory), stdout=stream, stderr=subprocess.STDOUT,
                     start_new_session=True))
             if node == "confignode":
                 time.sleep(2)
@@ -123,6 +130,11 @@ def cluster(runtime, port, job, mode, env):
         else:
             raise TimeoutError(f"Cluster did not become ready. See {job}")
         yield
+        if halt_datanode:
+            # Only the foreground DataNode created in this private process group.
+            datanode=processes[-1]
+            os.killpg(datanode.pid, signal.SIGKILL)
+            datanode.wait(40)
     finally:
         forced_shutdown = False
         for proc in reversed(processes):
@@ -207,9 +219,17 @@ def main():
     parser.add_argument("--reuse-layouts", type=Path, help="Previous run with matching plaintext and sealed files")
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--base-port", type=int, default=18730)
-    parser.add_argument("--paper-counts", action="store_true", help="50 warm-ups and 150 measurements per cell")
+    counts = parser.add_mutually_exclusive_group()
+    counts.add_argument("--suite-counts", action="store_true", help="5 warm-ups and 15 measurements")
+    parser.add_argument("--diagnostic-distribution", type=Path, help="Patched suite runtime used only for the separate diagnostic pass")
+    parser.add_argument("--timeout", type=int, default=0, help="JDBC timeout in seconds (0 uses the driver default)")
+    parser.add_argument("--probe", type=Path, help="Suite diagnostics Java agent")
+    parser.add_argument("--force-payload", action="store_true", help="Use AVG(v+1) to exercise payloads even over the full domain")
+    counts.add_argument("--paper-counts", action="store_true", help="50 warm-ups and 150 measurements per cell")
     parser.add_argument("--qt1", choices=("all", "ranges", "full"), help="Run the five-column AVG workload")
     args = parser.parse_args()
+    if bool(args.probe) != bool(args.diagnostic_distribution) or args.timeout < 0:
+        parser.error("--probe and --diagnostic-distribution must be used together; timeout must be nonnegative")
     if args.qt1 and not args.formal_data:
         parser.error("--qt1 requires --formal-data")
     dist, out = args.distribution.resolve(), args.output.resolve()
@@ -217,7 +237,7 @@ def main():
             or not (dist / "sbin/start-datanode.sh").is_file()):
         parser.error("Expected the frozen RLE template and a built IoTDB distribution")
     out.mkdir(parents=True, exist_ok=False)
-    warmups, measured = (50, 150) if args.paper_counts else (1, 2)
+    warmups, measured = (50, 150) if args.paper_counts else (5, 15) if args.suite_counts else (1, 2)
     runtime = out / "runtime"
     port = configure(dist, runtime, args.base_port)
     jdbc = f"jdbc:iotdb://127.0.0.1:{port}/"
@@ -227,16 +247,16 @@ def main():
     invoke(["javac", "-cp", cp, "-d", classes, HERE / "Qt4Fixture.java", HERE / "FormalQt4Data.java", HERE / "Qt1Fixture.java",
             BENCH / "persistent-jdbc/src/org/apache/iotdb/benchmark/confidential/PersistentJdbcBenchmark.java"],
            out / "prepare.log")
-    java = ["java", "-XX:ActiveProcessorCount=4", "-Xmx512m", "-cp", cp]
+    java = ["java", *([f"-Dpaper.query.timeout.seconds={args.timeout}"] if args.timeout else []), "-XX:ActiveProcessorCount=4", "-Xmx512m", "-cp", cp]
     fixture = java + ["Qt4Fixture"]
     casefile = out / "cases.tsv"
     catalog = out / "queries.json"
     cases = [] if args.qt1 else write_qt4_cases(casefile, args.formal_data)
-    profile = "paper_v3_50_150" if args.paper_counts else ("qt1_smoke_1_2" if args.qt1 else "qt4_smoke_1_2")
+    profile = "formal_20_5_15_mean" if args.suite_counts else "paper_v3_50_150" if args.paper_counts else ("qt1_smoke_1_2" if args.qt1 else "qt4_smoke_1_2")
     save(out / "protocol.json", {"protocol_id": profile, "warmups": warmups, "measurements": measured,
-         "workload": "QT1" if args.qt1 else "QT4", "qt1_scope": args.qt1,
+         "workload": "QT1" if args.qt1 else "QT4", "qt1_scope": args.qt1, "force_payload": args.force_payload,
          "qt1_fixture_sha256": digest(HERE / "Qt1Fixture.java"),
-         "source_commit": subprocess.check_output(["git", "-C", HERE, "rev-parse", "HEAD"], text=True).strip(),
+         "source_commit": (HERE / "SOURCE_COMMIT").read_text().strip(),
          "driver_sha256": digest(Path(__file__)), "fixture_sha256": digest(HERE / "Qt4Fixture.java"),
          "formal_generator_sha256": digest(HERE / "FormalQt4Data.java"),
          "reused_files_manifest_sha256": digest(args.reuse_layouts / "files.json") if args.reuse_layouts else None,
@@ -281,7 +301,7 @@ def main():
         invoke(fixture + ["load", jdbc, inputs] + (["formal"] if args.formal_data else []), prepare / "load.log")
         if args.qt1:
             qt1 = java + ["Qt1Fixture"]
-            invoke(qt1 + ["prepare", data, out, args.qt1], prepare / "windows.log")
+            invoke(qt1 + ["prepare", data, out, args.qt1] + (["payload"] if args.force_payload else []), prepare / "windows.log")
             cases = [(fields[0], int(fields[1]), fields[2])
                      for fields in csv.reader(casefile.read_text().splitlines(), delimiter="\t")]
             verify = qt1 + ["verify", casefile, jdbc]
@@ -313,7 +333,7 @@ def main():
             shutil.copyfile(out / layout / path, tmp)
             tmp.replace(data / path)
         config = {"query_catalog": str(catalog), "reference_variant": mode,
-                  "measurement": {"phase": "validation", "protocol_id": profile, "warmups": warmups,
+                  "measurement": {"phase": "formal" if args.suite_counts else "validation", "protocol_id": profile, "warmups": warmups,
                                   "measurements": measured, "seed": 20261204},
                   "variants": [{"id": mode, "layout": layout, "jdbc_url": jdbc,
                                 "username": "root", "password": "root"}]}
@@ -322,10 +342,26 @@ def main():
             invoke(verify, job / "oracle.log")
             invoke(java + ["org.apache.iotdb.benchmark.confidential.PersistentJdbcBenchmark",
                            "--config", job / "config.json", "--output-dir", job / "client"], job / "client.log")
+        if args.diagnostic_distribution:
+            diag = job / "diagnostic"
+            diag.mkdir()
+            diagnostic = dict(config, measurement={"phase":"diagnostic", "protocol_id":"components",
+                              "warmups":0, "measurements":1, "seed":20261204})
+            save(diag / "config.json", diagnostic)
+            link = runtime / "lib"
+            link.unlink()
+            link.symlink_to(args.diagnostic_distribution.resolve() / "lib")
+            try:
+                with cluster(runtime, port, diag, mode, env, java_options=f"-javaagent:{args.probe.resolve()}"):
+                    invoke(java + ["org.apache.iotdb.benchmark.confidential.PersistentJdbcBenchmark",
+                                   "--config",diag / "config.json","--output-dir",diag / "client"],diag / "client.log")
+            finally:
+                link.unlink()
+                link.symlink_to(dist / "lib")
         actual = {str(p.relative_to(data)): digest(p) for p in data.rglob("*.tsfile")}
         if actual != manifests[layout]:
             raise ValueError(f"{mode}: storage changed")
-        results.extend(collect(job, mode, cases, measured, warmups, require_payload=not args.qt1))
+        results.extend(collect(job, mode, cases, measured, warmups, require_payload=bool(args.force_payload or not args.qt1)))
     baseline = {r["query"]: r for r in results if r["variant"] == "Page"}
     for r in results:
         page = baseline[r["query"]]

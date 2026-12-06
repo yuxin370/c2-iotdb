@@ -65,7 +65,7 @@ public class Qt1Fixture {
     return counts.entrySet().stream().max(Map.Entry.comparingByValue()).orElseThrow().getKey();
   }
 
-  static void prepare(Path data, Path output, String scope) throws Exception {
+  static void prepare(Path data, Path output, String scope, boolean payload) throws Exception {
     int page = measurePages(data, output);
     var windows = new ArrayList<Window>();
     int[] lengths = {Math.max(1, Math.round(page / 16f)), Math.max(1, Math.round(page / 4f)), page, 16 * page};
@@ -97,10 +97,10 @@ public class Qt1Fixture {
     }
     var lines = new ArrayList<String>();
     for (Window w : windows) {
-      StringBuilder line = new StringBuilder(w.name()).append("\t1\t").append(w.sql())
+      StringBuilder line = new StringBuilder(w.name()).append("\t1\t").append(payload ? w.sql().replaceAll("AVG\\(v([1-5])\\)", "AVG(v$1 + 1)") : w.sql())
           .append('\t').append(w.first()).append('\t').append(w.length());
       for (int c = 0; c < COLUMNS; c++) {
-        line.append('\t').append(sums.get(w.end())[c] - sums.get(w.first())[c]);
+        line.append('\t').append(sums.get(w.end())[c] - sums.get(w.first())[c] + (payload ? w.length() : 0));
       }
       lines.add(line.toString());
     }
@@ -133,7 +133,7 @@ public class Qt1Fixture {
   }
 
   public static void main(String[] args) throws Exception {
-    if (args[0].equals("prepare")) prepare(Path.of(args[1]), Path.of(args[2]), args[3]);
+    if (args[0].equals("prepare")) prepare(Path.of(args[1]), Path.of(args[2]), args[3], args.length > 4 && args[4].equals("payload"));
     else if (args[0].equals("verify")) verify(Path.of(args[1]), args[2]);
     else throw new IllegalArgumentException(Arrays.toString(args));
   }

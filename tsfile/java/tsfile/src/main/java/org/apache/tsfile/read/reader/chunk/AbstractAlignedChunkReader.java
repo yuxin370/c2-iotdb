@@ -263,7 +263,7 @@ public abstract class AbstractAlignedChunkReader extends AbstractChunkReader {
         lazyLoadPageDataArray[i] =
             new LazyLoadPageData(
                 valueChunkDataBufferList.get(i).array(),
-                currentPagePosition,
+                valueChunkDataBufferList.get(i).arrayOffset() + currentPagePosition,
                 IUnCompressor.getUnCompressor(valueChunkHeader.getCompressionType()),
                 encryptParam,
                 queryTelemetry);

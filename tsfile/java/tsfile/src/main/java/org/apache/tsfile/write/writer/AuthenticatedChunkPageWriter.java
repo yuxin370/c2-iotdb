@@ -228,6 +228,10 @@ public final class AuthenticatedChunkPageWriter {
               costModel.policyForPage(
                   encodedBody.remaining(), session.getSegmentTargetLogicalPositions());
           EncodingAnalysis segmented = adapter.analyze(encodedBody, identity, segmentPolicy);
+          int encodedSize = 0;
+          for (PlaintextSegmentSpec spec : segmented.getSegments()) {
+            encodedSize = Math.addExact(encodedSize, spec.getPlaintext().remaining());
+          }
           if (compression != CompressionType.UNCOMPRESSED) {
             segmented = compressSegments(segmented, compression);
           }
@@ -239,6 +243,7 @@ public final class AuthenticatedChunkPageWriter {
                   Byte.toUnsignedInt(compression.serialize()),
                   0,
                   storedBody.remaining())) {
+            header.setUncompressedSize(encodedSize);
             return segmented;
           }
         } finally {

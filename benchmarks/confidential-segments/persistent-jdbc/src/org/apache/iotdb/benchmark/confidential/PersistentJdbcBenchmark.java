@@ -166,6 +166,7 @@ public final class PersistentJdbcBenchmark {
                     variant.id,
                     variant.layout,
                     execution.latencyNs,
+                    execution.fetchNs,
                     execution.rowCount,
                     execution.sha256));
           }
@@ -188,6 +189,7 @@ public final class PersistentJdbcBenchmark {
                     variant.id,
                     variant.layout,
                     execution.latencyNs,
+                    execution.fetchNs,
                     execution.rowCount,
                     execution.sha256));
           }
@@ -261,8 +263,13 @@ public final class PersistentJdbcBenchmark {
 
   private static Execution execute(Connection connection, String sql) throws SQLException {
     try (Statement statement = connection.createStatement()) {
+      int timeout = Integer.getInteger("paper.query.timeout.seconds", 0);
+      if (timeout > 0) {
+        statement.setQueryTimeout(timeout);
+      }
       long start = System.nanoTime();
       boolean hasResultSet = statement.execute(sql);
+      long firstResponse = System.nanoTime();
       long rowCount = 0;
       MessageDigest digest = sha256();
       JsonObject preview = new JsonObject();
@@ -321,7 +328,7 @@ public final class PersistentJdbcBenchmark {
               ? Base64.getEncoder()
                   .encodeToString(GSON.toJson(preview).getBytes(StandardCharsets.UTF_8))
               : "";
-      return new Execution(end - start, rowCount, hex(digest.digest()), previewBase64);
+      return new Execution(end - start, end - firstResponse, rowCount, hex(digest.digest()), previewBase64);
     }
   }
 
@@ -381,7 +388,7 @@ public final class PersistentJdbcBenchmark {
     try (BufferedWriter writer = Files.newBufferedWriter(path, StandardCharsets.UTF_8)) {
       writer.write(
           "query_id,query_fingerprint,pair_index,execution_order,variant,layout,client_latency_ns,"
-              + "server_execution_time_ns,server_time_source,row_count,result_sha256\n");
+              + "server_execution_time_ns,server_time_source,row_count,result_sha256,client_fetch_consume_ns\n");
       for (Measurement measurement : measurements) {
         writer.write(csv(measurement.queryId));
         writer.write(',');
@@ -403,6 +410,8 @@ public final class PersistentJdbcBenchmark {
         writer.write(Long.toString(measurement.rowCount));
         writer.write(',');
         writer.write(measurement.sha256);
+        writer.write(',');
+        writer.write(Long.toString(measurement.fetchNs));
         writer.write('\n');
       }
     }
@@ -889,13 +898,15 @@ public final class PersistentJdbcBenchmark {
 
   private static final class Execution {
     private final long latencyNs;
+    private final long fetchNs;
     private final long rowCount;
     private final String sha256;
     private final String resultPreviewBase64;
 
     private Execution(
-        long latencyNs, long rowCount, String sha256, String resultPreviewBase64) {
+        long latencyNs, long fetchNs, long rowCount, String sha256, String resultPreviewBase64) {
       this.latencyNs = latencyNs;
+      this.fetchNs = fetchNs;
       this.rowCount = rowCount;
       this.sha256 = sha256;
       this.resultPreviewBase64 = resultPreviewBase64;
@@ -910,6 +921,7 @@ public final class PersistentJdbcBenchmark {
     private final String variant;
     private final String layout;
     private final long clientLatencyNs;
+    private final long fetchNs;
     private final long rowCount;
     private final String sha256;
 
@@ -921,6 +933,7 @@ public final class PersistentJdbcBenchmark {
         String variant,
         String layout,
         long clientLatencyNs,
+        long fetchNs,
         long rowCount,
         String sha256) {
       this.queryId = queryId;
@@ -930,6 +943,7 @@ public final class PersistentJdbcBenchmark {
       this.variant = variant;
       this.layout = layout;
       this.clientLatencyNs = clientLatencyNs;
+      this.fetchNs = fetchNs;
       this.rowCount = rowCount;
       this.sha256 = sha256;
     }

@@ -65,6 +65,46 @@ import static org.junit.Assert.fail;
 
 public class DictionarySegmentAdapterTest {
 
+  @Test
+  public void testFixedLogicalSegmentsRoundTripReframedIds() throws Exception {
+    List<Binary> values = alternatingValues(8192);
+    PageIdentity identity = identity(0, 0);
+    DictionarySegmentAdapter adapter = new DictionarySegmentAdapter(TSDataType.TEXT, false);
+    EncodingAnalysis analysis =
+        adapter.analyze(
+            ByteBuffer.wrap(encode(values)),
+            identity,
+            new SegmentPolicy(
+                Integer.MAX_VALUE,
+                0,
+                256,
+                SegmentPolicy.DEFAULT_MAX_PAGE_BYTES,
+                SegmentPolicy.DEFAULT_MAX_LOGICAL_POSITIONS));
+    assertFalse(analysis.isBytePreserving());
+    try (FileCryptoContext context = context(null)) {
+      AuthenticatedEncodingPageCodec codec = new AuthenticatedEncodingPageCodec(context);
+      AuthenticatedSegmentContainer opened =
+          codec.open(seal(codec, analysis, identity, TSDataType.TEXT, 1000), identity);
+      ByteBuffer reconstructed = codec.openExactEncodedPage(opened, identity);
+      org.apache.tsfile.encoding.decoder.DictionaryDecoder legacy =
+          new org.apache.tsfile.encoding.decoder.DictionaryDecoder();
+      for (Binary value : values) {
+        assertTrue(legacy.hasNext(reconstructed));
+        assertEquals(value, legacy.readBinary(reconstructed));
+      }
+      assertFalse(legacy.hasNext(reconstructed));
+      Column full =
+          codec.openColumns(
+              opened,
+              new AuthenticatedSegmentSelector()
+                  .select(opened.getDirectory(), QueryRequirement.builder().build()),
+              adapter,
+              TSDataType.TEXT);
+      assertEquals(values.size(), full.getPositionCount());
+      for (int i = 0; i < values.size(); i++) assertEquals(values.get(i), full.getBinary(i));
+    }
+  }
+
   private static final byte[] FILE_ID = hex("30112233445566778899aabbccddeeff");
   private static final byte[] ROOT_DEK =
       hex("300102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");

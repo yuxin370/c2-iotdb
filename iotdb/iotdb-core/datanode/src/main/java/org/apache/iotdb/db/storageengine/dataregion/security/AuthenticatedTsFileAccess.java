@@ -30,6 +30,7 @@ import org.apache.tsfile.encrypt.segment.SecureFormatError;
 import org.apache.tsfile.encrypt.segment.SecureFormatException;
 import org.apache.tsfile.encrypt.segment.SegmentLayoutMode;
 import org.apache.tsfile.read.TsFileSequenceReader;
+import org.apache.tsfile.write.writer.AuthenticatedTsFileRepair;
 import org.apache.tsfile.write.writer.RestorableTsFileIOWriter;
 
 import java.io.File;
@@ -86,6 +87,16 @@ public final class AuthenticatedTsFileAccess {
   @TestOnly
   static void setProviderForTest(AuthenticatedTsFileKeyProvider replacement) {
     provider = replacement == null ? DEFAULT_PROVIDER : replacement;
+  }
+
+  public static RestorableTsFileIOWriter recreateEmptyFileForWalReplay(File file)
+      throws IOException {
+    AuthenticatedTsFileConfig config =
+        provider
+            .resolve(
+                file.toPath().toAbsolutePath(), AuthenticatedTsFileKeyProvider.Access.WRITE_NEW)
+            .orElseThrow(() -> new SecureFormatException(SecureFormatError.KEY_UNAVAILABLE));
+    return AuthenticatedTsFileRepair.recreateEmptyFileForWalReplay(file, config);
   }
 
   public static boolean hasAuthenticatedHeader(Path file) throws IOException {

@@ -79,6 +79,55 @@ public class AuthenticatedTsFilePagePreservingConverterTest {
   }
 
   @Test
+  public void testReframedAlignedRlePagesRetainLegacyReadability() throws Exception {
+    try (TsFileWriter writer = new TsFileWriter(source)) {
+      writer.registerAlignedTimeseries(
+          DEVICE,
+          Collections.singletonList(
+              new MeasurementSchema("s1", TSDataType.FLOAT, TSEncoding.RLE, CompressionType.LZ4)));
+      for (int i = 0; i < 8192; i++) {
+        TSRecord record = new TSRecord(DEVICE, i);
+        record.addTuple(new org.apache.tsfile.write.record.datapoint.FloatDataPoint("s1", i / 4));
+        writer.writeRecord(record);
+      }
+    }
+    try (AuthenticatedTsFileConfig config =
+        AuthenticatedTsFileConfig.builder(
+                "page-preserving-test-master-key".getBytes(StandardCharsets.UTF_8))
+            .segmentLayoutMode(SegmentLayoutMode.FORCE_SEGMENTED)
+            .segmentTargetLogicalPositions(256)
+            .build()) {
+      AuthenticatedTsFilePagePreservingConverter.convertEncodedPages(
+          source, target, config, SegmentLayoutMode.FORCE_SEGMENTED);
+      assertEquals(readValues(source, null), readValues(target, config));
+      try (TsFileSequenceReader reader = new TsFileSequenceReader(target.toString(), config)) {
+        int row = 0;
+        for (var metadata : reader.getAlignedChunkMetadata(DEVICE, true)) {
+          var time =
+              reader.readMemChunk(
+                  (org.apache.tsfile.file.metadata.ChunkMetadata) metadata.getTimeChunkMetadata());
+          var value =
+              reader.readMemChunk(
+                  (org.apache.tsfile.file.metadata.ChunkMetadata)
+                      metadata.getValueChunkMetadataList().get(0));
+          var chunk =
+              new org.apache.tsfile.read.reader.chunk.AlignedChunkReader(
+                  time, Collections.singletonList(value));
+          for (var page : chunk.loadPageReaderList()) {
+            page.initTsBlockBuilder(Collections.singletonList(TSDataType.FLOAT));
+            var block = page.getAllSatisfiedData();
+            for (int i = 0; i < block.getPositionCount(); i++, row++) {
+              assertEquals(row, block.getTimeByIndex(i));
+              assertEquals(row / 4, block.getColumn(0).getFloat(i), 0.0F);
+            }
+          }
+        }
+        assertEquals(8192, row);
+      }
+    }
+  }
+
+  @Test
   public void testConvertsCompressedPagesWithoutChangingLogicalResults() throws Exception {
     writeSource();
 

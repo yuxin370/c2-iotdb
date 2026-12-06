@@ -39,12 +39,15 @@ import org.apache.iotdb.db.storageengine.dataregion.modification.ModEntry;
 import org.apache.iotdb.db.storageengine.dataregion.modification.TableDeletionEntry;
 import org.apache.iotdb.db.storageengine.dataregion.modification.TagPredicate.FullExactMatch;
 import org.apache.iotdb.db.storageengine.dataregion.modification.TreeDeletionEntry;
+import org.apache.iotdb.db.storageengine.dataregion.security.AuthenticatedTsFileAccess;
 import org.apache.iotdb.db.storageengine.dataregion.tsfile.TsFileResource;
 import org.apache.iotdb.db.storageengine.dataregion.tsfile.timeindex.FileTimeIndexCacheRecorder;
 import org.apache.iotdb.db.storageengine.dataregion.wal.buffer.WALEntry;
 import org.apache.iotdb.db.storageengine.dataregion.wal.exception.WALRecoverException;
 import org.apache.iotdb.db.storageengine.dataregion.wal.utils.listener.WALRecoverListener;
 
+import org.apache.tsfile.encrypt.segment.SecureFormatError;
+import org.apache.tsfile.encrypt.segment.SecureFormatException;
 import org.apache.tsfile.file.metadata.ChunkMetadata;
 import org.apache.tsfile.file.metadata.IDeviceID;
 import org.apache.tsfile.read.common.TimeRange;
@@ -105,7 +108,14 @@ public class UnsealedTsFileRecoverPerformer extends AbstractTsFileRecoverPerform
    * @throws IOException when failing to recover.
    */
   public void startRecovery() throws DataRegionException, IOException {
-    super.recoverWithWriter();
+    try {
+      super.recoverWithWriter();
+    } catch (SecureFormatException e) {
+      if (e.getError() != SecureFormatError.MANIFEST_INCOMPLETE) {
+        throw e;
+      }
+      writer = AuthenticatedTsFileAccess.recreateEmptyFileForWalReplay(tsFileResource.getTsFile());
+    }
 
     if (hasCrashed()) {
       // tsfile has crashed due to failure,

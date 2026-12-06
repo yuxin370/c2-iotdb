@@ -192,8 +192,11 @@ public final class DictionarySegmentAdapter implements EncodingSegmentAdapter {
                 prefixDependency));
       }
 
-      return new EncodingAnalysis(
-          original, segments, dependencies, aligned ? rowCount : valueCount, false, 0, 0);
+      return idsAnalysis.isBytePreserving()
+          ? new EncodingAnalysis(
+              original, segments, dependencies, aligned ? rowCount : valueCount, false, 0, 0)
+          : EncodingAnalysis.losslesslyReframed(
+              original, segments, dependencies, aligned ? rowCount : valueCount, false, 0, 0);
     } catch (BufferUnderflowException | ArithmeticException | IllegalArgumentException e) {
       throw new SecureFormatException(SecureFormatError.MALFORMED_SECURE_FORMAT, e);
     }

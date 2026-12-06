@@ -144,6 +144,15 @@ public class RleSegmentAdapterTest {
     }
     assertEquals(values.length, logicalStart);
 
+    ByteBuffer reconstructed = ByteBuffer.wrap(concatenate(analysis));
+    org.apache.tsfile.encoding.decoder.IntRleDecoder legacy =
+        new org.apache.tsfile.encoding.decoder.IntRleDecoder();
+    for (int value : values) {
+      assertTrue(legacy.hasNext(reconstructed));
+      assertEquals(value, legacy.readInt(reconstructed));
+    }
+    assertFalse(legacy.hasNext(reconstructed));
+
     Column actual =
         roundTrip(
             encoded,

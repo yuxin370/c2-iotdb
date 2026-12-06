@@ -45,7 +45,9 @@ import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /** Production CCDB-AS-1.0 adapter for complete hybrid RLE/bit-packed runs. */
@@ -107,6 +109,7 @@ public final class RleSegmentAdapter implements EncodingSegmentAdapter {
       if (isFloatingPoint(dataType)) {
         floatMetadata = readFloatMetadata(parser, policy.getMaxLogicalPositions());
       }
+      int packageLengthOffset = parser.position();
       int packageLength = readCanonicalUnsignedVarInt(parser);
       if (packageLength < 1 || packageLength != parser.remaining()) {
         malformed();
@@ -153,7 +156,30 @@ public final class RleSegmentAdapter implements EncodingSegmentAdapter {
         dependencies.add(alignedDependency.getDirectoryRecord());
       }
 
+      Map<Run, List<EncodedRunPart>> splitRuns = new HashMap<>();
+      int reframedPackageLength = packageLength;
+      for (Run run : runs) {
+        if (run.logicalCount > policy.getTargetLogicalPositions()) {
+          List<EncodedRunPart> parts =
+              splitRun(original, run, bitWidth, policy.getTargetLogicalPositions(), timePage);
+          splitRuns.put(run, parts);
+          reframedPackageLength -= run.length;
+          for (EncodedRunPart part : parts) {
+            reframedPackageLength =
+                Math.addExact(reframedPackageLength, part.plaintext.remaining());
+          }
+        }
+      }
       ByteBuffer prefixPlaintext = slice(original, encodingPrefix);
+      if (!splitRuns.isEmpty()) {
+        int metadataLength = packageLengthOffset - encodingPrefixStart;
+        prefixPlaintext =
+            ByteBuffer.allocate(
+                metadataLength + canonicalUnsignedLength(reframedPackageLength) + 1);
+        prefixPlaintext.put(slice(original, new Slice(encodingPrefixStart, metadataLength)));
+        ReadWriteForEncodingUtils.writeUnsignedVarInt(reframedPackageLength, prefixPlaintext);
+        prefixPlaintext.put((byte) bitWidth).flip();
+      }
       segments.add(
           new PlaintextSegmentSpec(
               SegmentKind.ENCODING_PREFIX,
@@ -164,7 +190,7 @@ public final class RleSegmentAdapter implements EncodingSegmentAdapter {
               0,
               0,
               bitWidth,
-              packageLength,
+              reframedPackageLength,
               alignedDependency));
       SegmentDependency runDependency =
           SegmentDependency.forProducer(
@@ -180,8 +206,7 @@ public final class RleSegmentAdapter implements EncodingSegmentAdapter {
         Run first = runs.get(runIndex);
         if (first.logicalCount > policy.getTargetLogicalPositions()) {
           reframed = true;
-          for (EncodedRunPart part :
-              splitRun(original, first, bitWidth, policy.getTargetLogicalPositions(), timePage)) {
+          for (EncodedRunPart part : splitRuns.get(first)) {
             if (timePage) {
               pageTimeMin = Math.min(pageTimeMin, part.timeMin);
               pageTimeMax = Math.max(pageTimeMax, part.timeMax);
