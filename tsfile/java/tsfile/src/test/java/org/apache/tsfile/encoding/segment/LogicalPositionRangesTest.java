@@ -147,8 +147,7 @@ public class LogicalPositionRangesTest {
     assertEquals(2, gathered.getInt(1));
     assertEquals(4, gathered.getInt(2));
     subset.addPosition(20);
-    assertThrows(
-        IllegalArgumentException.class, () -> source.selectFrom(column, subset.build()));
+    assertThrows(IllegalArgumentException.class, () -> source.selectFrom(column, subset.build()));
   }
 
   @Test

@@ -33,6 +33,7 @@ import org.apache.tsfile.file.metadata.enums.CompressionType;
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
 import org.apache.tsfile.read.common.block.column.SegmentedColumnBuilder;
 import org.apache.tsfile.read.common.type.TypeFactory;
+import org.apache.tsfile.read.telemetry.QueryExecutionTelemetry;
 import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
 
 import java.io.IOException;
@@ -44,13 +45,23 @@ public final class VerifiedWholePage implements AutoCloseable {
   private final VerifiedCompressedSegment verified;
   private final SegmentDescriptor descriptor;
   private final ByteBuffer encoded;
+  private final QueryExecutionTelemetry queryTelemetry;
   private byte[] expanded;
   private AlignedBitmapIndex bitmap;
 
   /** Takes ownership of the verified payload and releases it when the page scope ends. */
   public VerifiedWholePage(VerifiedCompressedSegment verified, int uncompressedSize)
       throws IOException {
+    this(verified, uncompressedSize, QueryExecutionTelemetry.NONE);
+  }
+
+  public VerifiedWholePage(
+      VerifiedCompressedSegment verified,
+      int uncompressedSize,
+      QueryExecutionTelemetry queryTelemetry)
+      throws IOException {
     this.verified = verified;
+    this.queryTelemetry = queryTelemetry;
     descriptor = verified.getDescriptor();
     try {
       if (uncompressedSize < 0 || uncompressedSize > SegmentPolicy.DEFAULT_MAX_PAGE_BYTES) {
@@ -65,6 +76,7 @@ public final class VerifiedWholePage implements AutoCloseable {
         }
         encoded = stored;
       } else {
+        long startNanos = queryTelemetry != QueryExecutionTelemetry.NONE ? System.nanoTime() : 0;
         expanded = new byte[uncompressedSize];
         byte[] compressed = new byte[stored.remaining()];
         stored.get(compressed);
@@ -78,6 +90,10 @@ public final class VerifiedWholePage implements AutoCloseable {
         }
         if (count != uncompressedSize) {
           malformed();
+        }
+        if (queryTelemetry != QueryExecutionTelemetry.NONE) {
+          queryTelemetry.recordOuterDecompression(
+              compressed.length, uncompressedSize, System.nanoTime() - startNanos);
         }
         encoded = ByteBuffer.wrap(expanded).asReadOnlyBuffer();
         verified.close();
@@ -112,6 +128,16 @@ public final class VerifiedWholePage implements AutoCloseable {
   }
 
   public Column readColumn(QueryIntent intent, TSDataType dataType) throws IOException {
+    long startNanos = queryTelemetry != QueryExecutionTelemetry.NONE ? System.nanoTime() : 0;
+    Column result = decodeColumn(intent, dataType);
+    if (queryTelemetry != QueryExecutionTelemetry.NONE) {
+      queryTelemetry.recordCompColumnConstruction(
+          result.getRetainedSizeInBytes(), System.nanoTime() - startNanos);
+    }
+    return result;
+  }
+
+  private Column decodeColumn(QueryIntent intent, TSDataType dataType) throws IOException {
     ByteBuffer input = encoded.duplicate();
     int count = descriptor.getLogicalCount();
     int role = intent.getSegmentFeatureFlagsValue() & SegmentDescriptor.STREAM_ROLE_MASK;

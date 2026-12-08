@@ -20,6 +20,7 @@
 package org.apache.tsfile.encrypt.segment;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.List;
 
@@ -46,12 +47,13 @@ public final class AuthenticatedSegmentSelector {
       requiredProducers.put(kind, -1);
     }
 
+    List<QueryRequirement.LogicalRange> logicalRanges =
+        normalizedRanges(requirement.getLogicalRanges());
     boolean allLogical =
-        requirement.getLogicalRanges().isEmpty()
-            || (requirement.getLogicalRanges().size() == 1
-                && requirement.getLogicalRanges().get(0).getStartInclusive()
-                    <= directory.getLogicalStart()
-                && requirement.getLogicalRanges().get(0).getEndExclusive()
+        logicalRanges.isEmpty()
+            || (logicalRanges.size() == 1
+                && logicalRanges.get(0).getStartInclusive() <= directory.getLogicalStart()
+                && logicalRanges.get(0).getEndExclusive()
                     >= directory.getLogicalStart() + directory.getLogicalCount());
     for (int i = entries.size() - 1; i >= 0; i--) {
       SegmentDescriptor descriptor = entries.get(i).getDescriptor();
@@ -68,8 +70,7 @@ public final class AuthenticatedSegmentSelector {
       if (isDataSegment(kind)
           && requirement.isDataRequired()
           && requirement.matchesFeatureFlags(descriptor.getFeatureFlags())) {
-        boolean logicalMatch =
-            allLogical || matchesLogical(descriptor, requirement.getLogicalRanges());
+        boolean logicalMatch = allLogical || matchesLogical(descriptor, logicalRanges);
         boolean timeMatch = matchesTime(descriptor, requirement.getTimeRanges());
         selected[i] |= logicalMatch && timeMatch;
         if (!logicalMatch) {
@@ -115,12 +116,49 @@ public final class AuthenticatedSegmentSelector {
     } catch (ArithmeticException e) {
       throw new SecureFormatException(SecureFormatError.MALFORMED_SECURE_FORMAT, e);
     }
-    for (QueryRequirement.LogicalRange range : ranges) {
-      if (range.intersects(descriptor.getLogicalStart(), end)) {
-        return true;
+    int low = 0;
+    int high = ranges.size();
+    while (low < high) {
+      int mid = low + (high - low) / 2;
+      if (ranges.get(mid).getEndExclusive() <= descriptor.getLogicalStart()) {
+        low = mid + 1;
+      } else {
+        high = mid;
       }
     }
-    return false;
+    return low < ranges.size() && ranges.get(low).getStartInclusive() < end;
+  }
+
+  private static List<QueryRequirement.LogicalRange> normalizedRanges(
+      List<QueryRequirement.LogicalRange> ranges) {
+    boolean ordered = true;
+    for (int i = 1; i < ranges.size(); i++) {
+      if (ranges.get(i - 1).getEndExclusive() > ranges.get(i).getStartInclusive()) {
+        ordered = false;
+        break;
+      }
+    }
+    if (ordered) {
+      return ranges;
+    }
+    // Public QueryRequirement callers may supply overlapping or out-of-order ranges.
+    List<QueryRequirement.LogicalRange> sorted = new ArrayList<>(ranges);
+    sorted.sort(Comparator.comparingLong(QueryRequirement.LogicalRange::getStartInclusive));
+    List<QueryRequirement.LogicalRange> merged = new ArrayList<>();
+    long start = sorted.get(0).getStartInclusive();
+    long end = sorted.get(0).getEndExclusive();
+    for (int i = 1; i < sorted.size(); i++) {
+      QueryRequirement.LogicalRange next = sorted.get(i);
+      if (next.getStartInclusive() <= end) {
+        end = Math.max(end, next.getEndExclusive());
+      } else {
+        merged.add(new QueryRequirement.LogicalRange(start, end));
+        start = next.getStartInclusive();
+        end = next.getEndExclusive();
+      }
+    }
+    merged.add(new QueryRequirement.LogicalRange(start, end));
+    return merged;
   }
 
   private static boolean matchesTime(

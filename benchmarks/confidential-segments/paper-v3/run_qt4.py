@@ -256,7 +256,7 @@ def main():
     save(out / "protocol.json", {"protocol_id": profile, "warmups": warmups, "measurements": measured,
          "workload": "QT1" if args.qt1 else "QT4", "qt1_scope": args.qt1, "force_payload": args.force_payload,
          "qt1_fixture_sha256": digest(HERE / "Qt1Fixture.java"),
-         "source_commit": (HERE / "SOURCE_COMMIT").read_text().strip(),
+         "source_commit": subprocess.check_output(["git", "-C", HERE, "rev-parse", "HEAD"], text=True).strip(),
          "driver_sha256": digest(Path(__file__)), "fixture_sha256": digest(HERE / "Qt4Fixture.java"),
          "formal_generator_sha256": digest(HERE / "FormalQt4Data.java"),
          "reused_files_manifest_sha256": digest(args.reuse_layouts / "files.json") if args.reuse_layouts else None,

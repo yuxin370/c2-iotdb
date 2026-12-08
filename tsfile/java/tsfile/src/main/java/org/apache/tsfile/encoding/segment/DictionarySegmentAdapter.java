@@ -218,17 +218,7 @@ public final class DictionarySegmentAdapter implements EncodingSegmentAdapter {
     }
     verifiedDependencies.verifyRequiredDependency(descriptor);
 
-    ByteBuffer verifiedMap = verifiedDependencies.requireKind(SegmentKind.DICT_VALUES);
-    DictionaryMap dictionary =
-        readDictionaryMap(
-            verifiedMap,
-            new SegmentPolicy(
-                1,
-                SegmentPolicy.DEFAULT_MAX_PAGE_BYTES,
-                SegmentPolicy.DEFAULT_MAX_LOGICAL_POSITIONS));
-    if (verifiedMap.hasRemaining()) {
-      malformed();
-    }
+    BinaryColumn dictionary = verifiedDependencies.requireDictionary();
     ByteBuffer prefix = verifiedDependencies.require(descriptor);
     Prefix idPrefix = readIdPrefix(prefix);
     if (prefix.hasRemaining() || descriptor.getCodecParameter0() != idPrefix.bitWidth) {
@@ -299,10 +289,7 @@ public final class DictionarySegmentAdapter implements EncodingSegmentAdapter {
   }
 
   private Column decodeDictionaryColumns(
-      ByteBuffer syntheticRle, DictionaryMap dictionary, int expectedCount) {
-    BinaryColumn dictionaryColumn =
-        new BinaryColumn(
-            dictionary.entries.size(), Optional.empty(), dictionary.entries.toArray(new Binary[0]));
+      ByteBuffer syntheticRle, BinaryColumn dictionaryColumn, int expectedCount) {
     IntRleDecoder decoder = new IntRleDecoder();
     SegmentedColumnBuilder builder = new SegmentedColumnBuilder(null, expectedCount, dataType);
     int count = 0;
@@ -312,13 +299,13 @@ public final class DictionarySegmentAdapter implements EncodingSegmentAdapter {
         Column decoded;
         if (ids instanceof RunLengthEncodedColumn) {
           int id = ids.getInt(0);
-          requireId(id, dictionary.entries.size());
+          requireId(id, dictionaryColumn.getPositionCount());
           decoded =
               new RunLengthEncodedColumn(dictionaryColumn.getRegion(id, 1), ids.getPositionCount());
         } else {
           int[] rawIds = ((IntColumn) ids).getInts();
           for (int id : rawIds) {
-            requireId(id, dictionary.entries.size());
+            requireId(id, dictionaryColumn.getPositionCount());
           }
           decoded = DictionaryColumn.create(rawIds.length, dictionaryColumn, rawIds);
           if (decoded instanceof DictionaryColumn) {
@@ -335,6 +322,16 @@ public final class DictionarySegmentAdapter implements EncodingSegmentAdapter {
       malformed();
     }
     return builder.build();
+  }
+
+  static BinaryColumn readVerifiedDictionary(ByteBuffer input) {
+    DictionaryMap dictionary = readDictionaryMap(input, SegmentPolicy.oneNaturalUnit());
+    if (input.hasRemaining()) {
+      malformed();
+    }
+    // readDictionaryMap owns each Binary's bytes; no reference to the wiped dependency buffer.
+    return new BinaryColumn(
+        dictionary.entries.size(), Optional.empty(), dictionary.entries.toArray(new Binary[0]));
   }
 
   private static DictionaryMap readDictionaryMap(ByteBuffer input, SegmentPolicy policy) {

@@ -610,8 +610,7 @@ public final class AuthenticatedPageQueryExecutor {
         return new CroppedData(positions.gatherFromContiguous(opened, first), positions);
       }
     }
-    int selectedCount = Math.toIntExact(countSelectedPositions(selection, exactRanges));
-    SegmentedColumnBuilder cropped = new SegmentedColumnBuilder(null, selectedCount, dataType);
+    SegmentedColumnBuilder cropped = new SegmentedColumnBuilder(null, 1, dataType);
     LogicalPositionRanges.Builder logicalPositions =
         LogicalPositionRanges.builder(ScanOrder.ASCENDING);
     int openedOffset = 0;
@@ -623,7 +622,15 @@ public final class AuthenticatedPageQueryExecutor {
       }
       long segmentStart = descriptor.getLogicalStart();
       long segmentEnd = Math.addExact(segmentStart, descriptor.getLogicalCount());
-      for (QueryRequirement.LogicalRange range : exactRanges) {
+      // QueryRequirementExtractor supplies disjoint ascending ranges. Seek independently for
+      // each segment so separate time/value streams need not share a monotone position space.
+      for (int rangeIndex = firstIntersectingRange(exactRanges, segmentStart);
+          rangeIndex < exactRanges.size();
+          rangeIndex++) {
+        QueryRequirement.LogicalRange range = exactRanges.get(rangeIndex);
+        if (range.getStartInclusive() >= segmentEnd) {
+          break;
+        }
         long start = Math.max(segmentStart, range.getStartInclusive());
         long end = Math.min(segmentEnd, range.getEndExclusive());
         if (start < end) {
@@ -639,32 +646,23 @@ public final class AuthenticatedPageQueryExecutor {
     if (openedOffset != opened.getPositionCount()) {
       malformed();
     }
-    if (output != selectedCount) {
-      malformed();
-    }
-    Column croppedColumn = selectedCount == opened.getPositionCount() ? opened : cropped.build();
+    Column croppedColumn = output == opened.getPositionCount() ? opened : cropped.build();
     return new CroppedData(croppedColumn, logicalPositions.build());
   }
 
-  private static long countSelectedPositions(
-      SegmentSelection selection, List<QueryRequirement.LogicalRange> exactRanges) {
-    long count = 0;
-    for (SegmentDirectory.Entry entry : selection.getSelectedEntries()) {
-      SegmentDescriptor descriptor = entry.getDescriptor();
-      if (!isDataSegment(descriptor.getSegmentKind())) {
-        continue;
-      }
-      long segmentStart = descriptor.getLogicalStart();
-      long segmentEnd = Math.addExact(segmentStart, descriptor.getLogicalCount());
-      for (QueryRequirement.LogicalRange range : exactRanges) {
-        long start = Math.max(segmentStart, range.getStartInclusive());
-        long end = Math.min(segmentEnd, range.getEndExclusive());
-        if (start < end) {
-          count = Math.addExact(count, end - start);
-        }
+  private static int firstIntersectingRange(
+      List<QueryRequirement.LogicalRange> ranges, long segmentStart) {
+    int low = 0;
+    int high = ranges.size();
+    while (low < high) {
+      int mid = low + (high - low) / 2;
+      if (ranges.get(mid).getEndExclusive() <= segmentStart) {
+        low = mid + 1;
+      } else {
+        high = mid;
       }
     }
-    return count;
+    return low;
   }
 
   private static CroppedData rehydrateAligned(

@@ -26,6 +26,7 @@ import org.apache.tsfile.encrypt.segment.SegmentDescriptor;
 import org.apache.tsfile.encrypt.segment.SegmentHashes;
 import org.apache.tsfile.encrypt.segment.SegmentKind;
 import org.apache.tsfile.encrypt.segment.VerifiedCompressedSegment;
+import org.apache.tsfile.read.common.block.column.BinaryColumn;
 
 import java.nio.ByteBuffer;
 import java.security.MessageDigest;
@@ -85,6 +86,20 @@ public final class VerifiedDependencySet implements AutoCloseable {
 
   /** Returns the unique verified producer of a kind from a transitive dependency closure. */
   public synchronized ByteBuffer requireKind(SegmentKind kind) {
+    return ByteBuffer.wrap(requireRecord(kind).plaintext).asReadOnlyBuffer();
+  }
+
+  /** Page-local parsed dictionary, shared only after validating the unique producer. */
+  synchronized BinaryColumn requireDictionary() {
+    Record record = requireRecord(SegmentKind.DICT_VALUES);
+    if (record.dictionary == null) {
+      record.dictionary =
+          DictionarySegmentAdapter.readVerifiedDictionary(ByteBuffer.wrap(record.plaintext));
+    }
+    return record.dictionary;
+  }
+
+  private Record requireRecord(SegmentKind kind) {
     ensureOpen();
     if (kind == null) {
       dependencyFailed();
@@ -101,7 +116,7 @@ public final class VerifiedDependencySet implements AutoCloseable {
     if (match == null) {
       dependencyFailed();
     }
-    return ByteBuffer.wrap(match.plaintext).asReadOnlyBuffer();
+    return match;
   }
 
   public synchronized boolean containsKind(SegmentKind kind) {
@@ -168,6 +183,7 @@ public final class VerifiedDependencySet implements AutoCloseable {
   private static final class Record {
     private final DirectoryDependency dependency;
     private final byte[] plaintext;
+    private BinaryColumn dictionary;
 
     private Record(DirectoryDependency dependency, byte[] plaintext) {
       this.dependency = dependency;

@@ -119,7 +119,8 @@ public final class AuthenticatedSegmentCodec {
         CompressionType compressionType =
             CompressionType.deserialize((byte) descriptor.getCompressionId());
         verifiedPlaintext =
-            SegmentCompressionFrame.open(ByteBuffer.wrap(plaintext), compressionType, context);
+            SegmentCompressionFrame.open(
+                ByteBuffer.wrap(plaintext), compressionType, context, queryTelemetry);
         context.releasePlaintextBuffer(plaintext);
         plaintext = null;
       } else {

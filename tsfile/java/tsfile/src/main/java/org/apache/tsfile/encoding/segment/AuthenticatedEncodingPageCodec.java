@@ -204,7 +204,9 @@ public final class AuthenticatedEncodingPageCodec {
       malformed();
     }
     return new VerifiedWholePage(
-        segmentCodec.open(container.getSegment(0), queryTelemetry), uncompressedSize);
+        segmentCodec.open(container.getSegment(0), queryTelemetry),
+        uncompressedSize,
+        queryTelemetry);
   }
 
   /**
@@ -390,7 +392,8 @@ public final class AuthenticatedEncodingPageCodec {
     if (dependencies == null || queryTelemetry == null) {
       malformed();
     }
-    long constructionStartNanos = System.nanoTime();
+    boolean measured = queryTelemetry != QueryExecutionTelemetry.NONE;
+    long constructionNanos = 0;
     SegmentedColumnBuilder columns = new SegmentedColumnBuilder(null, 1, dataType);
     for (SegmentDirectory.Entry selected : selection.getSelectedEntries()) {
       SegmentDescriptor descriptor = selected.getDescriptor();
@@ -411,16 +414,24 @@ public final class AuthenticatedEncodingPageCodec {
       }
       try (VerifiedCompressedSegment verified = segmentCodec.open(frame, queryTelemetry)) {
         if (isDataSegment(kind)) {
+          long startNanos = measured ? System.nanoTime() : 0;
           columns.appendSegment(adapter.toColumn(verified, dependencies));
+          if (measured) {
+            constructionNanos += System.nanoTime() - startNanos;
+          }
         } else {
           DirectoryDependency dependency = dependencyProducedBy(container.getDirectory(), verified);
           dependencies.add(dependency, verified);
         }
       }
     }
+    long buildStartNanos = measured ? System.nanoTime() : 0;
     Column result = columns.build();
-    queryTelemetry.recordCompColumnConstruction(
-        result.getRetainedSizeInBytes(), System.nanoTime() - constructionStartNanos);
+    if (measured) {
+      // Includes encoding adaptation, but excludes payload AEAD and outer decompression.
+      queryTelemetry.recordCompColumnConstruction(
+          result.getRetainedSizeInBytes(), constructionNanos + System.nanoTime() - buildStartNanos);
+    }
     return result;
   }
 

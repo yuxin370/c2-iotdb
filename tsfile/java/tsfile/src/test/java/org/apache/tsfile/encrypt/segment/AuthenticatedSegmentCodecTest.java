@@ -21,6 +21,7 @@ package org.apache.tsfile.encrypt.segment;
 
 import org.apache.tsfile.block.column.Column;
 import org.apache.tsfile.file.metadata.enums.CompressionType;
+import org.apache.tsfile.read.telemetry.QueryExecutionTelemetry;
 
 import org.junit.Test;
 
@@ -273,6 +274,18 @@ public class AuthenticatedSegmentCodecTest {
             ByteBuffer.wrap(plaintext), CompressionType.SNAPPY);
     assertTrue(frame != null && frame.remaining() < plaintext.length);
     int frameLength = frame.remaining();
+    long[] decompression = new long[3];
+    QueryExecutionTelemetry queryTelemetry =
+        new QueryExecutionTelemetry() {
+          @Override
+          public void recordOuterDecompression(
+              long compressedBytes, long decompressedBytes, long nanos) {
+            decompression[0]++;
+            decompression[1] += compressedBytes;
+            decompression[2] += decompressedBytes;
+            assertTrue(nanos >= 0);
+          }
+        };
 
     SegmentDescriptor descriptor =
         descriptor(SegmentKind.TS2DIFF_PACKS, 4, frame.remaining()).toBuilder()
@@ -286,10 +299,22 @@ public class AuthenticatedSegmentCodecTest {
     try (FileCryptoContext context = context(ROOT_DEK)) {
       AuthenticatedSegmentCodec codec = new AuthenticatedSegmentCodec(context);
       EncryptedSegment encrypted = codec.seal(descriptor, frame);
-      try (VerifiedCompressedSegment verified = codec.open(encrypted)) {
+      try (VerifiedCompressedSegment verified = codec.open(encrypted, queryTelemetry)) {
         assertArrayEquals(plaintext, bytes(verified.getPlaintext()));
       }
+      assertArrayEquals(
+          new long[] {1, frameLength - 2 * Integer.BYTES, plaintext.length}, decompression);
       assertEquals(plaintext.length + frameLength, context.pooledPlaintextBytesForTest());
+      byte[] corrupt = bytes(encrypted.getCiphertext());
+      corrupt[corrupt.length - 1] ^= 1;
+      SecureFormatException failure =
+          assertThrows(
+              SecureFormatException.class,
+              () ->
+                  codec.open(
+                      new EncryptedSegment(descriptor, ByteBuffer.wrap(corrupt)), queryTelemetry));
+      assertEquals(SecureFormatError.AUTHENTICATION_FAILED, failure.getError());
+      assertEquals(1, decompression[0]);
     }
   }
 

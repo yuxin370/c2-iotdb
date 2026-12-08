@@ -166,7 +166,24 @@ public final class Ts2DiffSegmentAdapter implements EncodingSegmentAdapter {
       long pageTimeMax = Long.MIN_VALUE;
       int packIndex = 0;
       while (packIndex < packs.size()) {
-        int groupEnd = Math.min(packs.size(), packIndex + policy.getNaturalUnitsPerSegment());
+        int groupEnd = packIndex;
+        long groupBytes = 0;
+        long groupPositions = 0;
+        while (groupEnd < packs.size()
+            && groupEnd - packIndex < policy.getNaturalUnitsPerSegment()) {
+          Pack next = packs.get(groupEnd);
+          long nextBytes = next.end() - next.offset;
+          // Packs are indivisible: always admit the first one, even above the target.
+          if (groupEnd > packIndex
+              && (groupPositions + next.logicalCount > policy.getTargetLogicalPositions()
+                  || (policy.getTargetSegmentBytes() > 0
+                      && groupBytes + nextBytes > policy.getTargetSegmentBytes()))) {
+            break;
+          }
+          groupBytes += nextBytes;
+          groupPositions += next.logicalCount;
+          groupEnd++;
+        }
         Pack first = packs.get(packIndex);
         Pack last = packs.get(groupEnd - 1);
         int groupLogicalCount = 0;

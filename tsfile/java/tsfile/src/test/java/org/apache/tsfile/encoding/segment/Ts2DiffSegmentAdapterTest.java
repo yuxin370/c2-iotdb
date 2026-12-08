@@ -69,6 +69,79 @@ public class Ts2DiffSegmentAdapterTest {
   private static final int NONCE_DOMAIN = 0x4d330001;
 
   @Test
+  public void testLogicalTargetsRespectIndivisiblePacksAndRoundTrip() throws Exception {
+    long[] values = new long[300];
+    for (int i = 0; i < values.length; i++) {
+      values[i] = 1_000L + i * 10L;
+    }
+    byte[] encoded = encodeLong(values);
+    PageIdentity identity = identity(0, 0);
+    Ts2DiffSegmentAdapter adapter = new Ts2DiffSegmentAdapter(TSDataType.INT64, false, false);
+    int[] targets = {128, 256, 258};
+    int[][] counts = {{129, 129, 42}, {129, 171}, {258, 42}};
+    for (int test = 0; test < targets.length; test++) {
+      EncodingAnalysis analysis =
+          adapter.analyze(
+              ByteBuffer.wrap(encoded),
+              identity,
+              new SegmentPolicy(
+                  Integer.MAX_VALUE,
+                  0,
+                  targets[test],
+                  SegmentPolicy.DEFAULT_MAX_PAGE_BYTES,
+                  SegmentPolicy.DEFAULT_MAX_LOGICAL_POSITIONS));
+      assertArrayEquals(encoded, concatenate(analysis));
+      assertEquals(counts[test].length, analysis.getSegments().size());
+      for (int i = 0; i < counts[test].length; i++) {
+        assertEquals(counts[test][i], analysis.getSegments().get(i).getLogicalCount());
+      }
+      try (FileCryptoContext context = context(null)) {
+        AuthenticatedEncodingPageCodec codec = new AuthenticatedEncodingPageCodec(context);
+        AuthenticatedSegmentContainer opened =
+            codec.open(
+                seal(codec, analysis, identity, TSDataType.INT64, 1000).getContainer(), identity);
+        Column full =
+            codec.openColumns(
+                opened,
+                new AuthenticatedSegmentSelector().selectAll(opened.getDirectory()),
+                adapter,
+                TSDataType.INT64);
+        assertEquals(values.length, full.getPositionCount());
+        for (int i = 0; i < values.length; i++) {
+          assertEquals(values[i], full.getLong(i));
+        }
+      }
+    }
+  }
+
+  @Test
+  public void testByteTargetGroupsWholePacksWithoutChangingBytes() throws Exception {
+    long[] values = new long[2048];
+    java.util.Random random = new java.util.Random(17);
+    for (int i = 0; i < values.length; i++) {
+      values[i] = random.nextInt(1_000_000);
+    }
+    byte[] encoded = encodeLong(values);
+    assertTrue(encoded.length > 4096);
+    EncodingAnalysis analysis =
+        new Ts2DiffSegmentAdapter(TSDataType.INT64, false, false)
+            .analyze(
+                ByteBuffer.wrap(encoded),
+                identity(0, 0),
+                new SegmentPolicy(
+                    Integer.MAX_VALUE,
+                    4096,
+                    SegmentPolicy.DEFAULT_MAX_LOGICAL_POSITIONS,
+                    SegmentPolicy.DEFAULT_MAX_PAGE_BYTES,
+                    SegmentPolicy.DEFAULT_MAX_LOGICAL_POSITIONS));
+    assertTrue(analysis.getSegments().size() > 1);
+    for (PlaintextSegmentSpec segment : analysis.getSegments()) {
+      assertTrue(segment.getPlaintext().remaining() <= 4096);
+    }
+    assertArrayEquals(encoded, concatenate(analysis));
+  }
+
+  @Test
   public void testTimePredicateSelectsOnePackAndPreservesDeltaSumAndAvg() throws Exception {
     long[] values = new long[300];
     for (int i = 0; i < values.length; i++) {

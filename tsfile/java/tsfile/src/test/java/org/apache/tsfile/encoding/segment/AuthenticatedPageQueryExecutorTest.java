@@ -77,6 +77,143 @@ public class AuthenticatedPageQueryExecutorTest {
   private static final int NONCE_DOMAIN = 0x4d360001;
 
   @Test
+  public void testWholePageTelemetrySeparatesDecompressionAndColumnConstruction() throws Exception {
+    int[] values = new int[512];
+    for (int i = 0; i < values.length; i++) {
+      values[i] = i / 20;
+    }
+    byte[] encoded = encodeRleInt(values);
+    byte[] compressed =
+        org.apache.tsfile.compress.ICompressor.getCompressor(
+                org.apache.tsfile.file.metadata.enums.CompressionType.SNAPPY)
+            .compress(encoded);
+    EncodingAnalysis analysis =
+        new EncodingAnalysis(
+            ByteBuffer.wrap(compressed),
+            java.util.Collections.singletonList(
+                new PlaintextSegmentSpec(
+                    SegmentKind.WHOLE_PAGE,
+                    ByteBuffer.wrap(compressed),
+                    0,
+                    values.length,
+                    false,
+                    0,
+                    0,
+                    0,
+                    0,
+                    null)),
+            java.util.Collections.emptyList(),
+            values.length,
+            false,
+            0,
+            0);
+    long[] counts = new long[4];
+    QueryExecutionTelemetry metrics =
+        new QueryExecutionTelemetry() {
+          @Override
+          public void recordOuterDecompression(long input, long output, long nanos) {
+            counts[0]++;
+            counts[1] += input;
+            counts[2] += output;
+          }
+
+          @Override
+          public void recordCompColumnConstruction(long bytes, long nanos) {
+            assertEquals(1, counts[0]);
+            assertTrue(bytes > 0);
+            counts[3]++;
+          }
+        };
+    PageIdentity identity = identity(8, 0);
+    try (FileCryptoContext context = context(new InMemorySecureTelemetry())) {
+      AuthenticatedEncodingPageCodec codec = new AuthenticatedEncodingPageCodec(context);
+      ByteBuffer sealed =
+          codec
+              .seal(
+                  analysis,
+                  identity,
+                  new NonceAllocator(KEY_EPOCH, NONCE_DOMAIN, 12_000, 13_000),
+                  Byte.toUnsignedInt(TSEncoding.RLE.serialize()),
+                  Byte.toUnsignedInt(TSDataType.INT32.getType()),
+                  Byte.toUnsignedInt(
+                      org.apache.tsfile.file.metadata.enums.CompressionType.SNAPPY.serialize()),
+                  0,
+                  LeakageMode.STRICT)
+              .getContainer();
+      AuthenticatedSegmentContainer container = codec.open(sealed, identity);
+      Column column;
+      try (VerifiedWholePage page = codec.openWholePage(container, encoded.length, metrics)) {
+        column = page.readColumn(QueryIntent.builder(0).build(), TSDataType.INT32);
+      }
+      assertArrayEquals(new long[] {1, compressed.length, encoded.length, 1}, counts);
+      assertEquals(values.length, column.getPositionCount());
+      for (int i = 0; i < values.length; i++) {
+        assertEquals(values[i], column.getInt(i));
+      }
+    }
+  }
+
+  @Test
+  public void testDisjointRangesCrossSegmentBoundariesWithAllAndSelectiveReads() throws Exception {
+    int[] values = new int[512];
+    for (int i = 0; i < values.length; i++) {
+      values[i] = i / 20;
+    }
+    PageIdentity identity = identity(8, 0);
+    RleSegmentAdapter adapter = new RleSegmentAdapter(TSDataType.INT32, false, false);
+    EncodingAnalysis analysis =
+        adapter.analyze(
+            ByteBuffer.wrap(encodeRleInt(values)), identity, SegmentPolicy.oneNaturalUnit());
+    int[][] ranges = {{0, 7}, {18, 43}, {80, 99}, {190, 225}, {499, 512}};
+    QueryIntent.Builder intent = QueryIntent.builder(0);
+    // The extractor normalizes caller order before cropping encoded columns.
+    for (int i = ranges.length - 1; i >= 0; i--) {
+      intent.addLogicalRange(ranges[i][0], ranges[i][1]);
+    }
+    try (FileCryptoContext context = context(new InMemorySecureTelemetry())) {
+      AuthenticatedEncodingPageCodec codec = new AuthenticatedEncodingPageCodec(context);
+      ByteBuffer sealed =
+          seal(
+              codec,
+              analysis,
+              identity,
+              TSEncoding.RLE,
+              TSDataType.INT32,
+              12_000,
+              LeakageMode.STRICT);
+      int directoryLength = directoryLength(sealed);
+      AuthenticatedPageQueryExecutor executor =
+          new AuthenticatedPageQueryExecutor(context, SecureTelemetry.NONE);
+      for (AuthenticatedQueryExecutionMode mode :
+          new AuthenticatedQueryExecutionMode[] {
+            AuthenticatedQueryExecutionMode.SEGMENT_AEAD_ALL,
+            AuthenticatedQueryExecutionMode.SEGMENT_AEAD_SELECTIVE
+          }) {
+        AuthenticatedSegmentContainer container =
+            sparseContainer(codec, sealed, identity, directoryLength);
+        AuthenticatedPageQueryExecutor.QueryResult result =
+            executor.executeSegmented(
+                container,
+                intent.build(),
+                adapter,
+                TSDataType.INT32,
+                selection -> install(codec, sealed, directoryLength, container, selection),
+                mode,
+                QueryExecutionTelemetry.NONE);
+        int output = 0;
+        long[] positions = result.getLogicalPositions();
+        for (int[] range : ranges) {
+          for (int position = range[0]; position < range[1]; position++) {
+            assertEquals(position, positions[output]);
+            assertEquals(values[position], result.getColumn().getInt(output++));
+          }
+        }
+        assertEquals(output, result.getColumn().getPositionCount());
+      }
+    }
+  }
+
+  @Test
   public void testAllAndSelectiveUseTheSameSegmentedCiphertextLayout() throws Exception {
     int[] values = new int[512];
     for (int i = 0; i < values.length; i++) {

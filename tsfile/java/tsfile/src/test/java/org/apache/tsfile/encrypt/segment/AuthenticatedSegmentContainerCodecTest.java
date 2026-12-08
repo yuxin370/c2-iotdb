@@ -42,6 +42,26 @@ public class AuthenticatedSegmentContainerCodecTest {
   private static final byte[] MEASUREMENT = repeated(32, (byte) 0x5A);
 
   @Test
+  public void testUnorderedNestedRangesPreserveSelectionAndDependencies() {
+    try (FileCryptoContext context = context(ROOT_DEK)) {
+      SegmentDirectory directory = fixture(context).directory;
+      SegmentSelection selection =
+          new AuthenticatedSegmentSelector()
+              .select(
+                  directory,
+                  QueryRequirement.builder()
+                      .addLogicalRange(4, 5)
+                      .addLogicalRange(0, 2)
+                      .addLogicalRange(0, 1)
+                      .build());
+      assertTrue(selection.includesOrdinal(0));
+      assertTrue(selection.includesOrdinal(1));
+      assertFalse(selection.includesOrdinal(2));
+      assertTrue(selection.includesOrdinal(3));
+    }
+  }
+
+  @Test
   public void testStrictAndPerformanceRoundTripWithDigestPreflight() {
     for (LeakageMode mode : LeakageMode.values()) {
       try (FileCryptoContext context = context(ROOT_DEK)) {

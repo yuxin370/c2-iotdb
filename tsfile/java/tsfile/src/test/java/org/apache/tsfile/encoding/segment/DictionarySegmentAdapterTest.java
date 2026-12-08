@@ -114,6 +114,44 @@ public class DictionarySegmentAdapterTest {
   private static final int NONCE_DOMAIN = 0x4d350001;
 
   @Test
+  public void testSharedDictionarySurvivesDependencyCloseAndIsIsolatedAcrossPages()
+      throws Exception {
+    DictionarySegmentAdapter adapter = new DictionarySegmentAdapter(TSDataType.TEXT, false);
+    List<Column> columns = new ArrayList<>();
+    for (int page = 0; page < 2; page++) {
+      List<Binary> values = new ArrayList<>();
+      addRepeated(values, binary("first-" + page), 20);
+      addRepeated(values, binary("second-" + page), 20);
+      addRepeated(values, binary("first-" + page), 20);
+      PageIdentity identity = identity(page, 0);
+      EncodingAnalysis analysis =
+          adapter.analyze(
+              ByteBuffer.wrap(encode(values)), identity, SegmentPolicy.oneNaturalUnit());
+      try (FileCryptoContext context = context(null)) {
+        AuthenticatedEncodingPageCodec codec = new AuthenticatedEncodingPageCodec(context);
+        AuthenticatedSegmentContainer opened =
+            codec.open(seal(codec, analysis, identity, TSDataType.TEXT, 1000), identity);
+        columns.add(
+            codec.openColumns(
+                opened,
+                new AuthenticatedSegmentSelector().selectAll(opened.getDirectory()),
+                adapter,
+                TSDataType.TEXT));
+      }
+    }
+    for (int page = 0; page < 2; page++) {
+      Column column = columns.get(page);
+      assertEquals(60, column.getPositionCount());
+      for (int i = 0; i < 60; i++) {
+        assertEquals(
+            binary((i >= 20 && i < 40 ? "second-" : "first-") + page), column.getBinary(i));
+      }
+      // Repeated IDs in independently authenticated runs share the owned dictionary values.
+      org.junit.Assert.assertSame(column.getBinary(0), column.getBinary(40));
+    }
+  }
+
+  @Test
   public void testLogicalRangeLoadsTransitiveMapAndPrefixAndPreservesRun() throws Exception {
     List<Binary> values = new ArrayList<>();
     addRepeated(values, binary("alpha"), 20);

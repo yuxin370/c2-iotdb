@@ -22,6 +22,7 @@ package org.apache.tsfile.encrypt.segment;
 import org.apache.tsfile.compress.ICompressor;
 import org.apache.tsfile.compress.IUnCompressor;
 import org.apache.tsfile.file.metadata.enums.CompressionType;
+import org.apache.tsfile.read.telemetry.QueryExecutionTelemetry;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -67,7 +68,12 @@ public final class SegmentCompressionFrame {
   }
 
   static byte[] open(
-      ByteBuffer encodedFrame, CompressionType compressionType, FileCryptoContext context) {
+      ByteBuffer encodedFrame,
+      CompressionType compressionType,
+      FileCryptoContext context,
+      QueryExecutionTelemetry queryTelemetry) {
+    boolean measured = queryTelemetry != QueryExecutionTelemetry.NONE;
+    long startNanos = measured ? System.nanoTime() : 0;
     if (encodedFrame == null
         || compressionType == null
         || compressionType == CompressionType.UNCOMPRESSED
@@ -93,6 +99,10 @@ public final class SegmentCompressionFrame {
               .uncompress(compressed, 0, compressed.length, raw, 0);
       if (produced != rawLength) {
         malformed();
+      }
+      if (measured) {
+        queryTelemetry.recordOuterDecompression(
+            compressed.length, rawLength, System.nanoTime() - startNanos);
       }
       opened = true;
       return raw;
