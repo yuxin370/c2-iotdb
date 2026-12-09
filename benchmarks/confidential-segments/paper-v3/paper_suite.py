@@ -17,7 +17,7 @@ import time
 
 from run_qt4 import cluster, configure, digest, invoke, save
 from suite_build import build, ROOT, DEPS
-from workloads import HERE, REAL, jobs
+from workloads import HERE, REAL, HC_CASES, HC_PROFILES, hc_jobs, jobs
 from suite_report import summarize, regular, selective
 
 PROFILES = json.loads((HERE.parent / "formal_variants.json").read_text())["profiles"]
@@ -28,7 +28,11 @@ DATA = Path.home() / "c2-repro-inputs/datasets"
 FORMAL = ROOT / "results/qt4-predicate/formal-100m"
 
 
-def plan():
+def selected_jobs(args):
+    return hc_jobs(args.hc_cases) if getattr(args, "hc_cases", None) else jobs()
+
+
+def plan(matrix=None):
     special = {
         "qt1": {"outputs": ["fig13", "fig14"], "layouts": ["Page", "SegmentAll", "Fixed"],
                         "sql_cases": "4 window sizes x 3 starts plus payload-forcing full AVG(v+1)"},
@@ -39,7 +43,8 @@ def plan():
         "correctness": {"outputs": ["table8"], "cases": ["QT5 rows/nulls/deletions", "scoped reads",
                                                                         "integrity", "nonce history", "crash/recovery"]},
     }
-    return [dict(dataclasses.asdict(j), special=special.get(j.name)) for j in jobs()]
+    return [dict(dataclasses.asdict(j), special=special.get(j.name))
+            for j in (jobs() if matrix is None else matrix)]
 
 
 def estimate():
@@ -63,7 +68,8 @@ def read_jsonl(path):
 
 def profile_options(name):
     config = {"Plain": "CompressIoTDB", "NoLate": "CompressIoTDB-NoLate", "NoHint": "HintIndex-disabled",
-              "IoTDB-Page": "IoTDB", "Uncompressed": "Uncompressed", "IoTDB": "IoTDB"}.get(name, "IoTDB" if name.startswith("IoTDB-SmallPage") else "CompressIoTDB")
+              "IoTDB-Page": "IoTDB", "Uncompressed": "Uncompressed", "IoTDB": "IoTDB",
+              "IoTDB-NoLate": "IoTDB-NoLate"}.get(name, "IoTDB" if name.startswith("IoTDB-SmallPage") else "CompressIoTDB")
     return " ".join("-D" + k + "=" + str(v).lower() for k, v in PROFILES[config]["system_properties"].items())
 
 
@@ -87,9 +93,12 @@ def preflight(args, tools_only=False):
     required = [args.dist / "sbin/start-datanode.sh", args.dist / "sbin/start-confignode.sh",
                 args.dist / "sbin/start-cli.sh", *[args.m2 / f for f in DEPS]]
     if not tools_only:
-        required.append(args.formal / "manifest.tsv")
-        required.extend(args.data / "generated-paper-v3/qt5" / name for name in ("setup.sql", "query.sql", "expected.csv"))
-        for name in REAL:
+        datasets = {j.dataset for j in selected_jobs(args)}
+        if "formal" in datasets:
+            required.append(args.formal / "manifest.tsv")
+        if "faults" in datasets:
+            required.extend(args.data / "generated-paper-v3/qt5" / name for name in ("setup.sql", "query.sql", "expected.csv"))
+        for name in datasets & REAL.keys():
             required.extend(p for p, _ in real_files(args.data, name))
     for p in required:
         if not p.is_file():
@@ -142,7 +151,7 @@ class Runner:
                 stream.write(json.dumps(list(map(str, args))) + "\n")
         self.call(PRIVATE_FILES, "batch", path, log=folder / "files.log")
 
-    def profile(self, j, name, group):
+    def profile(self, j, name, group, previous=None):
         folder = self.out / name
         folder.mkdir()
         protected = name in {"Page", "IoTDB-Page", "Adaptive", "SmallPage"} or name.startswith(("Fixed", "IoTDB-SmallPage"))
@@ -220,12 +229,18 @@ class Runner:
             catalog.write_text("".join(k + "\t" + j.queries[k] + "\n" for k in ids))
             # Reuse actual earlier responses as the timeout budget across all passes.
             history = []
-            prior = getattr(self.args, "timeout_history", {}).get(j.name)
+            prior = previous or getattr(self.args, "timeout_history", {}).get(j.name)
             if prior and (prior / name / "samples.jsonl").is_file():
                 if (prior / name / "queries.tsv").read_text() != catalog.read_text():
                     raise ValueError("Timeout history SQL differs from current workload")
                 source = folder / "prior-samples.jsonl"
-                shutil.copyfile(prior / name / "samples.jsonl", source)
+                logs = [prior / name / "samples.jsonl"]
+                if (prior / name / "prior-samples.jsonl").is_file():
+                    logs.insert(0, prior / name / "prior-samples.jsonl")
+                if previous is not None:
+                    for diag in sorted((prior / name).glob("diagnostic-*")):
+                        logs.extend(diag / (phase + ".jsonl") for phase in ("first", "subsequent"))
+                source.write_text("".join(path.read_text() for path in logs))
                 history.append(source)
             def jdbc(phase, path, output, timeout):
                 self.call("paper.bench.PaperJdbc", phase, url, path, output, timeout, *history,
@@ -290,7 +305,17 @@ class Runner:
             shutil.rmtree(raw / n)
 
     def measure(self, j, root):
-        if j.dataset == "formal":
+        if getattr(self.args, "hc_cases", None):
+            order = list(HC_PROFILES) + list(reversed(HC_PROFILES))
+            save(self.out / "run-order.json", order)
+            previous = {}
+            for index, name in enumerate(order):
+                block = self.out / "blocks" / str(index)
+                block.mkdir(parents=True)
+                print(f"{j.name}: block {index + 1}/{len(order)} {name}", flush=True)
+                Runner(self.args, block, self.tmp).profile(j, name, j.layouts[name], previous.get(name))
+                previous[name] = block
+        elif j.dataset == "formal":
             self.formal(j, root)
         elif j.dataset == "maintenance":
             self.maintenance(j)
@@ -470,6 +495,8 @@ class Runner:
 
 def run(args):
     preflight(args)
+    matrix = selected_jobs(args)
+    datasets = {j.dataset for j in matrix}
     metadata = json.loads((args.tools / "build.json").read_text())
     for name, value in metadata["sources"].items():
         if digest(ROOT / name) != value:
@@ -486,10 +513,10 @@ def run(args):
     args.scratch.mkdir(parents=True, exist_ok=True)
     with (args.output / ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        identity = {"tools": digest(args.tools / "build.json"), "timeout_seconds": args.timeout, "diagnostic_timeout_seconds": args.diag_timeout, "matrix": plan(),
-                    "formal_manifest": digest(args.formal / "manifest.tsv"), "data_root": str(args.data),
+        identity = {"tools": digest(args.tools / "build.json"), "timeout_seconds": args.timeout, "diagnostic_timeout_seconds": args.diag_timeout, "matrix": plan(matrix),
+                    "formal_manifest": digest(args.formal / "manifest.tsv") if "formal" in datasets else None, "data_root": str(args.data),
                     "real_manifest": digest(HERE.parent / "paper_dataset_manifest.json"),
-                    "qt5": {p.name: digest(p) for p in (args.data / "generated-paper-v3/qt5").iterdir() if p.is_file()},
+                    "qt5": {p.name: digest(p) for p in (args.data / "generated-paper-v3/qt5").iterdir() if p.is_file()} if "faults" in datasets else {},
                     "warmups": getattr(args, "warmups", 5), "measurements": getattr(args, "measurements", 15),
                     "java": subprocess.run(["java", "-version"], capture_output=True, text=True).stderr,
                     "host": os.uname().nodename, "kernel": os.uname().release,
@@ -505,7 +532,7 @@ def run(args):
         else:
             save(manifest, identity)
         failures = {}
-        for j in jobs():
+        for j in matrix:
             if j.name == "qt1" and "qt4" in failures:
                 failures[j.name] = "QT4 file preparation did not complete"
                 continue
@@ -542,7 +569,7 @@ def run(args):
         save(args.output / "failures.json", failures)
         if failures:
             raise RuntimeError("Incomplete run. See failures.json and per-job logs")
-        summarize(args.output, jobs())
+        summarize(args.output, matrix)
 
 
 def main():
@@ -554,6 +581,8 @@ def main():
     parser.add_argument("--port", type=int, default=18730)
     parser.add_argument("--diag-timeout", type=int, default=600, help="Timeout for untimed instrumentation passes")
     parser.add_argument("--timeout", type=int, default=60)
+    parser.add_argument("--hc-cases", nargs="+", choices=list(HC_CASES),
+                        help="Run only these HC cases, with four modes in forward/reverse blocks")
     args = parser.parse_args()
     for k, v in vars(args).items():
         if isinstance(v, Path):
@@ -561,10 +590,15 @@ def main():
     if min(args.timeout, args.diag_timeout) < 1:
         parser.error("--timeout must be positive")
     if args.command == "estimate":
-        print(json.dumps(estimate(), indent=2))
+        if args.hc_cases:
+            count = len(selected_jobs(args)) * len(HC_PROFILES) * 2
+            print(json.dumps({"jobs": len(selected_jobs(args)), "timing_blocks": count,
+                              "warmups": 5 * count, "timed_query_samples": 15 * count}, indent=2))
+        else:
+            print(json.dumps(estimate(), indent=2))
         return
     if args.command == "plan":
-        print(json.dumps(plan(), indent=2))
+        print(json.dumps(plan(selected_jobs(args)), indent=2))
         return
     if args.command == "check":
         preflight(args)
@@ -592,7 +626,7 @@ def main():
     if args.output is None:
         parser.error("--output required")
     if args.command == "summarize":
-        summarize(args.output, jobs())
+        summarize(args.output, selected_jobs(args))
         return
     if args.scratch is None:
         parser.error("--scratch required for temporary runtime storage")

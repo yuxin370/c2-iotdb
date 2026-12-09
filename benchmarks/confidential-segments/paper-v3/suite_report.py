@@ -1,5 +1,6 @@
 """Validate newly measured samples and export figure/table CSVs without accessing a database."""
 from collections import Counter, defaultdict
+from dataclasses import replace
 import csv
 import hashlib
 import json
@@ -8,7 +9,7 @@ from pathlib import Path
 import statistics
 import tempfile
 
-from workloads import jobs
+from workloads import HC_PROFILES, jobs
 
 
 def read_csv(path):
@@ -121,9 +122,44 @@ def counters(r):
 
 
 def regular(root, j, tables, folder=None, *, warmups=5, measurements=15):
+    directory = folder or root / j.name
+    if (directory / "blocks").is_dir():
+        order = json.loads((directory / "run-order.json").read_text())
+        if order != list(HC_PROFILES) + list(reversed(HC_PROFILES)):
+            raise ValueError("Unexpected HC block order")
+        references, measured, block_status = {}, defaultdict(list), defaultdict(list)
+        source_files = None
+        for index, profile in enumerate(order):
+            block = directory / "blocks" / str(index)
+            block_tables = defaultdict(list)
+            regular(root, replace(j, layouts={profile: j.layouts[profile]}), block_tables, block,
+                    warmups=warmups, measurements=measurements)
+            for row in block_tables["hc"]:
+                tables["hc-blocks"].append(dict(row, block=index))
+                block_status[profile, row["query"]].append(row["status"])
+            files = Counter(json.loads((block / profile / "files.json").read_text())["source"].values())
+            if source_files is not None and files != source_files:
+                raise ValueError("HC blocks loaded different plaintext files")
+            source_files = files
+            for sample in jsonl(block / profile / "samples.jsonl"):
+                if sample["status"] == "ok":
+                    ref = references.setdefault(sample["query"], sample)
+                    if not equivalent(ref, sample):
+                        raise ValueError("Different query results across HC blocks")
+                if sample["phase"] == "measured":
+                    measured[profile, sample["query"]].append(sample)
+        for (profile, query), statuses in block_status.items():
+            stats = timing(measured[profile, query])
+            if any(status != "ok" for status in statuses):
+                stats = {k: v for k, v in stats.items() if k not in ("mean_ms", "p95_ms", "sd_ms")}
+                stats["status"] = "timeout"
+            tables["hc"].append(dict(job=j.name, layout=profile, query=query, blocks=2,
+                                     rows_in_corpus=j.rows or None, repetition_pct=j.repeat if j.rows else None,
+                                     **stats))
+        return
     refs = {}
     ref_layout = {}
-    if j.dataset in ("WF", "AMPds", "SG", "LR", "CM"):
+    if "Page" in j.layouts and "IoTDB-Page" in j.layouts:
         d = folder or root / j.name
         a = json.loads((d / "Page/files.json").read_text())
         b = json.loads((d / "IoTDB-Page/files.json").read_text())
@@ -147,7 +183,7 @@ def regular(root, j, tables, folder=None, *, warmups=5, measurements=15):
         base = {"job": j.name, "layout": profile, "rows_in_corpus": j.rows or None, "repetition_pct": j.repeat if j.rows else None}
         storage = {"tsfile_bytes": sizes.get(".tsfile", 0), "required_sidecar_bytes": sum(sizes.values()) - sizes.get(".tsfile", 0),
                    "total_bytes": sum(sizes.values()), "embedded_auth_metadata_bytes": filemeta}
-        if j.dataset in ("WF", "AMPds", "SG", "LR", "CM"):
+        if j.dataset in ("WF", "AMPds", "SG", "LR", "CM") and not j.name.startswith("hc-"):
             if profile in ("Plain", "Uncompressed", "Light"):
                 tables["fig16a"].append(dict(base, **storage))
             if profile in ("Plain", "Page", "SmallPage", "Adaptive"):
@@ -192,7 +228,7 @@ def regular(root, j, tables, folder=None, *, warmups=5, measurements=15):
                     if not records:
                         raise ValueError(f"Missing telemetry {j.name}/{profile}/{k}")
                     r = records.pop(0)
-                    expected = (profile not in ("IoTDB", "IoTDB-Page", "Uncompressed") and not profile.startswith("IoTDB-SmallPage"), profile != "NoLate", profile != "NoHint")
+                    expected = (profile not in ("IoTDB", "IoTDB-NoLate", "IoTDB-Page", "Uncompressed") and not profile.startswith("IoTDB-SmallPage"), profile not in ("NoLate", "IoTDB-NoLate"), profile != "NoHint")
                     actual = tuple(r[k] for k in ("compressed_domain_execution_enabled", "late_decompression_enabled", "hint_index_enabled"))
                     if actual != expected or r["query_status"] != "SUCCESS":
                         raise ValueError(f"Actual settings/status mismatch {d}/{k}")
@@ -376,11 +412,11 @@ def summarize(root, selected_jobs=None):
             r["total_size_ratio"] = r["total_bytes"] / ref["total_bytes"]
             if base == "Plain":
                 r["non_auth_file_delta_bytes"] = r["tsfile_bytes"] - ref["tsfile_bytes"] - r["embedded_auth_metadata_bytes"]
-    for fig in ("fig7a", "fig7b", "fig9", "table4", "fig11", "fig12a", "sec6.4"):
+    for fig in ("fig7a", "fig7b", "fig9", "table4", "fig11", "fig12a", "sec6.4", "hc"):
         rows = tables[fig]
         baseline = {(r["job"], r["query"], r["layout"]): r.get("mean_ms") for r in rows}
         for r in rows:
-            for profile in ("IoTDB", "Plain", "Uncompressed", "NoHint"):
+            for profile in ("IoTDB-NoLate", "IoTDB", "NoLate", "Plain", "Uncompressed", "NoHint"):
                 ref = baseline.get((r["job"], r["query"], profile))
                 if ref and r.get("mean_ms"):
                     r["speedup_vs_" + profile] = ref / r["mean_ms"]

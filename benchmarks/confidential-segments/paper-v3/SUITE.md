@@ -4,6 +4,8 @@
 
 普通 JDBC 查询在同一数据集、配置、SQL 下累计三次超时后停止，包括正确性、预热、计时、混合负载和诊断阶段。未执行项记录 `skipped_timeout`，不填耗时；实际超时保留原始响应。混合负载一旦不完整，吞吐量留空。
 
+2026-12-09 的定向迭代已完成两项修复及最终版本的 600 个正式样本，结果见文末的 [最终版本四模式结果](#最终版本四模式结果)。定向复测使用下文的 `--hc-cases` 入口；下方无该选项的 `run` 命令仍用于全量复测。分析依据与补丁接受条件见 [HC 代码迭代与定向实验计划](#hc-代码迭代与定向实验计划2026-12-09)。
+
 ## 本机使用
 
 在仓库根目录执行以下命令可以查看矩阵、工作量和输入状态。这三个命令都离线运行。
@@ -29,6 +31,24 @@ python3 benchmarks/confidential-segments/paper-v3/paper_suite.py run \
 
 默认使用 JDK 21、Python 3.11+、`results/qt4-predicate/dist-measured`、`~/c2-repro-inputs/datasets` 和本机 Maven 缓存。可通过 `--dist`、`--data`、`--formal`、`--m2` 改位置。真实文件按仓库清单校验。在本机把结果和工作目录放在第二块 NVMe 上有足够空间同时保存当前组的输入、数据库文件和密文；工具按组释放临时副本。结果目录内保留重新打开图 13 密文所需的私有实验密钥。
 
+### HC 定向运行
+
+`--hc-cases` 选择 Q2、Q8、Q9、100M/50% VARIANCE、100M/90% VARIANCE，保持原 SQL 与数据规模。每项使用四种明文模式，顺序为 `IoTDB-NoLate, IoTDB, NoLate, Plain, Plain, NoLate, IoTDB, IoTDB-NoLate`；任意两种模式的相对顺序为 ABBA。每块重新启动私有实例，预热 5 次、正式测量 15 次，每种模式累计 30 个正式样本。诊断另起实例，保留首次/随后访问记录。
+
+```bash
+python3 benchmarks/confidential-segments/paper-v3/paper_suite.py plan \
+  --hc-cases Q2 Q8 Q9 variance50 variance90
+python3 benchmarks/confidential-segments/paper-v3/paper_suite.py run \
+  --hc-cases Q2 Q8 Q9 variance50 variance90 \
+  --dist /path/to/current-distribution --tools /path/to/matching-suite-tools \
+  --data /path/to/datasets --output results/hc-four-modes \
+  --scratch "$HOME/tmp/hc-four-modes"
+```
+
+可只选择部分 case；`check` 只要求选中数据集的输入，不要求图 13 或 QT5 文件。运行前用相同 `--dist`、新的 `--tools` 路径执行 `build`。定向运行不包含混合负载、认证转换或内存对象遍历。`tables/hc-blocks.csv` 保留每块结果，`tables/hc.csv` 汇总各模式并给出对其它模式的加速比；任一块超时就不导出该模式的完整均值。导出同时验证跨块输入文件、查询结果和实际执行开关。
+
+`IoTDB-NoLate` 关闭 HC 与 Late，`IoTDB` 只关闭 HC，`NoLate` 只关闭 Late，`Plain` 两者均开启。四项是同一修改版二进制的消融；其中 IoTDB 配置不等同于单独构建的原生上游。Fig7a 保留 Uncompressed 并加入这四项，累计设计收益和现代基线上的增量收益分别报告，不替换已有 IoTDB 数据。
+
 ## 按历史耗时排期
 
 上一级目录的 `run_paper_queue.py` 按已完成实验的耗时优先运行短任务，保留完整矩阵和结果校验，并保证 QT1 在 QT4 之后运行。历史耗时只用于排期，不作为本轮测量结果。参数见 `python3 benchmarks/confidential-segments/run_paper_queue.py --help`。
@@ -37,7 +57,7 @@ python3 benchmarks/confidential-segments/paper-v3/paper_suite.py run \
 
 | 章节 | 新一轮产生的结果 |
 |---|---|
-| §6.2，图 7 | 五个真实集的 Q1–Q10，四种明文和四种含认证对照的配置。IoTDB 基线使用同一发行包关闭压缩域执行。两个整页基线复用并核验相同密文。输出每查询的延迟、波动及整体几何平均加速比。 |
+| §6.2，图 7 | 五个真实集的 Q1–Q10，五种明文和四种含认证对照的配置。IoTDB 基线使用同一发行包关闭压缩域执行；新增 IoTDB-NoLate 同时关闭延迟解压缩。两个整页基线复用并核验相同密文。输出每查询的延迟、波动及整体几何平均加速比。 |
 | §6.3，图 8–11、表 4 | 五档实测相邻重复率；十万至十亿行规模；十档时间选择率；四个规模的认证查询。图 8 使用两个 JDBC 连接并发运行 QT1–QT3，以每类成功返回的非空值点数除以整批墙钟时间。QT3 返回表达式结果并消费全部行。图 10 保持 QT1 窗口为 8,192 行，QT4 候选窗口为数据的 0.1%，其中 1% 命中；分别记录新 DataNode 的首次访问与随后访问。 |
 | §6.4，图 12、表 5、Ts_2Diff | 只切换 HintIndex 的成对查询，记录查找和遍历步数。用五列 VARIANCE 分解读取器构建、扫描和算子工作；同一 SQL 另开一轮测量返回值列的对象大小，按对象身份去重，报告完成查询所构建的值列总量。Ts_2Diff 有单独的表达式聚合和执行路径记录。 |
 | §6.5，图 13–15 | 图 13 使用原一亿行输入和本轮新制备的密文，三种布局、四档窗口加全域、五档值选择率及两种命中分布。控制实验使用 AVG(v+1) 迫使聚合访问载荷，逐列核对独立预期值。图 14 导出选择性查询与全扫描的阶段计时。图 15 比较三种编码、三档固定段长、三档小页、整页与自适应布局；记录实际单元大小、认证字节及依赖。另用同一密文强制读全候选段，比较实际多打开的单元和载荷字节。 |
@@ -54,6 +74,157 @@ python3 benchmarks/confidential-segments/paper-v3/paper_suite.py run \
 
 ## 预计机器时间
 
-全量矩阵有 35 个实验组、502 组串行查询和 60 组混合吞吐观测。共 2,810 次预热和 8,430 次正式查询；表 7 另有 80 个布局轮次、380 次维护操作，此外还有文件制备、完整回读、诊断与故障验证。
+全量矩阵有 35 个实验组、512 组串行查询和 60 组混合吞吐观测。共 2,860 次预热和 8,580 次正式查询；表 7 另有 80 个布局轮次、380 次维护操作，此外还有文件制备、完整回读、诊断与故障验证。
 
-单机串行排期可先按 **3–8 天**。这个区间假设 10,040 次串行查询平均每次占 10–30 秒（约 28–84 小时），80 个维护轮次平均每轮 15–45 分钟（约 20–60 小时），其余工作预留 12–48 小时。这些是假设值，用来安排机器。正式开始前没有本机十亿行全套查询和整套恢复操作的实测均值。每个完成组的 `complete.json` 记录实际墙钟时间，可据此更新排期。
+单机串行排期可先按 **3–8 天**。这个区间假设 10,240 次串行查询平均每次占 10–30 秒（约 28–85 小时），80 个维护轮次平均每轮 15–45 分钟（约 20–60 小时），其余工作预留 12–48 小时。这些是假设值，用来安排机器。正式开始前没有本机十亿行全套查询和整套恢复操作的实测均值。每个完成组的 `complete.json` 记录实际墙钟时间，可据此更新排期。
+
+## HC 代码迭代与定向实验计划（2026-12-09）
+
+### 已核对的结果与结论边界
+
+归档分析对象为 `results/latest-results-20261208`，修复基线为 `f726cb3`，本地旧 CompressIoTDB 为 `8289838`。以下归档核对先于性能修复；本轮数据库实测见文末。保留当前统一列接口和认证存储，分别验证 HC 执行收益与 EASA 认证收益。
+
+正式均值重算如下，变化为 `Plain / IoTDB - 1`，负值表示 Plain 更快：
+
+| 工作负载 | IoTDB / s | Plain / s | 延迟变化 | 每格正式样本 |
+|---|---:|---:|---:|---:|
+| Q2 | 0.155 | 0.240 | +54.8% | 15 |
+| Q7 | 17.653 | 22.600 | +28.0% | 15 |
+| Q8 | 14.636 | 18.682 | +27.6% | 15 |
+| Q9 | 5.259 | 3.644 | −30.7% | 15 |
+| Q10 | 5.389 | 3.705 | −31.3% | 15 |
+| 100M VARIANCE，10% 相邻重复率 | 19.721 | 13.513 | −31.5% | 15 |
+| 100M VARIANCE，30% 相邻重复率 | 20.779 | 14.697 | −29.3% | 15 |
+| 100M VARIANCE，50% 相邻重复率 | 22.902 | 14.344 | −37.4% | 5 |
+| 100M VARIANCE，70% 相邻重复率 | 19.105 | 17.747 | −7.1% | 15 |
+| 100M VARIANCE，90% 相邻重复率 | 13.720 | 14.275 | +4.0% | 5 |
+
+Q1–Q8 的明文正式样本来自 `c2-fixed-20261205`，Q9/Q10 来自 `c2-paper-layout-RwOQMTHE`；VARIANCE 的 50%/90% 来自 `c2-paper-repeat-20261208`，其余三档来自 `c2-paper-readopt-20261207`。不能把结果包日期当作全部样本的源码版本，也不能将跨批次重复率曲线直接当作同一构建的因果消融。
+
+采纳“执行引擎迁移后需要重新定位 HC 开销”的判断，但对原因与优先级作以下修正：
+
+1. **新版基线增强成立，贡献大小未定。** `upstream-baseline` 已有 `LazyLoadPageData`；当前 NoLate 开关在 chunk reader 中提前 `preload` 页数据。它控制页加载/外层解压时机，与保留 RLE 等轻量编码不是同一个因素。现有源码只能证明能力重叠，不能量化它解释了多少历史加速比差异，也不能认定为首要退化原因。
+2. **当前 IoTDB 配置不是独立原生上游发行包。** 它是同一 C² 构建关闭 HC。`VarianceAccumulator.addInput()` 对普通数组列也调用 `CompressedColumnAggregationUtils.summarize()`；因此两侧共用通用摘要算法。原生上游与当前 fork 的 HC-off 需要单独比较。任何摘要优化都要同步复测 HC-off，不能只优化 Plain 后沿用旧基线。
+3. **RLE 加权聚合已经存在。** `forEachValue()` 对一个常量游程只调用一次 consumer，并传递选中数量；一次摘要调用共享一个 `NumericSummary`，不是每个 pattern 新建一个 summary。SUM/AVG 已有只计算 sum/count 的入口。VARIANCE 使用的通用入口还维护它不需要的 sum/extreme，这是可局部优化的候选；递归、lambda 和类型分派是否为热点需要 profiler 验证。
+4. **切片重建成立，端到端影响待测。** `SegmentedColumn.getRegion()` 的完整范围已直接返回自身，其余范围重建 segment 列表和 offsets。`SegmentedColumnBuilder` 已有相邻 pending range 合并及部分 RLE 合并，但仍会展开 segmented 结构。仅增加一个 O(1) view 不保证下游 append/build 也变成 O(1)。新独立 view 类型还可能绕过现有 `instanceof SegmentedColumn` 分支。
+5. **现有 HintIndex 图不能作为有效性证据。** Fig12a 的 Plain/NoHint、QT1/QT2 两次诊断中，`paper_cursor_lookups` 和 `paper_cursor_traversal_steps` 全为零，尚无机制触发证据。当前 `cursor(false)` 是从头线性寻找，而非普通 getter 的二分查找；其差异包含搜索算法变化。需要分别报告历史“从头找”对照与“二分、不复用 hint”对照，不能混称为同一个消融。
+6. **阶段计时定位方向有用，但不是完整算子剖析。** `Instrument` 的 operator 只覆盖 `TreeAggregator` 的四类方法；过滤、表达式及其它工作可能记入 scan 或未覆盖部分。`PaperProbe` 汇总各线程方法耗时，不是端到端墙钟分解。记录还区分首次与随后访问：例如 Q6 随后访问的 scan 为 IoTDB 23.03 ms、Plain 16.40 ms，与首次访问的方向不同。Q7/Q8 扫描较慢是优先调查线索，不能据单次诊断断言每个聚合内核都退化。
+7. **相邻重复率不等于可批量计算的 RLE 覆盖率。** 当前编码器 `RLE_MIN_REPEATED_NUM = 8`，大量短重复可能进入 bit-packed pattern。Sensor 的数值范围也随规模和重复率变化，会改变位宽、FLOAT 转换和压缩成本。统计实际 constant-run 覆盖率和 run 长度比仅报告相邻重复率更直接。
+
+QT1 数值方面，从当前 `PaperFiles.Sensor`/`number()` 独立重放 `[3127, 3127+8192)`，先执行 DOUBLE 的 `v+1`，再用 `BigDecimal` 精确求和。12 组记录的 60 个 AVG 转为 DOUBLE 后与 `numeric_checks.csv` 全部相等。第一列分别为 −985270.6123046875、−9985517.54699707、−132862216.99609375、−16229997905313792。当前生成器源文件哈希与 12-07、12-08 的 `build.json` 一致；归档缺少 12-05 和 layout 批次的对应 build 文件，且尚未重开全部实际输入。因此可排除“大数本身证明聚合错误”的判断，正式关闭待核查标记仍需按样本来源核对旧构建与输入身份。本计划不改写历史样本或核查状态。
+
+### 第一轮：五个工作负载，先得到当前版本的可解释对照
+
+| 工作负载 | 选择目的 | 重点定位 |
+|---|---|---|
+| Q2 / WF | 窗口查询明显退化 | 切片覆盖的 segment 数、append/build、过滤与表达式 |
+| Q8 / LR | 真实集扫描退化 | 页读取、FLOAT 转换、NULL/选择处理、构列与分配 |
+| Q9 / CM | 已有收益的正对照 | 保留扫描与聚合收益，比较真实编码构成 |
+| 100M、50%、五列 VARIANCE | 扫描变快而聚合阶段较慢 | 常量/packed 路径、摘要计算、实际 mask 形态 |
+| 100M、90%、五列 VARIANCE | 聚合较快而端到端反慢 | 扫描/构列成本，检验“重复率越高必然越快”的假设 |
+
+使用当前提交重新构建的同一发行包，先比较 IoTDB（HC off）与 Plain（HC on），两侧 Late on。每个数据集复用字节一致的明文 TsFile 和相同 SQL，沿用 JDK 21、DataNode 2G、ActiveProcessorCount=4；保持相同 CPU/NUMA 绑定与后台负载条件。ActiveProcessorCount 不是 CPU 绑核，2G 也不等于整台服务器内存。当前副本只用于定向复测，旧归档继续保留原批次标签。
+
+每个工作负载先运行一组 ABBA，每个块独立启动、预热 5 次、测量 15 次；每侧累计 30 个正式样本。确认结果及热点后，再加一组 BAAB，每侧累计 60 次，用作候选补丁的确认。预热轨迹不稳定时，两侧一起延长预热，重新采样。报告正式均值、标准差、各块均值及配对比值；有足够独立块后报告以块为单位的置信区间，不把同一进程内全部样本视为独立实验。原包的 5/15 次样本不并入新样本。进程首次访问另列，不能称为磁盘冷缓存。
+
+正式延迟使用无诊断改写的发行包。诊断另开实例，在相同预热条件下采集 JFR 的执行/分配采样及 GC 数据，并复用 `Instrument`/`PaperProbe`，只增加定位当前假设所需的批量计数：
+
+- 每类实际输入 Column 的次数；常量游程覆盖的逻辑点数、run 数和长度分布；packed 点数；每 TsBlock 的 segment 数。
+- `getRegion`/`subColumn` 次数及覆盖的 segment 总数，`appendRange` 合并与展开次数；顺序 fallback 的 getter/游标调用量。
+- `ValuePageReader` 的 package 路径与逐行路径次数及原因；FLOAT uniform-conversion 检查工作量；实际传入聚合的 null bitmap、非空 bitmap、有序 positions 的分布。
+- 现有 phase 时间、读取/解压字节和 GC；总分配量通过 JVM 分配计数或合适 profiler 获取，JFR 分配采样用于归因。`paper_unique_value_column_bytes` 是值列对象统计，不能充当全部分配量或堆峰值。
+
+计时轮之间保持串行，避免互相争用资源；离线结果解析和独立正确性检查可以并行。详细计数只用于诊断构建，不加入生产逐位置遥测。
+
+### 代码迭代顺序与接受条件
+
+每个补丁先跑相关已有测试，再对其目标工作负载做 ABBA。比较“旧 Plain / 新 Plain”和“新 HC-off / 新 Plain”，防止共享路径优化被全部归因于 HC。没有可重复收益或真实热点依据的候选不进入下一轮累积版本。
+
+| 顺序 | 最小改动与位置 | 接受条件 |
+|---|---|---|
+| C0：定向运行与基线 | 在现有 `paper_suite.py`/`workloads.py` 增加五项定向矩阵和明确的块顺序，复用 `Runner.profile`、JDBC、正确性与现有构建身份记录；不新建通用 benchmark 框架 | 实际只运行选中 SQL/布局，不带入 fig8 混合负载或认证转换；打印计划与实际运行一致；同一输入完成当前 HC on/off 对照 |
+| C1：扫描热点 | Q8 的 JFR 实际指向重叠页合并：`TsBlockAlignedRowIterator.currentValue()` 对 segmented 值重复定位。改为每个迭代器持有独立 Cursor，每行只定位一次，再检查 NULL 并读取值 | 跨 segment 的 NULL、独立迭代器、reset、reverse 和已返回行均正确；Q2/Q8 端到端下降，原有收益负载无可重复退化 |
+| C2：轻量切片 | 若 Q2/扫描 profile 确认切片热点，优先在现有 `SegmentedColumn` 内表达共享 segments/offsets 的范围，避免另增不被已有分派识别的 Column 类型；与 builder 的展开分别测量 | 覆盖嵌套切片、首尾截断、空范围、NULL、reverse、setNull、setPositionCount、cursor 布局变化、copy 独立性和编码往返；正确报告共享后保留的内存；切片分配下降且真实窗口查询获益 |
+| C3：聚合内核 | 已试做只维护 count/mean/M2、在遍历外选择类型的 VARIANCE 原型；100M/50% ABBA 未显示收益，已撤回。更进一步的专用内核须有实际热点依据 | HC-off 与 HC-on 同时测试；维持稳定的中心矩合并，不改成易消减的 sum-of-squares 公式；覆盖常量、混合片段、NULL、选择、极大值与样本/总体方差 |
+| C4：紧凑 RLE 表示 | 只有 C1–C3 后 run 包装对象仍占主要分配/CPU，才在 decoder/builder 内引入紧凑 pattern 存储；限制在内存执行表示，复用统一接口与现有序列化边界 | 证明过滤、表达式、聚合、切片和 TsBlock 编码往返均保持正确与压缩路径；不改认证粒度、文件格式或增加格式迁移；减少实际包装分配并改善端到端延迟 |
+| 按热点追加：Bitmap / Cursor | 非空 bitmap 热时先按已有 byte[] 做带边界掩码的 popcount，避免每次 has/count 重扫；只有热点顺序 fallback 才改用局部 cursor | 不为每个 bitmap 默认建立 prefix index；全选常量时间仅在选择信息已知时成立；游标用量与查找工作确实下降，数值、NULL 和位置顺序不变 |
+
+相关测试复用 `SegmentedColumnTest`、`SegmentedColumnEncoderTest`、`FloatDecoderTest`、`IntRleDecoderTest`、`LongRleDecoderTest` 和 `CompressedColumnAggregationUtilsTest`，按补丁涉及的行为添加代表性用例；再做目标 SQL 的结果对照。浮点聚合使用独立预期值与事先约定的绝对/相对误差，不能只靠不同布局之间相等。单次聚合顺序变化也不要求浮点逐 bit 相同。
+
+不预先承诺恢复历史 53.4% 吞吐提升。当前证据不足以决定每页的自适应执行阈值；动态选择普通/压缩表示、全链路过滤融合及全局 prefix-rank 索引暂不实现。若实际需要，先测其构建成本和收益，再作为独立补丁，不以新增框架替代热点修复。
+
+### 随后的消融与论文复测
+
+**Late × HC：** 在同一当前构建、同一编码文件上补齐四格。B0 为 HC off / Late off，B1 为 off / on，B2 为 on / off，B3 为 on / on。B1 对应 IoTDB，B2 对应 NoLate，B3 对应 Plain，B0 是新增实验配置。当前运行器对未知 profile 有默认映射，不能只传一个新名字，必须显式接线并核查启动参数与遥测。以 Q2/Q8 和强制读取载荷的窗口聚合作为定向负载，分别报告 `T(B1)/T(B3)`、`T(B0)/T(B2)` 的 HC 效应，以及 `T(B0)/T(B1)`、`T(B2)/T(B3)` 的 Late 效应与交互；全扫描 VARIANCE 作为对照，避免将提前/延后解压的阶段转移误作工作量减少。
+
+**HintIndex：** 保留旧图作为历史数据；新实验选择实际调用 cursor 的查询，先证明 `lookups > 0`，检查没有统计信息直接回答而绕过载荷。二分/no-hint 与局部 hint 使用相同数据、计划和查找序列；若保留从头线性找的旧消融，单独命名。增加查询表达式以强制载荷时使用新的查询 ID，不能悄悄修改原 QT1/QT2 的定义。
+
+**新旧引擎：** 先用 Q8 和 100M/50% VARIANCE 核对新版原生 `upstream-baseline` 与同版 fork HC-off 的差异，再安排旧 IoTDB 1.3.3 / CompressIoTDB 的同机器对照。旧版两侧、新版两侧分别共享各自可读取的相同物理文件；跨代保持逻辑输入、SQL、结果消费和资源协议一致，同时报告物理编码/页边界及 JVM 的差异。新版应同时列出原生上游、fork HC-off、fork HC-on 三项，不将当前 IoTDB 标签直接代作原生上游。历史复现服务于解释跨代差异，不作为当前小补丁开发的前置条件。
+
+**合成输入：** 现有 Sensor 保留用于当前回归和极值正确性验证；另建数值范围固定、同种子、相邻重复率可控的性能对照，报告实际 RLE 覆盖率、run 分布、bit width、FLOAT 转换模式、页/块大小。普通幅值与极端幅值分开列示。该对照不覆盖旧输入，也不与原 VARIANCE 曲线合并。
+
+**扩大范围：** 候选通过五项定向实验后，复测 Q1–Q10、100M 五档重复率 VARIANCE、原 QT1–QT3 和新的有效 Hint/Late 消融。补齐 50%/90% 的统一预热和正式次数；无需一开始重跑十亿行、生命周期或故障矩阵。涉及共享列表示时运行已有认证/多编码正确性回归，再用同一最终构建比较 Plain/Page/SegmentAll/Selective，独立报告 HC 与认证成本。之后再按完整矩阵重测确实受此次代码变化影响的论文结果。
+
+上述 C0 已通过 `--hc-cases` 实现固定五项负载的选择与四模式对称顺序；旧 ABBA shell 脚本仍绑定专门的认证运行时。
+
+### 本轮已完成的修复与实测
+
+结果位于 [`results/hc-iteration-20261209`](../../../results/hc-iteration-20261209)。旧 `latest-results-20261208` 未修改。使用 JDK 21、DataNode 2G、ConfigNode 1G、ActiveProcessorCount=4，统一绑定 CPU 8–11；本轮计时串行执行，沿用主机文件缓存。每块独立重启，5 次预热、15 次正式测量。不同阶段的样本不合并。
+
+**第一项引擎改动是局部游标。** Q8 基线 JFR 的 16,971 个执行样本中，`PriorityMergeReader.nextTimeValuePair` 的栈覆盖率为 38.39%，`TsBlockAlignedRowIterator.currentValue` 为 30.03%，`SegmentedColumn.getSegmentIndex` 的叶子占比为 5.48%。这些比例有嵌套，不能相加。实际热点是重叠页合并中的逐行读取，未发现足以优先重写切片表示的证据。迭代器现在为 segmented 值列持有独立 Cursor，合并 NULL 判断和取值所需的定位；返回行仍是独立快照。没有改变列表示、文件格式或认证粒度。
+
+第一轮 ABBA 的 B 包同时含游标修复和待评估的 VARIANCE 轻量摘要原型。Q2/Q8 是 AVG 查询，不经过 VARIANCE 入口；各侧 30 次正式样本的结果为：
+
+| 查询 | 修复基线 Plain / s | 候选 Plain / s | 延迟变化 |
+|---|---:|---:|---:|
+| Q2 | 0.238231 | 0.183356 | −23.0% |
+| Q8 | 17.432805 | 15.080423 | −13.5% |
+| Q9 | 3.703025 | 3.703656 | 基本持平 |
+| 100M/50% VARIANCE | 14.198596 | 14.676932 | +3.4% |
+
+VARIANCE 原型虽通过数值单测，但未显示稳定的端到端收益，已全部撤回。最终包仅与基线的 TsFile JAR 不同。仅游标版本又完成了 100M/50% 的独立 ABBA：基线 14.557592 s、仅游标版本 14.326356 s，数值一致，没有观察到可重复回退；这一小幅差异不作为聚合内核加速的证据。`abba-*.csv` 属于第一轮原型，`cursor-abba-*.csv` 属于仅游标版本，不混用两者。
+
+**仅游标版本的四模式结果。** Q2 通过正式 `paper_suite.py --hc-cases Q2` 完成全部八块和独立诊断；另外四项复用已加载的私有文件运行相同的正反块顺序。每项、每种配置均为两个进程块、30 个正式样本，共 600 个正式样本，零超时。检查了实际开关、各模式查询结果、同一实验内的文件身份；两组 100M 输入均在制备时完成全量回读。汇总见 [`cursor-four-modes.csv`](../../../results/hc-iteration-20261209/cursor-four-modes.csv)，各块均值仍保留在 `suite-Q2/tables/hc-blocks.csv` 和 `cursor-ablations-blocks.csv`。
+
+| 查询 | IoTDB-NoLate / s | IoTDB / s | C²-NoLate / s | Plain / s | Plain 相对 IoTDB |
+|---|---:|---:|---:|---:|---:|
+| Q2 | 0.165 | 0.161 | 0.195 | 0.184 | +14.3% |
+| Q8 | 13.020 | 13.506 | 14.658 | 14.532 | +7.6% |
+| Q9 | 5.278 | 5.306 | 3.674 | 3.696 | −30.3% |
+| 100M/50% VARIANCE | 18.228 | 19.606 | 14.013 | 14.332 | −26.9% |
+| 100M/90% VARIANCE | 13.657 | 13.502 | 14.098 | 14.068 | +4.2% |
+
+表中 IoTDB 是同一 fork 关闭 HC，不是另行编译的原生上游。Q2 的 Plain 诊断每次记录 1,702,139 次 cursor 定位、1,862,494 个查找步骤，证明新增调用路径确实被使用；这不改变旧 Fig12a 的零 cursor 记录。Q2/Q8 的代码改进有效，但尚未消除相对 HC-off 的差距；Q9 和 50% VARIANCE 保留明显 HC 收益，90% VARIANCE 仍略慢。不能据这些结果认定“新版基线吸收 Late 收益”是主要原因，更不能用 IoTDB-NoLate 替换 IoTDB 来放大结论。
+
+小幅 Late 差异须谨慎解释：例如 50% VARIANCE 的两个 IoTDB-NoLate 块为 19.345 s 和 17.112 s，块间变化大于部分配置间差异。此轮用于筛选代码和识别问题；论文最终估计应增加独立块并检查预热轨迹，不能用进程内的 30 个样本替代 30 次独立实验。`build-baseline.json`、`build-prototype.json`、`build-cursor.json`、`build-final.json` 保存已有构建工具记录的 JAR 与基准工具源码身份，分别对应基线、已撤回原型、仅游标版本和含下面第二项修复的最终包。
+
+**第二项修复是编码分类集合复用。** 针对 90% 的残留退化，使用仅游标版本独立采集 JFR（12,561 个执行样本）。`ColumnEncodingClassifier.collect` 的栈覆盖率为 7.95%；分配采样中还出现大量 HashSet、HashMap 和 LinkedHashMap 节点。源码确认解码器会对单个编码单元分类，而原分类器每次创建一个仅含固定字符串的集合。因此为单个 RLE、Dictionary、Delta 复用不可变单元素集合，普通列复用空集合；混合 segmented 列继续沿用原有遍历与首次出现顺序。没有关闭遥测、改变计数内容或跳过认证。
+
+该修复单独完成 100M/90% ABBA：仅游标版本 13.996058 s，集合复用版本 12.859081 s，每侧 30 次正式样本，延迟降低 8.1%，查询结果一致。两个候选块分别为 12.833991 s、12.884172 s，均快于前后对照块。结果见 `telemetry-abba-*.csv`；JFR 摘要见 `variance90-profile-summary.txt`。这是减少查询遥测分配的收益，不能归因于聚合内核变快。
+
+验证方面，两项修复通过 `TsBlockTest`、`SegmentedColumnTest`、`EncodedColumnPageReaderTest` 共 26 项 Java 单测和 5 项 Python 实验脚本测试，TsFile `package` 成功；正式 Q2 入口验证了新配置映射、重复块、诊断和导出。Java 用例覆盖跨 segment 的 NULL、普通列混合读取、独立迭代器、reset、reverse、已返回结果不被后续读取改变，以及普通/混合编码分类、Delta 字典视图和混合类型顺序。Python 覆盖实际配置校验、文件/结果配对和不完整测量禁止导出成功均值。
+
+### 最终版本四模式结果
+
+包含上述两项修复的同一最终二进制已完成五项负载的四模式复测。每项按正反顺序运行八个进程块，每块一次正确性查询、五次预热、十五次正式测量；共 40 块、840 次查询响应，其中 600 个正式样本，零超时。逐项核对了跨模式结果、实际开关和汇总均值；每块结束时核验已加载文件未变。基准源码身份与 `build-final.json` 一致，相对修复前发行包仅 TsFile JAR 改变。
+
+最终数据见 [`final-four-modes.csv`](../../../results/hc-iteration-20261209/final-four-modes.csv)，各块均值见 [`telemetry-ablations-blocks.csv`](../../../results/hc-iteration-20261209/telemetry-ablations-blocks.csv)。本表只使用最终包的本轮样本，不合并前述仅游标版本或原型数据。IoTDB 仍表示同一 fork 的 HC-off 配置。
+
+| 查询 | IoTDB-NoLate / s | IoTDB / s | C²-NoLate / s | Plain / s | Plain 相对 IoTDB |
+|---|---:|---:|---:|---:|---:|
+| Q2 | 0.166707 | 0.160939 | 0.178923 | 0.187592 | +16.6% |
+| Q8 | 13.353806 | 13.530593 | 14.762964 | 14.894036 | +10.1% |
+| Q9 | 5.576772 | 5.440642 | 4.044369 | 3.796401 | −30.2% |
+| 100M/50% VARIANCE | 21.973499 | 20.132037 | 14.548279 | 14.945774 | −25.8% |
+| 100M/90% VARIANCE | 14.587173 | 14.387517 | 13.181044 | 12.988563 | −9.7% |
+
+Q9、50% 和 90% VARIANCE 在最终包上均显示 HC 增量收益；Q2/Q8 仍慢于 HC-off。Plain 相对 IoTDB-NoLate 的变化分别为 +12.5%、+11.5%、−31.9%、−32.0%、−11.0%，因此新增对照也不能解释或消除 Q2/Q8 的差距。现有结果支持保留 HC，同时继续修复具体扫描路径，尚不支持将历史收益缩小主要归因于上游吸收 Late Decompression。
+
+单独 ABBA 支持游标和集合复用这两项小补丁，但本轮四模式表的百分比仍是筛选估计。共享主机上存在明显块间波动：50% VARIANCE 的两个 IoTDB 块为 17.909 s 和 22.355 s；90% 的两个 IoTDB 块为 15.235 s 和 13.540 s，而两个 Plain 块为 13.072 s 和 12.905 s。不能将不同轮次的均值相减归因于补丁，也不能用进程内 30 个样本构造过窄的独立样本置信区间。Late 的小幅差异和交互项需要更多独立块确认。
+
+### 下一轮的具体顺序
+
+1. **先定位剩余 Q2/Q8 差距。** 固定本轮最终构建和文件，分别对 HC-off/Plain 采集独立 JFR，检查重叠页合并、构列、FLOAT 转换、NULL/选择处理及分配。补充实际 constant-run 覆盖率、packed 比例、每块 segment 数和切片次数；只在对应路径成为主要热点时实施零拷贝切片或紧凑 RLE 表示。
+2. **先确认效应，再扩大性能结论。** 对本轮五项负载增加反向独立块，固定资源和后台负载，检查预热轨迹。按进程块报告波动和配对比值；仍保留四种配置，不用 IoTDB-NoLate 替换 IoTDB。专用 VARIANCE 内核原型已撤回，不纳入最终构建或后续累计收益。
+3. **补齐真正的上游对照。** 先对 Q8 和 100M/50% VARIANCE 比较独立构建的新版原生上游与 fork HC-off；再安排旧版同机复现。跨代结果单列物理编码、页边界和 JVM 差异，不把当前同二进制消融称为原生上游实测。
+4. **通过确认后再更新论文全图。** 用同一冻结构建统一复测 Q1–Q10、五档 100M VARIANCE、原 QT1–QT3 和实际触发 Cursor 的 HintIndex 消融。Fig7a 保留 Uncompressed 与四格对照；HC 和 EASA 分开报告，认证查询另行复测，不用选择性认证收益替代明文性能结果。

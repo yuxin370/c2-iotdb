@@ -581,6 +581,14 @@ public final class SegmentedColumn implements Column {
       return segments[locatedSegment].isNull(position - segmentOffsets[locatedSegment]);
     }
 
+    /** Reads a row value (or null) with a single segment lookup. */
+    public TsPrimitiveType getTsPrimitiveType(int position) {
+      int locatedSegment = locate(position);
+      Column segment = segments[locatedSegment];
+      int offset = position - segmentOffsets[locatedSegment];
+      return segment.isNull(offset) ? null : segment.getTsPrimitiveType(offset);
+    }
+
     public boolean isHintIndexEnabled() {
       return hintIndexEnabled;
     }

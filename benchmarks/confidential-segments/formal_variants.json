@@ -13,6 +13,15 @@
         "tsfile.hint_index.enabled": true
       }
     },
+    "IoTDB-NoLate": {
+      "physical_representation": "LIGHTWEIGHT_ENCODED_GENERAL_COMPRESSED",
+      "runtime_role": "compressed",
+      "system_properties": {
+        "tsfile.compressed_domain.enabled": false,
+        "tsfile.late_decompression.enabled": false,
+        "tsfile.hint_index.enabled": true
+      }
+    },
     "IoTDB": {
       "physical_representation": "LIGHTWEIGHT_ENCODED_GENERAL_COMPRESSED",
       "runtime_role": "compressed",

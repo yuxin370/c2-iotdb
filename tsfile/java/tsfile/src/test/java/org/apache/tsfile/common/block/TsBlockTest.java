@@ -21,6 +21,8 @@ package org.apache.tsfile.common.block;
 import org.apache.tsfile.block.column.Column;
 import org.apache.tsfile.common.conf.TSFileConfig;
 import org.apache.tsfile.enums.TSDataType;
+import org.apache.tsfile.read.TimeValuePair;
+import org.apache.tsfile.read.common.IBatchDataIterator;
 import org.apache.tsfile.read.common.block.TsBlock;
 import org.apache.tsfile.read.common.block.TsBlock.TsBlockSingleColumnIterator;
 import org.apache.tsfile.read.common.block.TsBlockBuilder;
@@ -31,7 +33,11 @@ import org.apache.tsfile.read.common.block.column.FloatColumn;
 import org.apache.tsfile.read.common.block.column.IntColumn;
 import org.apache.tsfile.read.common.block.column.LongColumn;
 import org.apache.tsfile.read.common.block.column.RunLengthEncodedColumn;
+import org.apache.tsfile.read.common.block.column.SegmentedColumn;
+import org.apache.tsfile.read.common.block.column.TimeColumn;
+import org.apache.tsfile.read.reader.IPointReader;
 import org.apache.tsfile.utils.Binary;
+import org.apache.tsfile.utils.TsPrimitiveType;
 
 import org.junit.Assert;
 import org.junit.Test;
@@ -47,6 +53,45 @@ import static org.junit.Assert.assertTrue;
 public class TsBlockTest {
 
   private static final double DELTA = 0.000001;
+
+  @Test
+  public void testAlignedSegmentedRows() throws Exception {
+    TsBlock block =
+        new TsBlock(
+            new TimeColumn(5, new long[] {1, 2, 3, 4, 5}),
+            new SegmentedColumn(
+                TSDataType.INT32,
+                new RunLengthEncodedColumn(new IntColumn(1, Optional.empty(), new int[] {10}), 2),
+                new IntColumn(
+                    3, Optional.of(new boolean[] {true, false, false}), new int[] {0, 30, 40})),
+            new IntColumn(5, Optional.empty(), new int[] {1, 2, 3, 4, 5}));
+    IPointReader reader = block.getTsBlockAlignedRowIterator();
+    IBatchDataIterator independent = block.getTsBlockAlignedRowIterator();
+    TimeValuePair first = reader.nextTimeValuePair();
+    Integer[] expected = {10, 10, null, 30, 40};
+    for (int i = 1; i < expected.length; i++) {
+      TsPrimitiveType[] values = reader.nextTimeValuePair().getValue().getVector();
+      assertEquals(expected[i], values[0] == null ? null : values[0].getInt());
+      assertEquals(i + 1, values[1].getInt());
+    }
+    assertFalse(reader.hasNextTimeValuePair());
+    assertEquals(1, first.getTimestamp());
+    assertEquals(10, first.getValue().getVector()[0].getInt());
+    assertEquals(1, independent.currentTime());
+    assertEquals(10, ((TsPrimitiveType[]) independent.currentValue())[0].getInt());
+
+    IBatchDataIterator resettable = (IBatchDataIterator) reader;
+    resettable.reset();
+    assertEquals(10, ((TsPrimitiveType[]) resettable.currentValue())[0].getInt());
+    // An existing cursor must also observe a changed segment layout.
+    block.reverse();
+    assertEquals(5, resettable.currentTime());
+    assertEquals(40, ((TsPrimitiveType[]) resettable.currentValue())[0].getInt());
+    resettable.next();
+    resettable.next();
+    Assert.assertNull(((TsPrimitiveType[]) resettable.currentValue())[0]);
+    assertEquals(10, first.getValue().getVector()[0].getInt());
+  }
 
   @Test
   public void testBooleanTsBlock() {

@@ -32,10 +32,26 @@ import java.util.Set;
 /** Central, telemetry-only classification of compressed column representations. */
 public final class ColumnEncodingClassifier {
 
+  private static final Set<String> RLE_ENCODINGS = Collections.singleton("RLE");
+  private static final Set<String> DICTIONARY_ENCODINGS = Collections.singleton("DICTIONARY");
+  private static final Set<String> DELTA_ENCODINGS = Collections.singleton("TS_2DIFF");
+
   private ColumnEncodingClassifier() {}
 
   public static Set<String> encodedTypes(Column column) {
-    if (column == null) {
+    // Decoders also classify individual runs; avoid allocating a set for every run.
+    if (column instanceof RunLengthEncodedColumn) {
+      return RLE_ENCODINGS;
+    }
+    if (column instanceof DictionaryColumn) {
+      return ((DictionaryColumn) column).getDictionary() instanceof DeltaEncodedColumn
+          ? DELTA_ENCODINGS
+          : DICTIONARY_ENCODINGS;
+    }
+    if (column instanceof DeltaEncodedColumn) {
+      return DELTA_ENCODINGS;
+    }
+    if (!(column instanceof SegmentedColumn)) {
       return Collections.emptySet();
     }
     Set<String> result = new LinkedHashSet<>();

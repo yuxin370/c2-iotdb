@@ -25,6 +25,7 @@ import org.apache.tsfile.i18n.Messages;
 import org.apache.tsfile.read.TimeValuePair;
 import org.apache.tsfile.read.common.IBatchDataIterator;
 import org.apache.tsfile.read.common.block.column.ColumnFactory;
+import org.apache.tsfile.read.common.block.column.SegmentedColumn;
 import org.apache.tsfile.read.common.block.column.TimeColumn;
 import org.apache.tsfile.read.reader.IPointReader;
 import org.apache.tsfile.utils.RamUsageEstimator;
@@ -414,9 +415,16 @@ public class TsBlock {
   private class TsBlockAlignedRowIterator implements IPointReader, IBatchDataIterator {
 
     private int rowIndex;
+    private final SegmentedColumn.Cursor[] cursors;
 
     public TsBlockAlignedRowIterator(int rowIndex) {
       this.rowIndex = rowIndex;
+      cursors = new SegmentedColumn.Cursor[valueColumns.length];
+      for (int i = 0; i < valueColumns.length; i++) {
+        if (valueColumns[i] instanceof SegmentedColumn) {
+          cursors[i] = ((SegmentedColumn) valueColumns[i]).cursor();
+        }
+      }
     }
 
     @Override
@@ -449,7 +457,9 @@ public class TsBlock {
     public TsPrimitiveType[] currentValue() {
       TsPrimitiveType[] tsPrimitiveTypes = new TsPrimitiveType[valueColumns.length];
       for (int i = 0; i < valueColumns.length; i++) {
-        if (!valueColumns[i].isNull(rowIndex)) {
+        if (cursors[i] != null) {
+          tsPrimitiveTypes[i] = cursors[i].getTsPrimitiveType(rowIndex);
+        } else if (!valueColumns[i].isNull(rowIndex)) {
           tsPrimitiveTypes[i] = valueColumns[i].getTsPrimitiveType(rowIndex);
         }
       }

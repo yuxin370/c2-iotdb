@@ -19,11 +19,15 @@
 
 package org.apache.tsfile.read.reader.page;
 
+import org.apache.tsfile.block.column.Column;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.file.metadata.statistics.Statistics;
 import org.apache.tsfile.read.common.block.TsBlock;
+import org.apache.tsfile.read.common.block.column.DeltaEncodedColumn;
+import org.apache.tsfile.read.common.block.column.DictionaryColumn;
 import org.apache.tsfile.read.common.block.column.IntColumn;
 import org.apache.tsfile.read.common.block.column.RunLengthEncodedColumn;
+import org.apache.tsfile.read.common.block.column.SegmentedColumn;
 import org.apache.tsfile.read.common.block.column.TimeColumn;
 import org.apache.tsfile.read.filter.factory.ValueFilterApi;
 import org.apache.tsfile.read.reader.series.PaginationController;
@@ -34,10 +38,33 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 
 public class EncodedColumnPageReaderTest {
+
+  @Test
+  public void testEncodingClassificationPreservesMixedOrderAndDeltaDictionary() {
+    Column plain = new IntColumn(2, Optional.empty(), new int[] {7, 8});
+    Column rle = new RunLengthEncodedColumn(plain.getRegion(0, 1), 4);
+    Column delta = DeltaEncodedColumn.createInt(TSDataType.INT32, 10, 1, 0, 1, new byte[0]);
+    Column dictionary = DictionaryColumn.create(4, plain, new int[] {0, 1, 0, 1});
+    Column selectedDelta = DictionaryColumn.create(4, delta, new int[] {0, 1, 0, 1});
+    Assert.assertTrue(ColumnEncodingClassifier.encodedTypes(plain).isEmpty());
+    Assert.assertTrue(ColumnEncodingClassifier.encodedTypes(null).isEmpty());
+    Assert.assertEquals(Collections.singleton("RLE"), ColumnEncodingClassifier.encodedTypes(rle));
+    Assert.assertEquals(
+        Collections.singleton("DICTIONARY"), ColumnEncodingClassifier.encodedTypes(dictionary));
+    Assert.assertEquals(
+        Collections.singleton("TS_2DIFF"), ColumnEncodingClassifier.encodedTypes(delta));
+    Assert.assertEquals(
+        Collections.singleton("TS_2DIFF"), ColumnEncodingClassifier.encodedTypes(selectedDelta));
+    Column mixed = new SegmentedColumn(TSDataType.INT32, selectedDelta, rle, dictionary, rle);
+    Assert.assertArrayEquals(
+        new String[] {"TS_2DIFF", "RLE", "DICTIONARY"},
+        ColumnEncodingClassifier.encodedTypes(mixed).toArray(new String[0]));
+  }
 
   @Test
   public void testDirectRleFilterAndPaginationPreserveEncoding() throws Exception {

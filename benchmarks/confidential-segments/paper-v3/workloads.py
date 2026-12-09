@@ -10,6 +10,10 @@ START = 1000000000003
 MAIN = "root.paper.d"
 NORMAL = ("Uncompressed", "IoTDB", "Plain")
 AUTH = ("Plain", "Page", "Adaptive")
+HC_PROFILES = ("IoTDB-NoLate", "IoTDB", "NoLate", "Plain")
+HC_CASES = {"Q2": ("real-WF", "Q2"), "Q8": ("real-LR", "Q8"),
+            "Q9": ("real-CM", "Q9"), "variance50": ("synthetic-100000000-50", "variance"),
+            "variance90": ("synthetic-100000000-90", "variance")}
 
 
 @dataclass
@@ -55,7 +59,7 @@ def jobs():
     for dataset in REAL:
         j = Job("real-" + dataset, dataset)
         sql = {q["id"]: q["sql"] for q in CATALOG["real_queries"] if q["dataset"] == dataset}
-        j.add("fig7a", (*NORMAL, "NoLate"), sql)
+        j.add("fig7a", ("Uncompressed", *HC_PROFILES), sql)
         j.add("fig7b", (*AUTH, "IoTDB-Page"), sql)
         j.add("fig16a", ("Uncompressed", "Light", "Plain"), {})
         j.add("fig16b", ("Plain", "Page", "SmallPage", "Adaptive"), {})
@@ -101,4 +105,16 @@ def jobs():
             result.append(j)
     result.extend([Job("qt4", "formal"), Job("qt1", "formal"), Job("lifecycle", "maintenance", 10**8),
                    Job("correctness", "faults")])
+    return result
+
+
+def hc_jobs(cases):
+    catalog = {j.name: j for j in jobs()}
+    result = []
+    for case in dict.fromkeys(cases):
+        name, query = HC_CASES[case]
+        source = catalog[name]
+        job = Job("hc-" + case, source.dataset, source.rows, source.repeat)
+        job.add("hc", HC_PROFILES, {query: source.queries[query]})
+        result.append(job)
     return result

@@ -82,7 +82,8 @@ def build_into(dist, target, m2):
     # Verifier resolves method bodies against the actual distribution; no JUnit or SQL execution.
     subprocess.run(["java", "-Xverify:all", "-cp", os.pathsep.join(map(str, [classes, lib / "*", *deps])),
                     "paper.bench.SuiteChecks", "link", names], check=True)
-    identity = {"sources": {str(p.relative_to(ROOT)): digest(p) for p in source + sorted(HERE.glob("*.py"))},
+    identity = {"sources": {str(p.relative_to(ROOT)): digest(p) for p in source + sorted(HERE.glob("*.py"))
+                           + [HERE.parent / "formal_variants.json", HERE.parent / "paper_queries.json"]},
                 "jars": {j.name: digest(j) for j in jars}, "stdlib_dependencies": {p.name: digest(p) for p in deps},
                 "compiled_classes": {str(p.relative_to(classes)): digest(p) for p in classes.rglob("*.class")},
                 "instrumented_jars": {p.name: digest(p) for p in lib.iterdir() if not p.is_symlink()},
