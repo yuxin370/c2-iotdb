@@ -52,6 +52,7 @@ import org.apache.tsfile.file.metadata.IMetadata;
 import org.apache.tsfile.file.metadata.ITimeSeriesMetadata;
 import org.apache.tsfile.file.metadata.StringArrayDeviceID;
 import org.apache.tsfile.file.metadata.statistics.Statistics;
+import org.apache.tsfile.read.CompressedDomainReadConfig;
 import org.apache.tsfile.read.TimeValuePair;
 import org.apache.tsfile.read.common.TimeRange;
 import org.apache.tsfile.read.common.block.TsBlock;
@@ -649,8 +650,7 @@ public class SeriesScanUtil implements Accountable {
                     firstPageReader.getStatistics(), unSeqPageReaders.peek().getStatistics())
             || (mergeReader.hasNextTimeValuePair()
                 && orderUtils.isOverlapped(
-                    mergeReader.currentTimeValuePair().getTimestamp(),
-                    firstPageReader.getStatistics())));
+                    mergeReader.currentTime(), firstPageReader.getStatistics())));
   }
 
   private void unpackAllOverlappedChunkMetadataToPageReaders(long endpointTime, boolean init)
@@ -816,7 +816,7 @@ public class SeriesScanUtil implements Accountable {
 
     // has a non-overlapped page in firstPageReader
     if (mergeReader.hasNextTimeValuePair()) {
-      long mergeReaderTime = mergeReader.currentTimeValuePair().getTimestamp();
+      long mergeReaderTime = mergeReader.currentTime();
       if ((orderUtils.getAscending()
               && mergeReaderTime <= firstPageReader.getStatistics().getEndTime())
           || (!orderUtils.getAscending()
@@ -1479,6 +1479,13 @@ public class SeriesScanUtil implements Accountable {
         if (mergeReader.hasNextTimeValuePair()) {
 
           TsBlockBuilder builder = new TsBlockBuilder(getTsDataTypeList());
+          boolean encodedMerge =
+              isAligned && CompressedDomainReadConfig.isCompressedDomainEnabled();
+          if (encodedMerge) {
+            for (int i = 0; i < getTsDataTypeList().size(); i++) {
+              builder.enableSegmentedColumnBuilder(i);
+            }
+          }
           long currentPageEndPointTime =
               orderUtils.getAscending()
                   ? Math.max(mergeReader.getCurrentReadStopTime(), initialEndPointTime)
@@ -1487,10 +1494,9 @@ public class SeriesScanUtil implements Accountable {
             /*
              * get current first point in mergeReader, this maybe overlapped later
              */
-            TimeValuePair timeValuePair = mergeReader.currentTimeValuePair();
+            long currentTime = mergeReader.currentTime();
 
-            if (orderUtils.isExcessEndpoint(
-                timeValuePair.getTimestamp(), currentPageEndPointTime)) {
+            if (orderUtils.isExcessEndpoint(currentTime, currentPageEndPointTime)) {
               /*
                * when the merged point excesses the currentPageEndPointTime, we have read all overlapped data before currentPageEndPointTime
                * 1. has cached batch data, we don't need to read more data, just use the cached data later
@@ -1507,14 +1513,13 @@ public class SeriesScanUtil implements Accountable {
             }
 
             // unpack all overlapped data for the first timeValuePair
-            unpackAllOverlappedTsFilesToTimeSeriesMetadata(timeValuePair.getTimestamp());
-            unpackAllOverlappedTimeSeriesMetadataToCachedChunkMetadata(
-                timeValuePair.getTimestamp(), false);
-            unpackAllOverlappedChunkMetadataToPageReaders(timeValuePair.getTimestamp(), false);
+            unpackAllOverlappedTsFilesToTimeSeriesMetadata(currentTime);
+            unpackAllOverlappedTimeSeriesMetadataToCachedChunkMetadata(currentTime, false);
+            unpackAllOverlappedChunkMetadataToPageReaders(currentTime, false);
             unpackAllOverlappedUnseqPageReadersToMergeReader();
 
             // update if there are unpacked unSeqPageReaders
-            timeValuePair = mergeReader.currentTimeValuePair();
+            currentTime = mergeReader.currentTime();
 
             // from now, the unsequence reader is all unpacked, so we don't need to consider it
             // we has first page reader now
@@ -1522,16 +1527,13 @@ public class SeriesScanUtil implements Accountable {
               // if current timeValuePair excesses the first page reader's end time, we just use the
               // cached data
               if ((orderUtils.getAscending()
-                      && timeValuePair.getTimestamp()
-                          > firstPageReader.getStatistics().getEndTime())
+                      && currentTime > firstPageReader.getStatistics().getEndTime())
                   || (!orderUtils.getAscending()
-                      && timeValuePair.getTimestamp()
-                          < firstPageReader.getStatistics().getStartTime())) {
+                      && currentTime < firstPageReader.getStatistics().getStartTime())) {
                 hasCachedNextOverlappedPage = !builder.isEmpty();
                 cachedTsBlock = builder.build();
                 return hasCachedNextOverlappedPage;
-              } else if (orderUtils.isOverlapped(
-                  timeValuePair.getTimestamp(), firstPageReader.getStatistics())) {
+              } else if (orderUtils.isOverlapped(currentTime, firstPageReader.getStatistics())) {
                 // current timeValuePair is overlapped with firstPageReader, add it to merged reader
                 // and update endTime to the max end time
                 putPageReaderToMergeReader(firstPageReader);
@@ -1544,16 +1546,14 @@ public class SeriesScanUtil implements Accountable {
             // the seq page readers is not empty, just like first page reader
             if (!seqPageReaders.isEmpty()) {
               if ((orderUtils.getAscending()
-                      && timeValuePair.getTimestamp()
-                          > seqPageReaders.get(0).getStatistics().getEndTime())
+                      && currentTime > seqPageReaders.get(0).getStatistics().getEndTime())
                   || (!orderUtils.getAscending()
-                      && timeValuePair.getTimestamp()
-                          < seqPageReaders.get(0).getStatistics().getStartTime())) {
+                      && currentTime < seqPageReaders.get(0).getStatistics().getStartTime())) {
                 hasCachedNextOverlappedPage = !builder.isEmpty();
                 cachedTsBlock = builder.build();
                 return hasCachedNextOverlappedPage;
               } else if (orderUtils.isOverlapped(
-                  timeValuePair.getTimestamp(), seqPageReaders.get(0).getStatistics())) {
+                  currentTime, seqPageReaders.get(0).getStatistics())) {
                 IVersionPageReader pageReader = seqPageReaders.remove(0);
                 putPageReaderToMergeReader(pageReader);
                 currentPageEndPointTime = updateEndPointTime(currentPageEndPointTime, pageReader);
@@ -1561,8 +1561,9 @@ public class SeriesScanUtil implements Accountable {
             }
 
             // get the latest first point in mergeReader
-            timeValuePair = mergeReader.nextTimeValuePair();
-            addTimeValuePairToResult(timeValuePair, builder);
+            if (!encodedMerge || !mergeReader.appendNextAlignedRow(builder)) {
+              addTimeValuePairToResult(mergeReader.nextTimeValuePair(), builder);
+            }
             // A PageReader from MemChunk may have a lot of data, so it needs to be checked here
             if (builder.getPositionCount() >= MAX_NUMBER_OF_POINTS_IN_PAGE) {
               break;
@@ -1772,24 +1773,23 @@ public class SeriesScanUtil implements Accountable {
   // the actual unseq data, so it is necessary to repeatedly calculate and include potentially
   // overlapping unseq pages.
   private void unpackAllOverlappedUnseqPageReadersToMergeReader() throws IOException {
-    long actualFirstTimeOfMergeReader = mergeReader.currentTimeValuePair().getTimestamp();
+    long actualFirstTimeOfMergeReader = mergeReader.currentTime();
     if (firstPageReader != null
         && !firstPageReader.isSeq()
         && orderUtils.isOverlapped(actualFirstTimeOfMergeReader, firstPageReader.getStatistics())) {
       putPageReaderToMergeReader(firstPageReader);
       firstPageReader = null;
-      actualFirstTimeOfMergeReader = mergeReader.currentTimeValuePair().getTimestamp();
+      actualFirstTimeOfMergeReader = mergeReader.currentTime();
     }
     while (!unSeqPageReaders.isEmpty()
         && orderUtils.isOverlapped(
             actualFirstTimeOfMergeReader, unSeqPageReaders.peek().getStatistics())) {
       putPageReaderToMergeReader(unSeqPageReaders.poll());
-      actualFirstTimeOfMergeReader = mergeReader.currentTimeValuePair().getTimestamp();
+      actualFirstTimeOfMergeReader = mergeReader.currentTime();
     }
   }
 
   private void putPageReaderToMergeReader(IVersionPageReader pageReader) throws IOException {
-    IPointReader pointReader;
     if (pageReader instanceof LazyMemVersionPageReader) {
       // There may be many VersionPageReaders belonging to the same MemChunk sharing a
       // MemPointIterator, but the time ranges of these pages sharing it must not overlap, so there
@@ -1801,14 +1801,25 @@ public class SeriesScanUtil implements Accountable {
       lazyMemPageReader.setInited();
       // There is no need to consider scanOrder here, because MemPointIterator has already returned
       // according to the current scan order
-      pointReader = lazyMemPageReader.getPointReader();
+      mergeReader.addReader(
+          lazyMemPageReader.getPointReader(),
+          pageReader.getVersion(),
+          orderUtils.getOverlapCheckTime(pageReader.getStatistics()));
     } else {
-      pointReader = getPointReader(pageReader.getAllSatisfiedPageData(orderUtils.getAscending()));
+      TsBlock block = pageReader.getAllSatisfiedPageData(orderUtils.getAscending());
+      if (isAligned && CompressedDomainReadConfig.isCompressedDomainEnabled()) {
+        mergeReader.addAlignedTsBlock(
+            block,
+            pageReader.getVersion(),
+            orderUtils.getOverlapCheckTime(pageReader.getStatistics()),
+            getTsDataTypeList());
+      } else {
+        mergeReader.addReader(
+            getPointReader(block),
+            pageReader.getVersion(),
+            orderUtils.getOverlapCheckTime(pageReader.getStatistics()));
+      }
     }
-    mergeReader.addReader(
-        pointReader,
-        pageReader.getVersion(),
-        orderUtils.getOverlapCheckTime(pageReader.getStatistics()));
     context
         .getQueryStatistics()
         .getPageReaderMaxUsedMemorySize()

@@ -21,10 +21,14 @@ package org.apache.iotdb.db.storageengine.dataregion.read.reader.common;
 
 import org.apache.iotdb.calc.plan.planner.memory.MemoryReservationManager;
 
+import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.read.TimeValuePair;
+import org.apache.tsfile.read.common.block.TsBlock;
+import org.apache.tsfile.read.common.block.TsBlockBuilder;
 import org.apache.tsfile.read.reader.IPointReader;
 
 import java.io.IOException;
+import java.util.List;
 import java.util.PriorityQueue;
 
 /** This class implements {@link IPointReader} for data sources with different priorities. */
@@ -45,9 +49,7 @@ public class PriorityMergeReader implements IPointReader {
     heap =
         new PriorityQueue<>(
             (o1, o2) -> {
-              int timeCompare =
-                  Long.compare(
-                      o1.getTimeValuePair().getTimestamp(), o2.getTimeValuePair().getTimestamp());
+              int timeCompare = Long.compare(o1.currTime(), o2.currTime());
               return timeCompare != 0 ? timeCompare : o2.getPriority().compareTo(o1.getPriority());
             });
   }
@@ -60,16 +62,70 @@ public class PriorityMergeReader implements IPointReader {
       throws IOException {
     if (reader.hasNextTimeValuePair()) {
       Element element = new Element(reader, reader.nextTimeValuePair(), priority);
-      heap.add(element);
-      updateCurrentReadStopTime(endTime);
-      long size = element.getReader().getUsedMemorySize();
-      usedMemorySize += size;
-      if (memoryReservationManager != null) {
-        memoryReservationManager.reserveMemoryCumulatively(size);
-      }
+      addElement(element, endTime);
     } else {
       reader.close();
     }
+  }
+
+  public void addAlignedTsBlock(
+      TsBlock block, MergeReaderPriority priority, long endTime, List<TSDataType> outputTypes)
+      throws IOException {
+    // The output schema is fixed for this scan; check it once per page, not once per row.
+    for (int i = 0; i < block.getValueColumnCount(); i++) {
+      if (outputTypes.get(i) != block.getColumn(i).getDataType()) {
+        addReader(block.getTsBlockAlignedRowIterator(), priority, endTime);
+        return;
+      }
+    }
+    if (!block.isEmpty()) {
+      addElement(new AlignedTsBlockElement(block, priority), endTime);
+    }
+  }
+
+  private void addElement(Element element, long endTime) {
+    heap.add(element);
+    updateCurrentReadStopTime(endTime);
+    long size = element.getReader().getUsedMemorySize();
+    usedMemorySize += size;
+    if (memoryReservationManager != null) {
+      memoryReservationManager.reserveMemoryCumulatively(size);
+    }
+  }
+
+  public long currentTime() {
+    return heap.peek().currTime();
+  }
+
+  /**
+   * Appends one unmodified source row; the segmented builders coalesce adjacent source positions.
+   * The caller must first load all pages that can compete at currentTime(). No future timestamp is
+   * consumed here, so the caller's lazy file/chunk/page loading boundaries remain in force.
+   */
+  public boolean appendNextAlignedRow(TsBlockBuilder builder) throws IOException {
+    Element element = heap.peek();
+    if (!(element instanceof AlignedTsBlockElement)
+        || !((AlignedTsBlockElement) element).canAppend()) {
+      return false;
+    }
+    heap.poll();
+    if (!heap.isEmpty() && heap.peek().currTime() == element.currTime()) {
+      heap.add(element);
+      return false;
+    }
+    ((AlignedTsBlockElement) element).appendTo(builder);
+    if (element.hasNext()) {
+      element.next();
+      heap.add(element);
+    } else {
+      long size = element.getReader().getUsedMemorySize();
+      usedMemorySize -= size;
+      if (memoryReservationManager != null) {
+        memoryReservationManager.releaseMemoryCumulatively(size);
+      }
+      element.close();
+    }
+    return true;
   }
 
   protected void updateCurrentReadStopTime(long endTime) {

@@ -28,8 +28,7 @@ public class DescPriorityMergeReader extends PriorityMergeReader {
     heap =
         new PriorityQueue<>(
             (o1, o2) -> {
-              int timeCompare =
-                  Long.compare(o2.currPair().getTimestamp(), o1.currPair().getTimestamp());
+              int timeCompare = Long.compare(o2.currTime(), o1.currTime());
               return timeCompare != 0 ? timeCompare : o2.getPriority().compareTo(o1.getPriority());
             });
   }

@@ -100,10 +100,10 @@ def configure(dist, runtime, base_port):
 
 
 @contextlib.contextmanager
-def cluster(runtime, port, job, mode, env, java_options="", memory="2G", halt_datanode=False):
+def cluster(runtime, port, job, mode, env, java_options="", memory="2G", halt_datanode=False, telemetry=True):
     env = dict(env, IOTDB_HOME=str(runtime), IOTDB_CONF=str(runtime / "conf"),
                IOTDB_AUTHENTICATED_TSFILE_QUERY_MODE=MODES.get(mode, "AUTO"),
-               IOTDB_CONFIDENTIAL_QUERY_TELEMETRY_FILE=str(job / "telemetry.jsonl"),
+               IOTDB_CONFIDENTIAL_QUERY_TELEMETRY_FILE=str(job / "telemetry.jsonl") if telemetry else "",
                IOTDB_CONFIDENTIAL_BENCHMARK_RUN_ID=job.parent.name,
                IOTDB_CONFIDENTIAL_VARIANT=mode, IOTDB_CONFIDENTIAL_LAYOUT=mode,
                JAVA_TOOL_OPTIONS=("-XX:ActiveProcessorCount=4 " + java_options).strip())

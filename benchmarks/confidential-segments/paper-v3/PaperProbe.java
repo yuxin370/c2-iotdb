@@ -1,6 +1,7 @@
 package paper.bench;
 
 import java.lang.instrument.Instrumentation;
+import java.lang.management.ManagementFactory;
 import java.lang.ref.*;
 import java.lang.reflect.*;
 import java.nio.file.*;
@@ -13,9 +14,13 @@ import javax.crypto.Cipher;
 import javax.crypto.spec.GCMParameterSpec;
 import org.apache.tsfile.encrypt.segment.*;
 import org.apache.tsfile.read.common.block.TsBlock;
+import org.apache.tsfile.block.column.Column;
+import org.apache.tsfile.read.common.block.column.*;
 
 /** Diagnostic pass only. The driver admits exactly one SELECT at a time to the private node. */
 public final class PaperProbe {
+  private static final com.sun.management.ThreadMXBean ALLOCATION =
+      (com.sun.management.ThreadMXBean) ManagementFactory.getThreadMXBean();
   private static Instrumentation instrumentation;
   private static volatile Sample active;
   private static final ThreadLocal<ArrayDeque<Frame>> STACK =
@@ -28,6 +33,8 @@ public final class PaperProbe {
   private static final class Sample {
     final String id;
     final boolean memory;
+    final long allocatedBytes = ALLOCATION.getTotalThreadAllocatedBytes();
+    final long gcMillis = gcMillis();
     final Map<String, LongAdder> counts = new ConcurrentHashMap<>();
     final Set<Identity> objects = new HashSet<>();
     final ReferenceQueue<Object> released = new ReferenceQueue<>();
@@ -130,7 +137,14 @@ public final class PaperProbe {
     if (sample == null || !sample.id.equals(id)) return;
     active = null;
     fields.put("paper_probe_version", 1);
+    fields.put("paper_process_allocated_bytes", ALLOCATION.getTotalThreadAllocatedBytes() - sample.allocatedBytes);
+    fields.put("paper_process_gc_ms", gcMillis() - sample.gcMillis);
     sample.counts.forEach((k, v) -> fields.put("paper_" + k, v.sum()));
+  }
+
+  private static long gcMillis() {
+    return ManagementFactory.getGarbageCollectorMXBeans().stream()
+        .mapToLong(bean -> bean.getCollectionTime()).sum();
   }
 
   public static void add(String name, int n) {
@@ -221,5 +235,36 @@ public final class PaperProbe {
       }
       sample.add("unique_value_column_bytes", bytes);
     }
+  }
+
+  /** Counts logical positions at a block boundary, only in the private diagnostic JAR. */
+  public static void boundary(String name, TsBlock block) {
+    Sample sample = active;
+    if (sample == null || block == null) return;
+    sample.add(name + "_blocks", 1);
+    sample.add(name + "_rows", block.getPositionCount());
+    long[] counts = new long[5];
+    for (Column column : block.getValueColumns()) {
+      sample.add(name + "_" + column.getClass().getSimpleName(), 1);
+      countColumn(column, counts);
+    }
+    String[] labels = {"encoded_positions", "constant_positions", "constant_runs", "segments", "plain_positions"};
+    for (int i = 0; i < labels.length; i++) sample.add(name + "_" + labels[i], counts[i]);
+  }
+
+  private static void countColumn(Column column, long[] counts) {
+    if (column instanceof SegmentedColumn segmented) {
+      for (int i = 0; i < segmented.getSegmentCount(); i++) countColumn(segmented.getSegment(i), counts);
+      return;
+    }
+    counts[3]++;
+    if (column instanceof RunLengthEncodedColumn || column instanceof DictionaryColumn
+        || column instanceof DeltaEncodedColumn) {
+      counts[0] += column.getPositionCount();
+      if (column instanceof RunLengthEncodedColumn && !column.isNull(0)) {
+        counts[1] += column.getPositionCount();
+        counts[2]++;
+      }
+    } else counts[4] += column.getPositionCount();
   }
 }

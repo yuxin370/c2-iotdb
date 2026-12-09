@@ -161,6 +161,25 @@ public final class Instrument {
     for (String m : List.of("hasNextPage", "hasNextChunk", "nextPage"))
       stage(scan, m, "series_scan");
     target(scan).getDeclaredMethod("nextPage").insertAfter(P + "columns($_);");
+    var nextPage = target(scan).getDeclaredMethod("nextPage");
+    nextPage.addLocalVariable("paperMerged", CtClass.booleanType);
+    nextPage.insertBefore("paperMerged=this.hasCachedNextOverlappedPage;");
+    nextPage.insertAfter(P + "boundary(paperMerged ? \"scan_merge_output\" : \"scan_direct_output\",$_);");
+    target(scan).getDeclaredMethod("putPageReaderToMergeReader").instrument(new ExprEditor() {
+      public void edit(MethodCall call) throws CannotCompileException {
+        if (call.getMethodName().equals("getAllSatisfiedPageData"))
+          call.replace("{$_=$proceed($$);" + P + "boundary(\"merge_input\",$_);}");
+      }
+    });
+    target(scan).getDeclaredMethod("hasNextOverlappedPage").instrument(new ExprEditor() {
+      public void edit(MethodCall call) throws CannotCompileException {
+        if (call.getClassName().equals("org.apache.tsfile.read.common.block.TsBlockBuilder")
+            && call.getMethodName().equals("build"))
+          call.replace("{$_=$proceed($$);" + P + "boundary(\"merge_output\",$_);}");
+      }
+    });
+    target(DB + "queryengine.execution.aggregation.TreeAggregator").getDeclaredMethod("processTsBlock")
+        .insertBefore(P + "boundary(\"aggregate_input\",$1);");
     var locate =
         target("org.apache.tsfile.read.common.block.column.SegmentedColumn$Cursor")
             .getDeclaredMethod("locate");
