@@ -23,6 +23,7 @@ import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.read.TimeValuePair;
 import org.apache.tsfile.read.common.block.TsBlock;
 import org.apache.tsfile.read.common.block.TsBlockBuilder;
+import org.apache.tsfile.read.common.block.column.FloatColumn;
 import org.apache.tsfile.read.common.block.column.IntColumn;
 import org.apache.tsfile.read.common.block.column.RunLengthEncodedColumn;
 import org.apache.tsfile.read.common.block.column.SegmentedColumn;
@@ -49,6 +50,78 @@ public class AlignedPriorityMergeReaderTest {
   private static final List<TSDataType> TYPES = Arrays.asList(TSDataType.INT32, TSDataType.INT32);
 
   @Test
+  public void testSharedOutputOutlivesReaderAndCopiesCanBeMutated() throws IOException {
+    float[] values = new float[4096];
+    for (int i = 0; i < 8; i++) values[i] = i + 10;
+    Column backing = new FloatColumn(8, Optional.empty(), values);
+    Column source = new SegmentedColumn(TSDataType.FLOAT, backing);
+    PriorityMergeReader reader = new AlignedPriorityMergeReader();
+    reader.addAlignedTsBlock(
+        new TsBlock(new TimeColumn(8, new long[] {0, 1, 2, 3, 4, 5, 6, 7}), new Column[] {source}),
+        priority(1),
+        7,
+        java.util.Collections.singletonList(TSDataType.FLOAT));
+    TsBlock[] output = new TsBlock[2];
+    for (int b = 0; b < output.length; b++) {
+      TsBlockBuilder builder =
+          new TsBlockBuilder(java.util.Collections.singletonList(TSDataType.FLOAT));
+      builder.enableSegmentedColumnBuilder(0);
+      for (int i = 0; i < 4; i++) assertTrue(reader.appendNextAlignedRow(builder));
+      reader.flushAlignedRows(builder);
+      output[b] = builder.build();
+    }
+    assertEquals(0, reader.getUsedMemorySize());
+    reader.close();
+    for (int b = 0; b < output.length; b++) {
+      Column column = output[b].getColumn(0);
+      assertTrue(column.getRetainedSizeInBytes() >= backing.getRetainedSizeInBytes());
+      for (int i = 0; i < 4; i++) assertEquals(10 + b * 4 + i, column.getFloat(i), 0);
+      // getRegion shares storage. Mutating consumers must use the existing copy API.
+      Column copy = column.getRegionCopy(0, column.getPositionCount());
+      copy.reverse();
+      copy.setNull(0, 1);
+      copy.setPositionCount(2);
+      assertFalse(column.isNull(0));
+      assertEquals(4, column.getPositionCount());
+      assertEquals(10 + b * 4, column.getFloat(0), 0);
+    }
+    assertEquals(14, output[1].getColumn(0).getFloat(0), 0);
+  }
+
+  @Test
+  public void testAccumulatedMixedColumnsFlushBeforeScalarConflict() throws IOException {
+    PriorityMergeReader reader = new AlignedPriorityMergeReader();
+    TsBlock source =
+        block(
+            new long[] {1, 2, 3, 4, 5},
+            new Integer[] {10, 11, null, 13, 14},
+            new Integer[] {7, 7, 7, 7, 7});
+    source.getValueColumns()[0] =
+        new IntColumn(
+            5,
+            Optional.of(new boolean[] {false, false, true, false, false}),
+            new int[] {10, 11, 0, 13, 14});
+    reader.addAlignedTsBlock(source, priority(1), 5, TYPES);
+    TsBlock replacement = block(new long[] {4}, new Integer[] {40}, new Integer[] {null});
+    reader.addReader(replacement.getTsBlockAlignedRowIterator(), priority(2), 4);
+    TsBlockBuilder builder = encodedBuilder();
+    while (reader.hasNextTimeValuePair()) {
+      if (!reader.appendNextAlignedRow(builder)) appendRow(reader.nextTimeValuePair(), builder);
+    }
+    reader.flushAlignedRows(builder);
+    TsBlock result = builder.build();
+    assertEquals(5, result.getPositionCount());
+    int[] expected = {10, 11, 0, 40, 14};
+    for (int i = 0; i < expected.length; i++) {
+      assertEquals(i + 1, result.getTimeByIndex(i));
+      assertEquals(i == 2, result.getColumn(0).isNull(i));
+      if (i != 2) assertEquals(expected[i], result.getColumn(0).getInt(i));
+      assertEquals(7, result.getColumn(1).getInt(i));
+    }
+    reader.close();
+  }
+
+  @Test
   public void testDifferentOutputTypeUsesScalarWrites() throws IOException {
     PriorityMergeReader reader = new AlignedPriorityMergeReader();
     List<TSDataType> types = Arrays.asList(TSDataType.DATE, TSDataType.INT32);
@@ -62,6 +135,7 @@ public class AlignedPriorityMergeReaderTest {
     builder.enableSegmentedColumnBuilder(1);
     assertFalse(reader.appendNextAlignedRow(builder));
     appendRow(reader.nextTimeValuePair(), builder);
+    reader.flushAlignedRows(builder);
     TsBlock result = builder.build();
     assertEquals(1, result.getTimeByIndex(0));
     assertEquals(20261210, result.getColumn(0).getInt(0));
@@ -93,6 +167,7 @@ public class AlignedPriorityMergeReaderTest {
       reader.addAlignedTsBlock(b, priority(2), b.getEndTime(), TYPES);
       TsBlockBuilder builder = encodedBuilder();
       while (reader.hasNextTimeValuePair()) assertTrue(reader.appendNextAlignedRow(builder));
+      reader.flushAlignedRows(builder);
       TsBlock result = builder.build();
       TsBlockSerde serde = new TsBlockSerde();
       TsBlock decoded = serde.deserialize(serde.serialize(result));
@@ -152,6 +227,7 @@ public class AlignedPriorityMergeReaderTest {
           if (!actual.appendNextAlignedRow(builder)) appendRow(actual.nextTimeValuePair(), builder);
           TimeValuePair row = expected.nextTimeValuePair();
           // Build at each output boundary, as windowed scans may return short blocks.
+          actual.flushAlignedRows(builder);
           TsBlock result = builder.build();
           assertEquals(row.getTimestamp(), result.getTimeByIndex(0));
           for (int c = 0; c < 2; c++) {
@@ -185,6 +261,7 @@ public class AlignedPriorityMergeReaderTest {
     while (reader.hasNextTimeValuePair()) {
       if (!reader.appendNextAlignedRow(builder)) appendRow(reader.nextTimeValuePair(), builder);
     }
+    reader.flushAlignedRows(builder);
     TsBlock result = builder.build();
     assertEquals(3, result.getPositionCount());
     assertEquals(20, result.getColumn(0).getInt(1));

@@ -67,7 +67,7 @@ public class TimeColumn implements Column {
     }
     this.values = values;
 
-    retainedSizeInBytes = INSTANCE_SIZE + sizeOfLongArray(positionCount);
+    retainedSizeInBytes = INSTANCE_SIZE + sizeOfLongArray(values.length);
   }
 
   @Override

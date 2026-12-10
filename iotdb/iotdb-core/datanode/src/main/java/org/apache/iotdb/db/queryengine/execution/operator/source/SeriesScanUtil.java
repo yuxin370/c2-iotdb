@@ -1531,6 +1531,9 @@ public class SeriesScanUtil implements Accountable {
                   || (!orderUtils.getAscending()
                       && currentTime < firstPageReader.getStatistics().getStartTime())) {
                 hasCachedNextOverlappedPage = !builder.isEmpty();
+                if (encodedMerge) {
+                  mergeReader.flushAlignedRows(builder);
+                }
                 cachedTsBlock = builder.build();
                 return hasCachedNextOverlappedPage;
               } else if (orderUtils.isOverlapped(currentTime, firstPageReader.getStatistics())) {
@@ -1550,6 +1553,9 @@ public class SeriesScanUtil implements Accountable {
                   || (!orderUtils.getAscending()
                       && currentTime < seqPageReaders.get(0).getStatistics().getStartTime())) {
                 hasCachedNextOverlappedPage = !builder.isEmpty();
+                if (encodedMerge) {
+                  mergeReader.flushAlignedRows(builder);
+                }
                 cachedTsBlock = builder.build();
                 return hasCachedNextOverlappedPage;
               } else if (orderUtils.isOverlapped(
@@ -1570,6 +1576,9 @@ public class SeriesScanUtil implements Accountable {
             }
           }
           hasCachedNextOverlappedPage = !builder.isEmpty();
+          if (encodedMerge) {
+            mergeReader.flushAlignedRows(builder);
+          }
           cachedTsBlock = builder.build();
           /*
            * if current overlapped page has valid data, return, otherwise read next overlapped page

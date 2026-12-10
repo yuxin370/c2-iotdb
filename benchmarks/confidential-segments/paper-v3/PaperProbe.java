@@ -14,6 +14,8 @@ import javax.crypto.Cipher;
 import javax.crypto.spec.GCMParameterSpec;
 import org.apache.tsfile.encrypt.segment.*;
 import org.apache.tsfile.read.common.block.TsBlock;
+import org.apache.tsfile.read.common.block.TsBlockBuilder;
+import org.apache.tsfile.block.column.ColumnBuilder;
 import org.apache.tsfile.block.column.Column;
 import org.apache.tsfile.read.common.block.column.*;
 
@@ -25,6 +27,7 @@ public final class PaperProbe {
   private static volatile Sample active;
   private static final ThreadLocal<ArrayDeque<Frame>> STACK =
       ThreadLocal.withInitial(ArrayDeque::new);
+  private static final ThreadLocal<TsBlockBuilder> MERGE_BUILDER = new ThreadLocal<>();
 
   public static void premain(String args, Instrumentation inst) {
     instrumentation = inst;
@@ -35,6 +38,9 @@ public final class PaperProbe {
     final boolean memory;
     final long allocatedBytes = ALLOCATION.getTotalThreadAllocatedBytes();
     final long gcMillis = gcMillis();
+    final long gcCount = gcCount();
+    final long cpuNanos = processCpuNanos();
+    final long compilationMillis = ManagementFactory.getCompilationMXBean().getTotalCompilationTime();
     final Map<String, LongAdder> counts = new ConcurrentHashMap<>();
     final Set<Identity> objects = new HashSet<>();
     final ReferenceQueue<Object> released = new ReferenceQueue<>();
@@ -139,12 +145,50 @@ public final class PaperProbe {
     fields.put("paper_probe_version", 1);
     fields.put("paper_process_allocated_bytes", ALLOCATION.getTotalThreadAllocatedBytes() - sample.allocatedBytes);
     fields.put("paper_process_gc_ms", gcMillis() - sample.gcMillis);
+    fields.put("paper_process_gc_count", gcCount() - sample.gcCount);
+    fields.put("paper_process_cpu_ns", processCpuNanos() - sample.cpuNanos);
+    fields.put("paper_process_compilation_ms",
+        ManagementFactory.getCompilationMXBean().getTotalCompilationTime() - sample.compilationMillis);
     sample.counts.forEach((k, v) -> fields.put("paper_" + k, v.sum()));
   }
 
   private static long gcMillis() {
     return ManagementFactory.getGarbageCollectorMXBeans().stream()
         .mapToLong(bean -> bean.getCollectionTime()).sum();
+  }
+
+  private static long gcCount() {
+    return ManagementFactory.getGarbageCollectorMXBeans().stream()
+        .mapToLong(bean -> bean.getCollectionCount()).sum();
+  }
+
+  private static long processCpuNanos() {
+    return ((com.sun.management.OperatingSystemMXBean) ManagementFactory.getOperatingSystemMXBean())
+        .getProcessCpuTime();
+  }
+
+  public static void mergeBuilder(TsBlockBuilder builder) {
+    MERGE_BUILDER.set(builder);
+  }
+
+  public static void clearMergeBuilder() {
+    MERGE_BUILDER.remove();
+  }
+
+  /** Count coalesced value-column ranges, excluding page decoding and filter builders. */
+  public static void mergeRange(Object sourceBuilder, int length) {
+    Sample sample = active;
+    TsBlockBuilder builder = MERGE_BUILDER.get();
+    if (sample == null || builder == null) return;
+    for (ColumnBuilder column : builder.getValueColumnBuilders()) {
+      if (column != sourceBuilder) continue;
+      sample.add("merge_value_ranges", 1);
+      sample.add("merge_value_range_positions", length);
+      String bucket = length < 8 ? "1_7" : length < 64 ? "8_63" : length < 512 ? "64_511"
+          : length < 4096 ? "512_4095" : "4096_plus";
+      sample.add("merge_value_ranges_" + bucket, 1);
+      return;
+    }
   }
 
   public static void add(String name, int n) {

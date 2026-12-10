@@ -87,8 +87,11 @@ final class AlignedTsBlockElement extends Element {
     return materialized == null;
   }
 
-  void appendTo(TsBlockBuilder builder) {
-    builder.getTimeColumnBuilder().writeLong(currTime());
+  int getPosition() {
+    return position;
+  }
+
+  void appendRangeTo(TsBlockBuilder builder, int start, int length) {
     for (int i = 0; i < block.getValueColumnCount(); i++) {
       Column column = block.getColumn(i);
       if (column instanceof SegmentedColumn
@@ -96,13 +99,16 @@ final class AlignedTsBlockElement extends Element {
           || column instanceof DictionaryColumn
           || column instanceof DeltaEncodedColumn
           || column instanceof NullColumn) {
-        ((SegmentedColumnBuilder) builder.getColumnBuilder(i)).appendRange(column, position, 1);
-      } else if (column.isNull(position)) {
-        builder.getColumnBuilder(i).appendNull();
+        ((SegmentedColumnBuilder) builder.getColumnBuilder(i)).appendRange(column, start, length);
       } else {
-        builder.getColumnBuilder(i).write(column, position);
+        for (int p = start; p < start + length; p++) {
+          if (column.isNull(p)) {
+            builder.getColumnBuilder(i).appendNull();
+          } else {
+            builder.getColumnBuilder(i).write(column, p);
+          }
+        }
       }
     }
-    builder.declarePosition();
   }
 }

@@ -78,7 +78,9 @@ public class BooleanColumn implements Column {
     this.valueIsNull = valueIsNull;
 
     retainedSizeInBytes =
-        INSTANCE_SIZE + sizeOfBooleanArray(positionCount) + sizeOfBooleanArray(positionCount);
+        INSTANCE_SIZE
+            + sizeOfBooleanArray(values.length)
+            + sizeOfBooleanArray(valueIsNull == null ? values.length : valueIsNull.length);
   }
 
   @Override

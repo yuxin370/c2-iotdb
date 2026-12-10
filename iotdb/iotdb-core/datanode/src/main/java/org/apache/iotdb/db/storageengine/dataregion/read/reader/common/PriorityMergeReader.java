@@ -45,6 +45,10 @@ public class PriorityMergeReader implements IPointReader {
 
   protected MemoryReservationManager memoryReservationManager;
 
+  private AlignedTsBlockElement pendingAlignedSource;
+  private int pendingAlignedStart;
+  private int pendingAlignedLength;
+
   public PriorityMergeReader() {
     heap =
         new PriorityQueue<>(
@@ -98,26 +102,38 @@ public class PriorityMergeReader implements IPointReader {
   }
 
   /**
-   * Appends one unmodified source row; the segmented builders coalesce adjacent source positions.
-   * The caller must first load all pages that can compete at currentTime(). No future timestamp is
-   * consumed here, so the caller's lazy file/chunk/page loading boundaries remain in force.
+   * Appends one timestamp and accumulates adjacent source positions for value-column assembly. The
+   * caller must first load all pages that can compete at currentTime(). No future timestamp is
+   * consumed here, so the caller's lazy file/chunk/page loading boundaries remain in force. The
+   * caller must flushAlignedRows before building the output block; scalar fallbacks flush here.
    */
   public boolean appendNextAlignedRow(TsBlockBuilder builder) throws IOException {
     Element element = heap.peek();
     if (!(element instanceof AlignedTsBlockElement)
         || !((AlignedTsBlockElement) element).canAppend()) {
+      flushAlignedRows(builder);
       return false;
     }
     heap.poll();
     if (!heap.isEmpty() && heap.peek().currTime() == element.currTime()) {
       heap.add(element);
+      flushAlignedRows(builder);
       return false;
     }
-    ((AlignedTsBlockElement) element).appendTo(builder);
+    AlignedTsBlockElement source = (AlignedTsBlockElement) element;
+    if (pendingAlignedSource != source) {
+      flushAlignedRows(builder);
+      pendingAlignedSource = source;
+      pendingAlignedStart = source.getPosition();
+    }
+    pendingAlignedLength++;
+    builder.getTimeColumnBuilder().writeLong(source.currTime());
+    builder.declarePosition();
     if (element.hasNext()) {
       element.next();
       heap.add(element);
     } else {
+      flushAlignedRows(builder);
       long size = element.getReader().getUsedMemorySize();
       usedMemorySize -= size;
       if (memoryReservationManager != null) {
@@ -126,6 +142,15 @@ public class PriorityMergeReader implements IPointReader {
       element.close();
     }
     return true;
+  }
+
+  /** Complete value columns before an output boundary, including short windowed blocks. */
+  public void flushAlignedRows(TsBlockBuilder builder) {
+    if (pendingAlignedSource != null) {
+      pendingAlignedSource.appendRangeTo(builder, pendingAlignedStart, pendingAlignedLength);
+      pendingAlignedSource = null;
+      pendingAlignedLength = 0;
+    }
   }
 
   protected void updateCurrentReadStopTime(long endTime) {
@@ -226,6 +251,8 @@ public class PriorityMergeReader implements IPointReader {
 
   @Override
   public void close() throws IOException {
+    pendingAlignedSource = null;
+    pendingAlignedLength = 0;
     while (!heap.isEmpty()) {
       Element e = heap.poll();
       e.close();

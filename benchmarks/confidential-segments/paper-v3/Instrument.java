@@ -174,10 +174,18 @@ public final class Instrument {
     target(scan).getDeclaredMethod("hasNextOverlappedPage").instrument(new ExprEditor() {
       public void edit(MethodCall call) throws CannotCompileException {
         if (call.getClassName().equals("org.apache.tsfile.read.common.block.TsBlockBuilder")
+            && call.getMethodName().equals("enableSegmentedColumnBuilder"))
+          call.replace("{$proceed($$);" + P + "mergeBuilder($0);}");
+        else if (call.getClassName().equals("org.apache.tsfile.read.common.block.TsBlockBuilder")
             && call.getMethodName().equals("build"))
           call.replace("{$_=$proceed($$);" + P + "boundary(\"merge_output\",$_);}");
       }
     });
+    target(scan).getDeclaredMethod("hasNextOverlappedPage")
+        .insertAfter(P + "clearMergeBuilder();", true);
+    target("org.apache.tsfile.read.common.block.column.SegmentedColumnBuilder")
+        .getDeclaredMethod("pendingRange")
+        .insertBefore(P + "mergeRange(this,this.pendingRangeLength);");
     target(DB + "queryengine.execution.aggregation.TreeAggregator").getDeclaredMethod("processTsBlock")
         .insertBefore(P + "boundary(\"aggregate_input\",$1);");
     var locate =

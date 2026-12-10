@@ -45,6 +45,7 @@ import org.apache.tsfile.encrypt.segment.VerifiedCompressedSegment;
 import org.apache.tsfile.enums.TSDataType;
 import org.apache.tsfile.file.metadata.enums.TSEncoding;
 import org.apache.tsfile.read.common.block.column.DictionaryColumn;
+import org.apache.tsfile.read.common.block.column.SegmentedColumnBuilder;
 import org.apache.tsfile.read.telemetry.QueryExecutionTelemetry;
 import org.apache.tsfile.utils.Binary;
 import org.apache.tsfile.utils.ReadWriteForEncodingUtils;
@@ -75,6 +76,42 @@ public class AuthenticatedPageQueryExecutorTest {
   private static final long FILE_EPOCH = 109;
   private static final int KEY_EPOCH = 1;
   private static final int NONCE_DOMAIN = 0x4d360001;
+
+  @Test
+  public void testEncodedRangesOutliveVerificationAndCryptoContext() throws Exception {
+    int[] values = new int[128];
+    for (int i = 0; i < values.length; i++) values[i] = i / 16;
+    PageIdentity identity = identity(5, 0);
+    RleSegmentAdapter adapter = new RleSegmentAdapter(TSDataType.INT32, false, false);
+    EncodingAnalysis analysis =
+        adapter.analyze(
+            ByteBuffer.wrap(encodeRleInt(values)), identity, SegmentPolicy.oneNaturalUnit());
+    Column range;
+    try (FileCryptoContext context = context(null)) {
+      AuthenticatedEncodingPageCodec codec = new AuthenticatedEncodingPageCodec(context);
+      AuthenticatedSegmentContainer container =
+          codec.open(
+              seal(
+                  codec,
+                  analysis,
+                  identity,
+                  TSEncoding.RLE,
+                  TSDataType.INT32,
+                  6000,
+                  LeakageMode.STRICT),
+              identity);
+      Column verified =
+          new AuthenticatedPageQueryExecutor(context)
+              .execute(container, QueryIntent.builder(0).build(), adapter, TSDataType.INT32)
+              .getColumn();
+      SegmentedColumnBuilder builder = new SegmentedColumnBuilder(null, 1, TSDataType.INT32);
+      builder.appendRange(verified, 21, 70);
+      range = builder.build();
+    }
+    assertEquals(70, range.getPositionCount());
+    for (int i = 0; i < range.getPositionCount(); i++)
+      assertEquals(values[i + 21], range.getInt(i));
+  }
 
   @Test
   public void testWholePageTelemetrySeparatesDecompressionAndColumnConstruction() throws Exception {

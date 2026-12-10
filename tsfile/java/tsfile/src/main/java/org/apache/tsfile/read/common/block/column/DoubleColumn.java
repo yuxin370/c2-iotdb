@@ -79,7 +79,9 @@ public class DoubleColumn implements Column {
     this.valueIsNull = valueIsNull;
 
     retainedSizeInBytes =
-        INSTANCE_SIZE + sizeOfBooleanArray(positionCount) + sizeOfDoubleArray(positionCount);
+        INSTANCE_SIZE
+            + sizeOfBooleanArray(valueIsNull == null ? values.length : valueIsNull.length)
+            + sizeOfDoubleArray(values.length);
   }
 
   @Override

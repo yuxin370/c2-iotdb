@@ -80,7 +80,10 @@ public class BinaryColumn implements Column {
     }
     this.valueIsNull = valueIsNull;
 
-    retainedSizeInBytes = INSTANCE_SIZE + sizeOfBooleanArray(positionCount) + sizeOf(values);
+    retainedSizeInBytes =
+        INSTANCE_SIZE
+            + sizeOfBooleanArray(valueIsNull == null ? values.length : valueIsNull.length)
+            + sizeOf(values);
     sizeInBytes = values.length > 0 ? retainedSizeInBytes * positionCount / values.length : 0L;
   }
 

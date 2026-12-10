@@ -80,7 +80,9 @@ public class LongColumn implements Column {
     this.valueIsNull = valueIsNull;
 
     retainedSizeInBytes =
-        INSTANCE_SIZE + sizeOfLongArray(positionCount) + sizeOfBooleanArray(positionCount);
+        INSTANCE_SIZE
+            + sizeOfLongArray(values.length)
+            + sizeOfBooleanArray(valueIsNull == null ? values.length : valueIsNull.length);
   }
 
   @Override

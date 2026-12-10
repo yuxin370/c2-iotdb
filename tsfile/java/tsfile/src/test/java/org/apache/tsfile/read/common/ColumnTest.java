@@ -50,6 +50,31 @@ import java.util.Optional;
 public class ColumnTest {
 
   @Test
+  public void regionsRetainBackingArraysUntilCopied() {
+    // A short logical column can still own a much larger allocation.
+    Binary[] binaries = new Binary[4096];
+    java.util.Arrays.fill(binaries, new Binary("value", StandardCharsets.UTF_8));
+    Column[] columns = {
+      new BooleanColumn(100, Optional.empty(), new boolean[4096]),
+      new IntColumn(100, Optional.of(new boolean[8192]), new int[4096]),
+      new LongColumn(100, Optional.empty(), new long[4096]),
+      new FloatColumn(100, Optional.empty(), new float[4096]),
+      new DoubleColumn(100, Optional.empty(), new double[4096]),
+      new BinaryColumn(100, Optional.empty(), binaries),
+      new TimeColumn(100, new long[4096])
+    };
+    for (Column source : columns) {
+      Column view = source.getRegion(10, 20).subColumn(5);
+      Assert.assertEquals(source.getRetainedSizeInBytes(), view.getRetainedSizeInBytes());
+      Column copy = view.getRegionCopy(0, view.getPositionCount());
+      Assert.assertTrue(copy.getRetainedSizeInBytes() < view.getRetainedSizeInBytes());
+      view.setPositionCount(2);
+      Assert.assertEquals(100, source.getPositionCount());
+      Assert.assertEquals(source.getRetainedSizeInBytes(), view.getRetainedSizeInBytes());
+    }
+  }
+
+  @Test
   public void timeColumnSubColumnTest() {
     TimeColumnBuilder columnBuilder = new TimeColumnBuilder(null, 10);
     for (int i = 0; i < 10; i++) {
